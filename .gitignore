@@ -1,0 +1,6 @@
+# Rust build artefacts
+/target/
+
+# The browser front-end carries its own .gitignore for the things it generates:
+# wasm-pack's pkg/, Vite's dist/, the example circuits copied out of the Java
+# reference checkout, and the smoke-test screenshots. See web/.gitignore.

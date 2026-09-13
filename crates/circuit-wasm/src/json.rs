@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Hand-written JSON for the queries the browser front-end makes.
+//!
+//! This is a derivative work of CircuitJS1 (Copyright (C) Paul Falstad and
+//! Iain Sharp), which is GPL-2.0-or-later.
+//!
+//! Why not `serde`: the crate deliberately depends on `wasm-bindgen` and
+//! `js-sys` only. The shapes here are small and fixed — one element, one list
+//! of edit rows, one list of menu entries — so a dozen format strings are
+//! cheaper to review than a derive-based serialiser, and nothing pulls in a
+//! second copy of a data-format crate in the wasm bundle.
+
+use circuit_core::elm::{is_a, EditWidget, ElmKind};
+use circuit_core::sim::Simulator;
+
+/// A JSON number.
+///
+/// JSON has no infinities or NaN, so a non-finite value becomes `null`. The
+/// only place this is reachable is an element whose numeric field is already
+/// `inf` (a resistance typed in as infinity), and `null` is the honest answer.
+pub fn num(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v}")
+    } else {
+        "null".to_string()
+    }
+}
+
+/// A JSON string literal, with the escapes the format requires.
+pub fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A JSON boolean.
+pub(crate) fn boolean(b: bool) -> String {
+    if b {
+        "true".to_string()
+    } else {
+        "false".to_string()
+    }
+}
+
+/// `[1, 2, 3]` from already-encoded members.
+pub(crate) fn array(items: impl IntoIterator<Item = String>) -> String {
+    let body: Vec<String> = items.into_iter().collect();
+    format!("[{}]", body.join(","))
+}
+
+/// `{"a": 1, "b": [2]}` from already-encoded members. An empty value encodes
+/// as `null`, which is what an optional field means here.
+pub(crate) fn object(fields: &[(&str, String)]) -> String {
+    let body: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| format!("{}:{}", quote(k), v))
+        .collect();
+    format!("{{{}}}", body.join(","))
+}
+
+fn rect_json(r: &circuit_core::geom::Rect) -> String {
+    array([
+        num(r.x as f64),
+        num(r.y as f64),
+        num(r.width as f64),
+        num(r.height as f64),
+    ])
+}
+
+fn point_json(p: circuit_core::geom::Point) -> String {
+    array([num(p.x as f64), num(p.y as f64)])
+}
+
+/// `elementInfo(i)`: everything the UI needs to draw a selection overlay or a
+/// context menu entry for one element.
+///
+/// Returns `null` when `i` is out of range, so a stale index from the front-end
+/// cannot panic the module.
+pub fn element_info(sim: &Simulator, i: usize) -> String {
+    let Some(e) = sim.get_elm(i) else {
+        return "null".to_string();
+    };
+    let b = e.base();
+    let posts = (0..e.post_count()).map(|p| point_json(e.post(p)));
+    object(&[
+        ("kind", quote(&format!("{:?}", e.kind()))),
+        ("name", quote(&e.display_name())),
+        ("dumpType", num(e.dump_type() as f64)),
+        ("x", num(b.x as f64)),
+        ("y", num(b.y as f64)),
+        ("x2", num(b.x2 as f64)),
+        ("y2", num(b.y2 as f64)),
+        ("bbox", rect_json(&e.bounding_box())),
+        ("posts", array(posts)),
+        ("selected", (if e.is_selected() { "true" } else { "false" }).to_string()),
+        (
+            "isSwitch",
+            (if is_a(e.kind(), ElmKind::Switch) {
+                "true"
+            } else {
+                "false"
+            })
+            .to_string(),
+        ),
+        ("switchRect", rect_json(&e.switch_rect())),
+    ])
+}
+
+fn widget_name(w: &EditWidget) -> &'static str {
+    match w {
+        EditWidget::Text => "text",
+        EditWidget::Checkbox(_) => "checkbox",
+        EditWidget::Choice(_, _) => "choice",
+        EditWidget::Button(_) => "button",
+        EditWidget::TextArea(_, _) => "textarea",
+    }
+}
+
+/// `editRows(i)`: the generated edit dialog for one element, as data.
+///
+/// The core enumerates rows by asking for them until it gets `None`, exactly as
+/// the original's `EditDialog` did; `MAX_EDIT_ROWS` is only a guard against an
+/// element that forgets to stop.
+pub fn edit_rows(sim: &Simulator, i: usize) -> String {
+    const MAX_EDIT_ROWS: usize = 128;
+    let Some(e) = sim.get_elm(i) else {
+        return "[]".to_string();
+    };
+    let mut rows = Vec::new();
+    for n in 0..MAX_EDIT_ROWS {
+        let Some(ei) = e.edit_info(n) else {
+            break;
+        };
+        rows.push(row_json(&ei));
+    }
+    array(rows)
+}
+
+/// One row of an edit dialog.
+pub fn row_json(ei: &circuit_core::elm::EditInfo) -> String {
+    let mut fields = vec![
+        ("name", quote(&ei.name)),
+        ("value", num(ei.value)),
+        ("widget", quote(widget_name(&ei.widget))),
+        (
+            "dimensionless",
+            (if ei.dimensionless { "true" } else { "false" }).to_string(),
+        ),
+    ];
+    match &ei.widget {
+        EditWidget::Text => {}
+        EditWidget::Checkbox(checked) => {
+            // The documented row shape has no `checked` field, and a checkbox
+            // cannot be round-tripped through `setEditValue(i, row, value)`
+            // unless the number carries the state. So the box's state is
+            // *also* exposed as `value` (plus an explicitly named `checked`
+            // for front-ends that would rather read that): reading the row and
+            // writing `value` back reproduces the box.
+            fields[1].1 = num(if *checked { 1.0 } else { 0.0 });
+            fields.push((
+                "checked",
+                (if *checked { "true" } else { "false" }).to_string(),
+            ));
+        }
+        EditWidget::Choice(options, selected) => {
+            fields.push(("choices", array(options.iter().map(|o| quote(o)))));
+            fields.push(("selected", num(*selected as f64)));
+        }
+        EditWidget::Button(label) => {
+            fields.push(("text", quote(label)));
+        }
+        EditWidget::TextArea(text, _rows) => {
+            fields.push(("text", quote(text)));
+        }
+    }
+    // A text row's prefilled string, when there is one. The widget arms above
+    // have already claimed the field wherever the payload *is* text.
+    if let Some(text) = ei.text_value() {
+        if !fields.iter().any(|(k, _)| *k == "text") {
+            fields.push(("text", quote(&text)));
+        }
+    }
+    object(&fields)
+}
+
+/// A JSON array of strings, for `optionNames()`.
+pub fn string_array(names: &[&str]) -> String {
+    array(names.iter().map(|n| quote(n)))
+}
+
+/// `scopeInfo(i)`: everything the GUI needs to draw one scope, or `null` when
+/// the index is out of range.
+///
+/// The plot list is the scope's *own* plots; which of them are visible is a
+/// rendering decision (the original's `visiblePlots`), so it is left to the
+/// caller rather than baked in here.
+pub fn scope_info(sim: &Simulator, i: usize) -> String {
+    let Some(s) = sim.scopes.get(i) else {
+        return "null".to_string();
+    };
+    let plots = s.plots.iter().map(|p| {
+        // The trace label comes from the element, exactly as
+        // `ScopePlot`'s owner did via `getScopeText(value)`.
+        let label = p
+            .elm
+            .and_then(|e| sim.get_elm(e))
+            .map(|e| e.get_scope_text(p.value))
+            .unwrap_or_default();
+        object(&[
+            ("units", num(p.units as f64)),
+            ("value", num(p.value as f64)),
+            ("color", quote(&p.color)),
+            ("label", quote(&label)),
+            ("acCoupled", boolean(p.is_ac_coupled())),
+            ("manScale", num(p.man_scale)),
+            ("manVPosition", num(p.man_v_position as f64)),
+        ])
+    });
+    let r = s.rect;
+    object(&[
+        ("rect", rect_json(&r)),
+        ("plotCount", num(s.plots.len() as f64)),
+        ("speed", num(s.speed as f64)),
+        ("position", num(s.position as f64)),
+        // The raw flag word, not `get_flags()`: the GUI toggles named bits and
+        // reads them back, and `get_flags()` adds the file-format bits.
+        ("flags", num(s.flags as f64)),
+        ("scale", array(s.scale.iter().map(|v| num(*v)))),
+        ("showMax", boolean(s.show_max())),
+        ("showMin", boolean(s.show_min())),
+        ("showFreq", boolean(s.show_freq())),
+        ("showFft", boolean(s.show_fft())),
+        ("showRms", boolean(s.show_rms())),
+        ("showAverage", boolean(s.show_average())),
+        ("showDutyCycle", boolean(s.show_duty_cycle())),
+        ("showScale", boolean(s.show_scale())),
+        ("manualScale", boolean(s.manual_scale())),
+        ("plot2d", boolean(s.plot_2d)),
+        ("plotXY", boolean(s.plot_xy())),
+        ("logSpectrum", boolean(s.log_spectrum())),
+        ("maxScale", boolean(s.max_scale())),
+        (
+            "text",
+            s.text.as_ref().map(|t| quote(t)).unwrap_or("null".into()),
+        ),
+        ("plots", array(plots)),
+    ])
+}
+
+/// `scopePlotStats(i, plot)`: the overlay statistics, or `null` when the scope
+/// has no such plot.
+pub fn plot_stats(stats: Option<circuit_core::scope::PlotStats>) -> String {
+    match stats {
+        None => "null".to_string(),
+        Some(st) => object(&[
+            ("max", num(st.max)),
+            ("min", num(st.min)),
+            ("average", num(st.average)),
+            ("rms", num(st.rms)),
+            ("dutyCycle", num(st.duty_cycle)),
+        ]),
+    }
+}
+
+/// Unit-separated text table, as `texts()` returns it.
+///
+/// `\u{1f}` (the ASCII unit separator) is the delimiter because it cannot occur
+/// in a label and does not need escaping inside a JS string.
+pub fn join_texts(texts: &[String]) -> String {
+    texts.join("\u{1f}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_escapes_the_json_metacharacters() {
+        assert_eq!(quote("a\"b"), "\"a\\\"b\"");
+        assert_eq!(quote("a\\b"), "\"a\\\\b\"");
+        assert_eq!(quote("a\nb\tc"), "\"a\\nb\\tc\"");
+        // Control characters must be escaped; JSON forbids them raw.
+        assert_eq!(quote("\u{1}\u{1f}"), "\"\\u0001\\u001f\"");
+        // Non-ASCII passes through as UTF-8, which is valid JSON.
+        assert_eq!(quote("2.2kΩ"), "\"2.2kΩ\"");
+    }
+
+    #[test]
+    fn non_finite_numbers_become_null() {
+        assert_eq!(num(f64::INFINITY), "null");
+        assert_eq!(num(f64::NAN), "null");
+        assert_eq!(num(1.5), "1.5");
+        assert_eq!(num(-0.0), "-0");
+    }
+
+    #[test]
+    fn an_out_of_range_element_is_null() {
+        let sim = Simulator::new();
+        assert_eq!(element_info(&sim, 3), "null");
+        assert_eq!(edit_rows(&sim, 3), "[]");
+    }
+
+    #[test]
+    fn joining_texts_uses_the_unit_separator() {
+        let t = vec!["V".to_string(), "1.0".to_string()];
+        assert_eq!(join_texts(&t), "V\u{1f}1.0");
+    }
+
+    use circuit_core::scope::{Scope, ScopePlot, FLAG_SHOW_RMS, UNITS_V, VAL_VOLTAGE};
+
+    fn sim_with_scope() -> Simulator {
+        let mut sim = Simulator::new();
+        let mut s = Scope::new();
+        s.set_rect(5, 60, 300, 100, 0.0);
+        s.speed = 7;
+        s.position = 2;
+        s.text = Some("out \"x\"".to_string());
+        s.set_flag_bit(FLAG_SHOW_RMS, true);
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        sim.scopes.push(s);
+        sim
+    }
+
+    #[test]
+    fn an_out_of_range_scope_is_null() {
+        let sim = sim_with_scope();
+        assert_eq!(scope_info(&sim, 4), "null");
+        assert_eq!(scope_info(&Simulator::new(), 0), "null");
+    }
+
+    #[test]
+    fn scope_info_carries_the_geometry_flags_and_plots() {
+        let json = scope_info(&sim_with_scope(), 0);
+        for expected in [
+            "\"rect\":[5,60,300,100]",
+            "\"plotCount\":1",
+            "\"speed\":7",
+            "\"position\":2",
+            "\"showRms\":true",
+            "\"showMax\":true",
+            "\"manualScale\":false",
+            "\"text\":\"out \\\"x\\\"\"",
+            "\"acCoupled\":false",
+            "\"plots\":[",
+        ] {
+            assert!(json.contains(expected), "missing {expected} in {json}");
+        }
+        // The four unit classes are always present, in V, A, W, Ω order.
+        assert!(json.contains("\"scale\":[0.5,1,0.5,0.5]"), "{json}");
+        assert!(json.ends_with("]}"), "{json}");
+    }
+
+    #[test]
+    fn a_scope_without_text_reports_null() {
+        let mut sim = sim_with_scope();
+        sim.scopes[0].text = None;
+        let json = scope_info(&sim, 0);
+        assert!(json.contains("\"text\":null"), "{json}");
+    }
+
+    #[test]
+    fn plot_stats_encode_or_are_null() {
+        let sim = sim_with_scope();
+        assert_eq!(plot_stats(None), "null");
+        let stats = sim.scopes[0].stats(0);
+        let json = plot_stats(stats);
+        for key in ["\"max\"", "\"min\"", "\"average\"", "\"rms\"", "\"dutyCycle\""] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        // The plot index is honoured: there is no second plot.
+        assert!(sim.scopes[0].stats(1).is_none());
+        assert_eq!(plot_stats(sim.scopes[0].stats(1)), "null");
+    }
+}

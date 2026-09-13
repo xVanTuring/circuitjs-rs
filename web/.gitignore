@@ -1,0 +1,10 @@
+# Outputs and generated copies. `public/circuits/` and `public/setuplist.txt` are
+# copied out of the Java reference checkout by scripts/sync-assets.mjs on every
+# dev/build, and `pkg/` comes from `wasm-pack`; all three are reproducible.
+node_modules/
+dist/
+pkg/
+screenshots/
+public/circuits/
+public/setuplist.txt
+public/.sync-stamp.json

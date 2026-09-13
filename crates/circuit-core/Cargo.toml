@@ -1,0 +1,19 @@
+[package]
+name = "circuit-core"
+description = "Platform-independent circuit simulation core (CircuitJS1 semantics)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "circuit_core"
+path = "src/lib.rs"
+
+[dependencies]
+
+[features]
+default = []
+# Enables the C ABI surface used by non-Rust hosts (Swift/AppKit, C, ...).
+# Not needed for the wasm build, which uses wasm-bindgen in `circuit-wasm`.
+capi = []

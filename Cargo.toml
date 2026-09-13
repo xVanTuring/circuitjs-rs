@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/circuit-core",
+    "crates/circuit-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/pfalstad/circuitjs1"
+
+[workspace.dependencies]
+circuit-core = { path = "crates/circuit-core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# wasm builds want size and speed; opt-level 3 with LTO is fine, but keep
+# debug info out of the shipped artifact.
+[profile.release.package.circuit-wasm]
+opt-level = 3

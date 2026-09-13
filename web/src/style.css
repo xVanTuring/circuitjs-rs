@@ -1,0 +1,319 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+   Part of circuitjs-rs, a derivative work of CircuitJS1
+   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
+
+   Colours follow war/circuitjs.html: dark canvas, light-grey chrome, the
+   original's topButton styling for the sidebar controls. */
+
+:root {
+  --chrome-bg: #e7e7e7;
+  --chrome-border: #bbb;
+  --menu-bg: #f4f4f4;
+  --menu-hover: #d8e8ff;
+  --text: #202020;
+  --canvas-bg: #000;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--chrome-bg);
+  overflow: hidden;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* ------------------------------------------------------------------ menus */
+
+.menubar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  background: var(--menu-bg);
+  border-bottom: 1px solid var(--chrome-border);
+  font-size: 12px;
+  user-select: none;
+  flex: 0 0 auto;
+  z-index: 20;
+}
+
+.menu-label {
+  padding: 5px 10px;
+  cursor: default;
+}
+
+.menu-label:hover,
+.menu-label.open {
+  background: var(--menu-hover);
+}
+
+.menu-panel {
+  display: none;
+  position: absolute;
+  top: 100%;
+  min-width: 220px;
+  max-height: 80vh;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid var(--chrome-border);
+  box-shadow: 2px 3px 6px rgba(0, 0, 0, 0.25);
+  z-index: 30;
+}
+
+.menu-panel.open {
+  display: block;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  padding: 4px 10px 4px 6px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.menu-item:hover {
+  background: var(--menu-hover);
+}
+
+.menu-item.disabled {
+  color: lightgray;
+}
+
+.menu-item.disabled:hover {
+  background: transparent;
+}
+
+.menu-check {
+  width: 14px;
+  display: inline-block;
+}
+
+.menu-text {
+  flex: 1 1 auto;
+}
+
+.menu-shortcut {
+  margin-left: 18px;
+  color: #808080;
+}
+
+.menu-header {
+  padding: 4px 10px;
+  color: #666;
+  background: #f0f0f0;
+  font-weight: bold;
+  cursor: default;
+}
+
+.menu-header.group {
+  border-top: 1px solid #ddd;
+}
+
+/* ------------------------------------------------------------- body layout */
+
+.app-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--canvas-bg);
+}
+
+canvas {
+  display: block;
+  outline: none;
+}
+
+.sidebar {
+  flex: 0 0 166px;
+  width: 166px;
+  padding: 4px 6px;
+  border-left: 1px solid var(--chrome-border);
+  background: var(--chrome-bg);
+  overflow-y: auto;
+}
+
+.button-row {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.top-button {
+  margin: 5px 0;
+  padding: 5px 7px;
+  font-size: small;
+  background: #e7e7e7;
+  border: 1px solid var(--chrome-border);
+  border-bottom: 1px solid #a0a0a0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.top-button.running {
+  background: #ffe0e0;
+}
+
+.slider-block {
+  display: block;
+}
+
+.side-label {
+  display: block;
+  font-size: 12px;
+}
+
+.top-space {
+  margin-top: 12px;
+}
+
+.side-title {
+  min-height: 1.2em;
+  font-weight: 500;
+  word-break: break-word;
+}
+
+input[type='range'] {
+  width: 100%;
+}
+
+/* ------------------------------------------------------------- status / footer */
+
+.statusbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 8px;
+  font-size: 11px;
+  background: #dcdcdc;
+  border-top: 1px solid var(--chrome-border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attribution a {
+  color: #0645ad;
+}
+
+.fatal {
+  margin: 12px;
+  padding: 12px;
+  background: #fff0f0;
+  border: 1px solid #d00;
+  color: #900;
+  white-space: pre-wrap;
+}
+
+/* ----------------------------------------------------------------- dialogs */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+
+.modal {
+  background: #fff;
+  border: 1px solid #888;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  max-width: min(680px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 12px 14px;
+  min-width: 320px;
+}
+
+.modal-title {
+  font-weight: bold;
+  margin-bottom: 10px;
+}
+
+.modal-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.dialog-button {
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.dialog-button.primary {
+  font-weight: bold;
+}
+
+.edit-rows {
+  display: block;
+}
+
+.edit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.edit-row label {
+  flex: 0 0 45%;
+}
+
+.edit-cell {
+  flex: 1 1 auto;
+}
+
+.edit-cell input[type='text'],
+.edit-cell select,
+.text-dialog textarea {
+  width: 100%;
+  font-family: inherit;
+  font-size: inherit;
+  padding: 2px 4px;
+}
+
+.edit-cell input.invalid {
+  border-color: #c00;
+  background: #fff0f0;
+}
+
+.edit-note {
+  color: #a00;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.text-dialog textarea {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre;
+}

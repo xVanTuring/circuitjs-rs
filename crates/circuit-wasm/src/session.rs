@@ -1,0 +1,1155 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The state one browser tab drives, free of any wasm dependency.
+//!
+//! This is a derivative work of CircuitJS1 (Copyright (C) Paul Falstad and
+//! Iain Sharp), which is GPL-2.0-or-later.
+//!
+//! [`Session`] owns the document, the solver, the view transform and the
+//! editor — everything `Sim` in the JS API is, minus the boundary itself. The
+//! split exists so the whole binding can be exercised on the host: the wasm
+//! module adds nothing but argument marshalling and the text-measurement
+//! callback, both of which need a browser.
+
+use std::collections::HashMap;
+
+use circuit_core::draw::{DisplayList, TextMetrics};
+use circuit_core::editor::{self, Editor, MouseMode, View};
+use circuit_core::elm::registry;
+use circuit_core::elm::EditWidget;
+use circuit_core::geom::Rect;
+use circuit_core::parse::{dump_circuit, read_circuit};
+use circuit_core::sim::{Simulator, RC_NO_CENTER};
+
+use crate::{input, json, options, setup};
+
+/// The gesture currently in progress. The original kept this in
+/// `CirSim.tempMouseMode`, separate from the configured `mouseMode`, so that a
+/// modifier-key drag or a click on a switch could end without disturbing the
+/// mode chosen in the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Gesture {
+    #[default]
+    None,
+    /// Dragging out a newly created element (index in `elms`).
+    AddElm(usize),
+    /// Moving the selection.
+    DragSelected,
+    /// Moving one post of one element.
+    DragPost(usize, usize),
+    /// Rubber-band selecting from a fixed origin, in circuit coordinates.
+    Select { origin: (i32, i32) },
+    /// Moving every post on one grid row, identified by its y.
+    DragRow(i32),
+    /// Moving every post on one grid column, identified by its x.
+    DragColumn(i32),
+    /// Panning the view.
+    Pan,
+}
+
+/// A wheel-over-a-part value gesture, mirroring the original's
+/// `ScrollValuePopup` lifetime: it lasts as long as the pointer stays on the
+/// element it started on.
+#[derive(Clone, Debug)]
+pub struct ScrollSession {
+    pub elm: usize,
+    pub table: ScrollTable,
+}
+
+/// The E12 value ladder a wheel gesture steps through.
+///
+/// The original asked the browser for the wheel delta in whatever units it
+/// reported and divided by three to pick a row; browsers disagree about those
+/// units, so the ladder here is indexed by *distance scrolled* instead: one row
+/// per [`PIXELS_PER_ROW`] CSS pixels of `deltaY`, which is one notch on a mouse
+/// wheel and a few rows for a trackpad flick.
+#[derive(Clone, Debug)]
+pub struct ScrollTable {
+    values: Vec<f64>,
+    /// Number of real entries; the sentinel past the end is not one.
+    count: usize,
+    current: usize,
+    /// Wheel pixels scrolled since the last row change.
+    accum: f64,
+}
+
+/// Wheel distance that moves the ladder one row.
+const PIXELS_PER_ROW: f64 = 100.0;
+
+/// `ScrollValuePopup.e12`, kept in the order the original listed it.
+const E12: [f64; 12] = [
+    1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2,
+];
+
+impl ScrollTable {
+    /// Decades of the ladder for a part, as `ScrollValuePopup.setupValues`
+    /// chooses them.
+    pub fn for_kind(kind: circuit_core::elm::ElmKind) -> Option<(i32, i32)> {
+        use circuit_core::elm::ElmKind as K;
+        if circuit_core::elm::is_a(kind, K::Resistor) {
+            Some((0, 6))
+        } else if circuit_core::elm::is_a(kind, K::Capacitor) {
+            Some((-11, -3))
+        } else if circuit_core::elm::is_a(kind, K::Inductor) {
+            Some((-6, 0))
+        } else {
+            None
+        }
+    }
+
+    /// Build the ladder and place `current_value` in it.
+    pub fn new(minpow: i32, maxpow: i32, current_value: f64, matches: impl Fn(f64, f64) -> bool) -> ScrollTable {
+        let mut values = Vec::new();
+        for i in minpow..=maxpow {
+            // Every decade runs the full E12 series except the last, which is
+            // a single entry so that the ladder has an upper end.
+            let run = if i != maxpow { &E12[..] } else { &E12[..1] };
+            for e in run {
+                values.push(10f64.powi(i) * e);
+            }
+        }
+        let mut count = values.len();
+        values.push(1e99);
+        // Find the current value, inserting it if it is not on the ladder.
+        let mut current = count.saturating_sub(1);
+        for i in 0..=count {
+            if matches(current_value, values[i]) {
+                values[i] = current_value;
+                current = i;
+                break;
+            }
+            if current_value < values[i] {
+                current = i;
+                for j in (i..count).rev() {
+                    values[j + 1] = values[j];
+                }
+                values[i] = current_value;
+                count += 1;
+                break;
+            }
+        }
+        ScrollTable {
+            values,
+            count,
+            current,
+            accum: 0.0,
+        }
+    }
+
+    /// The absolute value to write after `delta` wheel pixels have been added
+    /// to the gesture's running total, or `None` when the row did not change.
+    ///
+    /// The running total is clamped at the ends of the ladder, as the original
+    /// clamped its popup's delta, so overshooting at, say, 10 MΩ does not make
+    /// the user scroll the whole way back before the value moves again.
+    pub fn step(&mut self, delta: f64) -> Option<f64> {
+        let before = self.current;
+        self.accum += delta;
+        let rows = self.selected();
+        if rows == before {
+            return None;
+        }
+        let value = self.values[rows];
+        self.current = rows;
+        self.accum = 0.0;
+        Some(value)
+    }
+
+    fn selected(&self) -> usize {
+        let rows = (self.accum / PIXELS_PER_ROW).trunc() as i64;
+        let mut i = self.current as i64 + rows;
+        if i < 0 {
+            i = 0;
+        }
+        if i >= self.count as i64 {
+            i = self.count as i64 - 1;
+        }
+        i as usize
+    }
+
+    /// The rows of the ladder, for tests and diagnostics.
+    #[cfg(test)]
+    pub fn values(&self) -> &[f64] {
+        &self.values[..self.count]
+    }
+
+    /// Index of the row the gesture is currently on.
+    #[cfg(test)]
+    pub fn current(&self) -> usize {
+        self.current
+    }
+}
+
+/// Number of outer iterations a frame that took `elapsed_ms` should run.
+///
+/// The original's animation loop ran `160 * getIterCount()` iterations per
+/// second (their `steprate`), so the same wall-clock budget reproduces the same
+/// simulation speed at any frame rate. Clamped at the top so a tab that was
+/// suspended for a minute cannot lock the browser up on the frame it wakes on,
+/// and at the bottom so a frame always makes progress.
+pub fn iteration_budget(elapsed_ms: f64, iter_count: f64) -> u32 {
+    const ITERATIONS_PER_SECOND: f64 = 160.0;
+    const MAX_ITERATIONS: f64 = 2_000_000.0;
+    let raw = elapsed_ms / 1000.0 * ITERATIONS_PER_SECOND * iter_count;
+    if !raw.is_finite() || raw < 1.0 {
+        return 1;
+    }
+    if raw >= MAX_ITERATIONS {
+        return MAX_ITERATIONS as u32;
+    }
+    // `round`, as the original's timestep accounting was integer-based.
+    (raw.round() as u32).max(1)
+}
+
+/// The document, the solver, the view and the editor, as one object.
+pub struct Session {
+    pub sim: Simulator,
+    pub editor: Editor,
+    pub view: View,
+    /// Viewport size in CSS pixels; 0 until the front-end reports one.
+    pub width: f64,
+    pub height: f64,
+    /// Last pointer position, in circuit coordinates. Used as the anchor for
+    /// paste, which the original took from the last mouse-down.
+    pub pointer: (i32, i32),
+    /// Last pointer position, in screen coordinates. Panning is a screen-space
+    /// delta, and computing it from the transformed position would drift with
+    /// the zoom.
+    pub(crate) drag_screen: (f64, f64),
+    pub(crate) gesture: Gesture,
+    pub(crate) scroll: Option<ScrollSession>,
+    /// True when the document changed during the current gesture, so that
+    /// releasing the button knows whether (and whether only) to re-analyse.
+    pub(crate) drag_moved: bool,
+    /// True when the document has changed since the last analysis.
+    ///
+    /// The core leaves `Simulator::analyze_flag` set (nothing clears it except
+    /// `Simulator::stop`), so it cannot be used to decide whether an analysis
+    /// is outstanding; this flag is the binding's own record of that.
+    pub(crate) stale: bool,
+    /// `char` from an element's `shortcut()` to the class name to construct.
+    pub(crate) shortcuts: HashMap<char, &'static str>,
+    /// Last frame's drawing commands, kept so `texts()` can expose the string
+    /// table that indexes into them.
+    pub dl: DisplayList,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    pub fn new() -> Session {
+        let mut s = Session {
+            sim: Simulator::new(),
+            editor: Editor::new(),
+            view: View::default(),
+            width: 0.0,
+            height: 0.0,
+            pointer: (0, 0),
+            drag_screen: (0.0, 0.0),
+            gesture: Gesture::None,
+            drag_moved: false,
+            scroll: None,
+            stale: true,
+            shortcuts: HashMap::new(),
+            dl: DisplayList::new(),
+        };
+        s.shortcuts = input::shortcut_table();
+        s
+    }
+
+    // -----------------------------------------------------------------
+    // Document
+    // -----------------------------------------------------------------
+
+    /// Replace the document with `text`; returns how many element lines were
+    /// not understood.
+    ///
+    /// The parsing itself silently drops lines whose dump type has not been
+    /// ported, so the count is taken by re-scanning the text for element lines
+    /// and asking the registry about their types — the same rule
+    /// `circuit-core/examples/corpus_report.rs` uses.
+    pub fn load(&mut self, text: &str) -> usize {
+        let skipped = count_skipped_lines(text);
+        // Drop any in-flight gesture first: its undo snapshot belongs to the
+        // document that is about to be replaced.
+        self.editor.end_drag(&self.sim);
+        read_circuit(&mut self.sim, text, RC_NO_CENTER);
+        self.sim.analyze_circuit();
+        self.sim.need_analyze();
+        self.stale = false;
+        // A new document has its own history; keeping the old one would make
+        // Undo jump back into a circuit the user has left.
+        self.editor.undo_stack.clear();
+        self.editor.redo_stack.clear();
+        self.editor.mouse_elm = None;
+        self.editor.mouse_post = None;
+        self.editor.drag_elm = None;
+        self.editor.drag_from = None;
+        self.editor.selected_area = None;
+        self.gesture = Gesture::None;
+        self.scroll = None;
+        // The parser has already sized the box, so the circuit can be framed
+        // immediately, as the original's `centreCircuit` did on load.
+        self.centre_circuit();
+        skipped
+    }
+
+    pub fn dump(&self) -> String {
+        dump_circuit(&self.sim)
+    }
+
+    pub fn title(&self) -> String {
+        self.sim.title.clone()
+    }
+
+    pub fn set_title(&mut self, t: &str) {
+        self.sim.title = t.to_string();
+    }
+
+    /// The stable identifier the front-end puts in a share URL.
+    pub fn circuit_id(&self) -> String {
+        editor::circuit_id(&self.sim)
+    }
+
+    /// Parse the example-circuit menu; see [`crate::setup`].
+    pub fn setup_list(text: &str) -> String {
+        setup::parse_json(text)
+    }
+
+    // -----------------------------------------------------------------
+    // Options
+    // -----------------------------------------------------------------
+
+    pub fn option(&self, name: &str) -> f64 {
+        options::get(&self.sim, name).unwrap_or(0.0)
+    }
+
+    pub fn set_option(&mut self, name: &str, v: f64) -> bool {
+        if !options::set(&mut self.sim, name, v) {
+            return false;
+        }
+        // Several options change the matrix (the time steps) or element
+        // geometry (the grid size), so the next frame must re-analyse.
+        self.mark_stale();
+        true
+    }
+
+    pub fn option_names() -> String {
+        json::string_array(&options::names())
+    }
+
+    // -----------------------------------------------------------------
+    // Running
+    // -----------------------------------------------------------------
+
+    /// Run the simulator for the wall-clock time the frame took.
+    pub fn run(&mut self, elapsed_ms: f64) {
+        self.advance_analysis();
+        if !self.sim.sim_running {
+            return;
+        }
+        let iters = iteration_budget(elapsed_ms, self.sim.st.iter_count());
+        self.sim.run_circuit(iters);
+    }
+
+    pub fn set_running(&mut self, r: bool) {
+        self.sim.sim_running = r;
+    }
+
+    pub fn running(&self) -> bool {
+        self.sim.sim_running
+    }
+
+    pub fn reset(&mut self) {
+        self.sim.reset_action();
+        self.stale = true;
+    }
+
+    pub fn time(&self) -> f64 {
+        self.sim.st.t
+    }
+
+    pub fn time_step(&self) -> f64 {
+        self.sim.st.time_step
+    }
+
+    /// The message the simulator stopped with; empty when it is fine.
+    pub fn stop_message(&self) -> String {
+        self.sim.st.stop_message.clone().unwrap_or_default()
+    }
+
+    pub fn steps(&self) -> u64 {
+        self.sim.steps
+    }
+
+    /// Run the analysis pass if the document changed since the last one.
+    pub fn advance_analysis(&mut self) {
+        if self.stale {
+            self.sim.analyze_circuit();
+            self.stale = false;
+        }
+    }
+
+    /// Record that the document changed.
+    pub fn mark_stale(&mut self) {
+        self.sim.need_analyze();
+        self.stale = true;
+    }
+
+    // -----------------------------------------------------------------
+    // View and rendering
+    // -----------------------------------------------------------------
+
+    pub fn set_viewport(&mut self, w: f64, h: f64) {
+        self.width = if w > 0.0 { w } else { 0.0 };
+        self.height = if h > 0.0 { h } else { 0.0 };
+    }
+
+    /// Frame the whole document, as `zoomToFit` does.
+    pub fn zoom_to_fit(&mut self) {
+        self.centre_circuit();
+    }
+
+    fn centre_circuit(&mut self) {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return;
+        }
+        let bounds = Editor::circuit_bounds(&self.sim);
+        self.view.fit(bounds, self.width, self.height);
+    }
+
+    /// Build one frame's drawing commands and keep the text table for
+    /// [`Session::texts`].
+    pub fn render(&mut self, metrics: &mut dyn TextMetrics) -> Vec<f64> {
+        let settings = self.sim.st.draw_settings(self.sim.sim_running);
+        let mouse = self.editor.mouse_elm;
+        self.dl = editor::render(&mut self.sim, &settings, mouse, metrics);
+        self.dl.ops().to_vec()
+    }
+
+    /// The string table of the last frame, unit-separator joined.
+    pub fn texts(&self) -> String {
+        json::join_texts(self.dl.texts())
+    }
+
+    pub fn view(&self) -> [f64; 6] {
+        self.view.transform
+    }
+
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.view.pan(dx, dy);
+    }
+
+    pub fn zoom(&mut self, factor: f64, screen_x: f64, screen_y: f64) {
+        self.view.zoom_at(factor, screen_x, screen_y);
+    }
+
+    /// Zoom by an absolute change in scale about the viewport centre, which is
+    /// what the original's Zoom In/Out menu items and `+`/`-` keys did
+    /// (`zoomCircuit` adds to the scale rather than multiplying it).
+    pub fn zoom_by(&mut self, delta: f64) {
+        let old = self.view.scale();
+        if old <= 0.0 {
+            return;
+        }
+        self.view
+            .zoom_at((old + delta) / old, self.width / 2.0, self.height / 2.0);
+    }
+
+    pub fn set_scale(&mut self, scale: f64) {
+        self.view.set_scale(scale, self.width, self.height);
+    }
+
+    pub fn to_circuit(&self, x: f64, y: f64) -> [f64; 2] {
+        let (cx, cy) = self.view.to_circuit(x, y);
+        [cx as f64, cy as f64]
+    }
+
+    /// Posts that should be drawn, as x,y pairs.
+    pub fn posts(&self) -> Vec<f64> {
+        self.sim
+            .post_draw_list
+            .iter()
+            .flat_map(|p| [p.x as f64, p.y as f64])
+            .collect()
+    }
+
+    /// Posts that are only connected to one element but sit inside another.
+    pub fn bad_posts(&self) -> Vec<f64> {
+        self.sim
+            .bad_connection_list
+            .iter()
+            .flat_map(|p| [p.x as f64, p.y as f64])
+            .collect()
+    }
+
+    // -----------------------------------------------------------------
+    // Interaction
+    // -----------------------------------------------------------------
+
+    pub fn mouse_move(&mut self, x: f64, y: f64) {
+        input::mouse_move(self, x, y);
+    }
+
+    pub fn mouse_down(&mut self, x: f64, y: f64, mods: u32) {
+        input::mouse_down(self, x, y, mods);
+    }
+
+    pub fn mouse_drag(&mut self, x: f64, y: f64) {
+        input::mouse_drag(self, x, y);
+    }
+
+    pub fn mouse_up(&mut self, x: f64, y: f64) {
+        input::mouse_up(self, x, y);
+    }
+
+    pub fn wheel(&mut self, delta: f64, x: f64, y: f64) {
+        input::wheel(self, delta, x, y);
+    }
+
+    pub fn key(&mut self, k: &str, mods: u32) -> bool {
+        input::key(self, k, mods)
+    }
+
+    pub fn mouse_elm(&self) -> i32 {
+        match self.editor.mouse_elm {
+            Some(i) => i as i32,
+            None => -1,
+        }
+    }
+
+    pub fn mouse_mode(&self) -> String {
+        self.editor.mode.name().to_string()
+    }
+
+    pub fn set_mouse_mode(&mut self, mode: &str) -> bool {
+        match MouseMode::from_name(mode) {
+            Some(m) => {
+                self.editor.mode = m;
+                if m != MouseMode::AddElm {
+                    self.editor.adding = None;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Arm the next click to create an element of this class.
+    pub fn start_add(&mut self, class: &str) -> bool {
+        if registry::construct_element(class, 0, 0).is_none() {
+            return false;
+        }
+        self.editor.mode = MouseMode::AddElm;
+        self.editor.adding = Some(class.to_string());
+        true
+    }
+
+    pub fn select_all(&mut self) {
+        Editor::select_all(&mut self.sim);
+    }
+
+    pub fn clear_selection(&mut self) {
+        Editor::clear_selection(&mut self.sim);
+    }
+
+    pub fn delete_selection(&mut self) {
+        if Editor::selection(&self.sim).is_empty() {
+            // Nothing to delete; an undo entry for a no-op edit would be a
+            // step the user has to press Undo twice to get past.
+            return;
+        }
+        self.editor.push_undo(&self.sim);
+        input::delete_selection(self);
+    }
+
+    pub fn copy(&mut self) {
+        self.editor.copy(&self.sim);
+    }
+
+    pub fn cut(&mut self) {
+        self.editor.cut(&mut self.sim);
+        self.after_history_change();
+    }
+
+    pub fn paste(&mut self) {
+        let (x, y) = self.pointer;
+        if self.editor.paste(&mut self.sim, x, y) {
+            self.mark_stale();
+        }
+    }
+
+    pub fn duplicate(&mut self) {
+        if self.editor.duplicate(&mut self.sim) {
+            self.mark_stale();
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let done = self.editor.undo(&mut self.sim);
+        self.after_history_change();
+        done
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let done = self.editor.redo(&mut self.sim);
+        self.after_history_change();
+        done
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.editor.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.editor.can_redo()
+    }
+
+    pub fn push_undo(&mut self) {
+        self.editor.push_undo(&self.sim);
+    }
+
+    /// Undo/redo replaced the whole document, so any index the editor is
+    /// holding now refers to a different element (or none at all).
+    fn after_history_change(&mut self) {
+        self.editor.mouse_elm = None;
+        self.editor.mouse_post = None;
+        self.editor.drag_elm = None;
+        self.editor.drag_from = None;
+        self.editor.selected_area = None;
+        self.gesture = Gesture::None;
+        self.scroll = None;
+        self.stale = false;
+    }
+
+    // -----------------------------------------------------------------
+    // Queries for the UI
+    // -----------------------------------------------------------------
+
+    pub fn element_count(&self) -> usize {
+        self.sim.elms.len()
+    }
+
+    pub fn element_info(&self, i: usize) -> String {
+        json::element_info(&self.sim, i)
+    }
+
+    pub fn edit_rows(&self, i: usize) -> String {
+        json::edit_rows(&self.sim, i)
+    }
+
+    /// Write one edit row, as the generated edit dialog does.
+    ///
+    /// The frozen surface carries a number, so a row whose payload is text
+    /// (a text area's contents, a button's label) cannot be written from here;
+    /// see the crate documentation.
+    pub fn set_edit_value(&mut self, i: usize, row: usize, value: f64) -> bool {
+        let Some(mut ei) = self.sim.get_elm(i).and_then(|e| e.edit_info(row)) else {
+            return false;
+        };
+        match &mut ei.widget {
+            // The row's numeric value carries a checkbox's state, so that
+            // `editRows` → `setEditValue` round-trips.
+            EditWidget::Checkbox(checked) => *checked = value != 0.0,
+            EditWidget::Choice(_, selected) => *selected = value as i32,
+            _ => {}
+        }
+        ei.value = value;
+        let mut st = std::mem::take(&mut self.sim.st);
+        self.sim.elms[i].set_edit_value(row, &ei, &mut st);
+        self.sim.st = st;
+        self.mark_stale();
+        true
+    }
+
+    pub fn info_lines(&self) -> String {
+        let lines = editor::info_lines(
+            &self.sim,
+            self.editor.mouse_elm,
+            self.editor.mouse_post.is_some(),
+        );
+        lines.join("\n")
+    }
+
+    // -----------------------------------------------------------------
+    // Scopes
+    // -----------------------------------------------------------------
+
+    /// How many scopes the document has.
+    ///
+    /// Only the *docked* scopes — the ones a `.txt` file writes as `o` lines and
+    /// the original laid out in the bottom strip. An undocked scope is an
+    /// element (`ScopeElm`), drawn as part of the circuit, and has no entry in
+    /// this index space.
+    pub fn scope_count(&self) -> usize {
+        self.sim.scopes.len()
+    }
+
+    /// JSON describing one scope, or `null` when `i` is out of range.
+    pub fn scope_info(&self, i: usize) -> String {
+        json::scope_info(&self.sim, i)
+    }
+
+    /// One plot's visible samples as interleaved `[min0, max0, min1, max1, ...]`,
+    /// oldest first.
+    ///
+    /// Only the samples the GUI can see are returned — the original drew
+    /// `rect.width` of them — so an index in the returned array is a pixel
+    /// column. When the GUI has not reported a width the whole ring comes back,
+    /// which is what a headless caller wants.
+    pub fn scope_plot_data(&self, i: usize, plot: usize) -> Vec<f64> {
+        let Some(s) = self.sim.scopes.get(i) else {
+            return Vec::new();
+        };
+        let Some(p) = s.plots.get(plot) else {
+            return Vec::new();
+        };
+        let mut mins = Vec::new();
+        let mut maxs = Vec::new();
+        circuit_core::scope::plot_window(p, &mut mins, &mut maxs);
+        let visible = s.visible_sample_count().min(mins.len());
+        let start = mins.len() - visible;
+        let mut out = Vec::with_capacity(visible * 2);
+        for k in start..mins.len() {
+            out.push(mins[k]);
+            out.push(maxs[k]);
+        }
+        out
+    }
+
+    /// JSON for one plot's overlay statistics, or `null`.
+    pub fn scope_plot_stats(&self, i: usize, plot: usize) -> String {
+        let stats = self.sim.scopes.get(i).and_then(|s| s.stats(plot));
+        json::plot_stats(stats)
+    }
+
+    /// The GUI's pixel geometry for one scope.
+    ///
+    /// The core sizes the ring buffer from the width, so this must be called
+    /// whenever the strip is re-laid-out — and a shifted or resized scope
+    /// re-samples at a different rate.
+    pub fn set_scope_layout(&mut self, i: usize, x: i32, y: i32, w: i32, h: i32) {
+        let t = self.sim.st.t;
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_rect(x, y, w, h, t);
+        }
+    }
+
+    pub fn set_scope_flag(&mut self, i: usize, flag: i32, on: bool) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_flag_bit(flag, on);
+        }
+    }
+
+    pub fn set_scope_speed(&mut self, i: usize, speed: i32) {
+        let t = self.sim.st.t;
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_speed(speed, t);
+        }
+    }
+
+    pub fn set_scope_position(&mut self, i: usize, position: i32) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.position = position;
+        }
+    }
+
+    /// Make scope `i` the selected one, or clear the selection when `on` is
+    /// false or `i` is out of range.
+    pub fn set_scope_selected(&mut self, i: usize, on: bool) {
+        for (k, s) in self.sim.scopes.iter_mut().enumerate() {
+            s.selected = on && k == i;
+        }
+    }
+
+    /// The index of the selected scope, or -1.
+    pub fn scope_selected(&self) -> i32 {
+        self.sim
+            .scopes
+            .iter()
+            .position(|s| s.selected)
+            .map(|i| i as i32)
+            .unwrap_or(-1)
+    }
+
+    // -----------------------------------------------------------------
+    // Geometry helpers shared with the input layer
+    // -----------------------------------------------------------------
+
+    /// The circuit coordinate under a screen point, snapped to the grid.
+    pub(crate) fn snap_at(&self, x: f64, y: f64) -> (i32, i32) {
+        let (cx, cy) = self.view.to_circuit(x, y);
+        (
+            Editor::snap_grid(&self.sim, cx),
+            Editor::snap_grid(&self.sim, cy),
+        )
+    }
+}
+
+/// The rectangle spanned by two circuit coordinates, in circuit units.
+pub(crate) fn rect_between(a: (i32, i32), b: (i32, i32)) -> Rect {
+    Rect::new(
+        a.0.min(b.0),
+        a.1.min(b.1),
+        (a.0 - b.0).abs(),
+        (a.1 - b.1).abs(),
+    )
+}
+
+/// Does `line` look like an element line whose dump type is not ported?
+///
+/// Type codes that are not elements at all — options, scopes, models, sliders,
+/// hints, subcircuit bodies — are never counted, because the parser handles
+/// them rather than skipping them.
+fn line_is_unported_element(line: &str) -> bool {
+    let Some(token) = line.split_whitespace().next() else {
+        return false;
+    };
+    let Some(first) = token.chars().next() else {
+        return false;
+    };
+    let mut tint = first as i32;
+    if token.chars().all(|c| c.is_ascii_digit()) {
+        match token.parse::<i32>() {
+            Ok(v) => tint = v,
+            Err(_) => return false,
+        }
+    }
+    if is_structural(tint) {
+        return false;
+    }
+    !registry::is_ported(tint)
+}
+
+fn is_structural(tint: i32) -> bool {
+    matches!(
+        tint,
+        x if x == '$' as i32
+            || x == 'o' as i32
+            || x == 'h' as i32
+            || x == '!' as i32
+            || x == '%' as i32
+            || x == '?' as i32
+            || x == 'B' as i32
+            || x == '.' as i32
+    ) || tint == 34
+        || tint == 32
+        || tint == 38
+}
+
+/// How many element lines [`Session::load`] will have to skip.
+pub fn count_skipped_lines(text: &str) -> usize {
+    text.lines().filter(|l| line_is_unported_element(l)).count()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use circuit_core::draw::ApproxTextMetrics;
+
+    /// 10 V across two equal resistors: midpoint at 5 V.
+    pub(crate) const DIVIDER: &str = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 0 40 10 0 0 0.5
+g 0 48 0 64 0
+w 0 0 48 0 0
+r 48 0 48 32 0 1000
+r 48 32 48 48 0 1000
+w 48 48 0 48 0
+";
+
+    /// A switch, so hit-testing and switch flipping have something to find.
+    pub(crate) const WITH_SWITCH: &str = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 64 0 0 0 0 40 10 0 0 0.5
+g 0 64 0 80 0
+w 0 0 32 0 0
+s 32 0 32 32 0 1 false
+r 32 32 0 32 0 1000
+";
+
+    /// A session with a loaded circuit, a viewport and one rendered frame —
+    /// elements only compute the bounding box hit-testing uses while drawing.
+    pub(crate) fn session(text: &str) -> Session {
+        let mut s = Session::new();
+        s.set_viewport(800.0, 600.0);
+        s.load(text);
+        let mut m = ApproxTextMetrics;
+        s.render(&mut m);
+        s
+    }
+
+    #[test]
+    fn load_reports_the_element_lines_it_cannot_understand() {
+        let mut s = Session::new();
+        // 'q' is not a dump type; the options line and a scope are not element
+        // lines at all.
+        let text = format!("{DIVIDER}q 9 9 9 9 0 1 2 3\no 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+        assert_eq!(s.load(&text), 1);
+        assert_eq!(s.element_count(), 6);
+        assert_eq!(s.load(DIVIDER), 0);
+    }
+
+    #[test]
+    fn load_analyses_and_clears_the_undo_history() {
+        let mut s = session(DIVIDER);
+        s.select_all();
+        s.push_undo();
+        s.delete_selection();
+        assert!(s.can_undo());
+        assert_eq!(s.element_count(), 0);
+        s.load(DIVIDER);
+        assert_eq!(s.element_count(), 6);
+        assert!(!s.can_undo(), "a new document has no history");
+        assert!(!s.can_redo());
+        // Analysed, so the first frame renders posts rather than nothing.
+        assert!(!s.sim.post_draw_list.is_empty());
+        assert!(!s.stale);
+    }
+
+    #[test]
+    fn load_frames_the_circuit_in_the_viewport() {
+        let s = session(DIVIDER);
+        // The divider spans (0,0)-(48,64); its centre must land near the middle.
+        let (sx, sy) = s.view.to_screen(24.0, 24.0);
+        assert!((sx - 400.0).abs() < 40.0, "{sx}");
+        assert!((sy - 300.0).abs() < 40.0, "{sy}");
+        assert!(s.view.scale() > 1.0);
+    }
+
+    #[test]
+    fn a_frame_is_a_command_stream_with_a_text_table() {
+        let mut s = session(DIVIDER);
+        let mut m = ApproxTextMetrics;
+        let ops = s.render(&mut m);
+        assert!(!ops.is_empty());
+        assert_eq!(*ops.last().unwrap(), circuit_core::draw::op::END);
+        // Joined with the unit separator, and the table is per frame.
+        let texts = s.texts();
+        assert!(!texts.is_empty());
+        assert!(texts.contains('\u{1f}') || s.dl.texts().len() == 1);
+        s.render(&mut m);
+        assert_eq!(s.texts(), texts, "rendering is deterministic");
+    }
+
+    #[test]
+    fn running_advances_only_when_running() {
+        let mut s = session(DIVIDER);
+        s.set_running(true);
+        let t0 = s.time();
+        // A 16 ms frame at the default speed must take many timesteps.
+        s.run(16.0);
+        assert!(s.time() > t0, "t stayed at {t0}");
+        assert!(s.steps() > 0);
+        s.set_running(false);
+        let t1 = s.time();
+        s.run(16.0);
+        assert_eq!(s.time(), t1, "a paused simulator must not advance");
+        assert!(!s.running());
+    }
+
+    #[test]
+    fn analysis_runs_once_per_change() {
+        let mut s = session(DIVIDER);
+        s.stale = false;
+        let posts = s.posts().len();
+        s.run(16.0);
+        s.run(16.0);
+        assert_eq!(s.posts().len(), posts);
+        // A document change schedules exactly one more analysis.
+        s.delete_selection();
+        assert_eq!(s.posts().len(), posts);
+        s.select_all();
+        s.delete_selection();
+        s.run(16.0);
+        assert!(s.posts().is_empty(), "everything is gone, so no posts");
+    }
+
+    #[test]
+    fn the_option_table_reaches_the_session() {
+        let mut s = session(DIVIDER);
+        assert_eq!(s.option("grid_size"), 16.0);
+        assert!(s.set_option("grid_size", 8.0));
+        assert_eq!(s.option("grid_size"), 8.0);
+        assert_eq!(s.option("not_an_option"), 0.0);
+        assert!(!s.set_option("not_an_option", 1.0));
+        assert!(Session::option_names().starts_with("[\"dots\","));
+    }
+
+    #[test]
+    fn undo_redo_and_the_clipboard_work_through_the_session() {
+        let mut s = session(DIVIDER);
+        let before = s.dump();
+        s.select_all();
+        s.copy();
+        s.paste();
+        assert!(s.element_count() > 6);
+        assert!(s.can_undo());
+        assert!(s.undo());
+        assert_eq!(s.dump(), before);
+        assert!(s.redo());
+        assert_ne!(s.dump(), before);
+        assert_eq!(s.circuit_id(), s.dump());
+    }
+
+    #[test]
+    fn start_add_rejects_a_class_that_does_not_exist() {
+        let mut s = Session::new();
+        assert!(s.start_add("ResistorElm"));
+        assert_eq!(s.mouse_mode(), "AddElm");
+        assert!(!s.start_add("NonexistentElm"));
+        assert!(s.set_mouse_mode("DragAll"));
+        assert_eq!(s.mouse_mode(), "DragAll");
+        assert!(!s.set_mouse_mode("Nonsense"));
+    }
+
+    #[test]
+    fn the_value_ladder_is_the_e12_series_for_the_part() {
+        // Resistors span 1 Ω to 1 MΩ.
+        let table = ScrollTable::new(0, 6, 1000.0, |a, b| a == b);
+        let values = table.values();
+        assert_eq!(values.len(), 6 * 12 + 1);
+        assert_eq!(values[0], 1.0);
+        assert_eq!(values[1], 1.2);
+        assert_eq!(values[11], 8.2);
+        assert_eq!(values[12], 10.0);
+        assert_eq!(*values.last().unwrap(), 1e6);
+        assert_eq!(table.current(), 36, "1 kΩ is the first row of the kΩ decade");
+
+        // Capacitors are in picofarads, inductors in microhenries.
+        assert_eq!(ScrollTable::new(-11, -3, 1e-6, |a, b| a == b).values().len(), 8 * 12 + 1);
+        assert_eq!(ScrollTable::new(-6, 0, 1e-3, |a, b| a == b).values().len(), 6 * 12 + 1);
+
+        // 4.7 kΩ is the ninth row of the kΩ decade, so it is found, not
+        // inserted.
+        let table = ScrollTable::new(0, 6, 4700.0, |a, b| a == b);
+        assert_eq!(table.current(), 44);
+        // 4321 Ω is not on the ladder at all, so it becomes a row of its own.
+        let table = ScrollTable::new(0, 6, 4321.0, |a, b| a == b);
+        assert_eq!(table.values()[table.current()], 4321.0);
+    }
+
+    #[test]
+    fn stepping_the_ladder_clamps_at_both_ends() {
+        let mut table = ScrollTable::new(0, 6, 1000.0, |a, b| a == b);
+        let start = table.current();
+        // One row per 100 px, and an event smaller than that changes nothing.
+        assert_eq!(table.step(50.0), None);
+        assert_eq!(table.step(60.0), Some(1200.0));
+        assert_eq!(table.current(), start + 1);
+        // Scrolling the other way comes back immediately, not after a row of
+        // cancelled-out overshoot.
+        assert_eq!(table.step(-100.0), Some(1000.0));
+        // The ends of the ladder hold.
+        assert_eq!(table.step(-1e9), Some(1.0));
+        assert_eq!(table.current(), 0);
+        assert_eq!(table.step(1e9), Some(1e6));
+        assert_eq!(table.current(), table.values().len() - 1);
+    }
+
+    // ---- scopes ----------------------------------------------------------
+
+    use circuit_core::scope::{Scope, ScopePlot, FLAG_SHOW_RMS, UNITS_V, VAL_VOLTAGE};
+
+    fn session_with_scope() -> Session {
+        let mut s = Session::new();
+        let mut sc = Scope::new();
+        sc.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.sim.scopes.push(sc);
+        s
+    }
+
+    #[test]
+    fn a_scope_layout_sizes_the_ring_to_a_power_of_two_covering_the_width() {
+        let mut s = session_with_scope();
+        s.set_scope_layout(0, 10, 20, 700, 120);
+        assert_eq!(s.sim.scopes[0].scope_point_count, 1024);
+        assert_eq!(s.sim.scopes[0].rect.x, 10);
+        assert_eq!(s.sim.scopes[0].rect.height, 120);
+        // A narrower strip shrinks the ring to match.
+        s.set_scope_layout(0, 10, 20, 100, 120);
+        assert_eq!(s.sim.scopes[0].scope_point_count, 128);
+        assert!(
+            s.sim.scopes[0]
+                .plots
+                .iter()
+                .all(|p| p.min_values.len() == 128 && p.max_values.len() == 128)
+        );
+        // Out-of-range indices are ignored, not panics.
+        s.set_scope_layout(3, 0, 0, 10, 10);
+    }
+
+    #[test]
+    fn scope_data_is_interleaved_and_newest_last() {
+        let mut s = session_with_scope();
+        s.set_scope_layout(0, 0, 0, 4, 40);
+        assert_eq!(s.sim.scopes[0].scope_point_count, 4);
+        // Without a layout the whole ring is returned.
+        let full = s.scope_plot_data(0, 0);
+        assert_eq!(full.len(), 4 * 2);
+        assert!(s.scope_plot_data(0, 1).is_empty(), "there is only one plot");
+        assert!(s.scope_plot_data(9, 0).is_empty());
+
+        s.sim.scopes[0].plots[0].min_values = vec![-1.0, -2.0, -3.0, -4.0];
+        s.sim.scopes[0].plots[0].max_values = vec![1.0, 2.0, 3.0, 4.0];
+        s.sim.scopes[0].plots[0].ptr = 2;
+        let data = s.scope_plot_data(0, 0);
+        // `plot_window` walks the ring from the slot after the write pointer
+        // around to it, so the last pair is the value at `ptr` — the newest.
+        assert_eq!(data.len(), 8);
+        assert_eq!(data[data.len() - 2..], [-3.0, 3.0]);
+    }
+
+    #[test]
+    fn scope_statistics_and_flags_reach_the_bindings() {
+        let mut s = session_with_scope();
+        s.set_scope_layout(0, 0, 0, 16, 40);
+        s.sim.scopes[0].plots[0].min_values = vec![-2.0; 16];
+        s.sim.scopes[0].plots[0].max_values = vec![2.0; 16];
+        let json = s.scope_plot_stats(0, 0);
+        assert!(json.contains("\"max\":2"), "{json}");
+        assert!(json.contains("\"min\":-2"), "{json}");
+        assert_eq!(s.scope_plot_stats(0, 1), "null");
+        assert_eq!(s.scope_plot_stats(4, 0), "null");
+
+        s.set_scope_flag(0, FLAG_SHOW_RMS, true);
+        assert!(s.scope_info(0).contains("\"showRms\":true"));
+        s.set_scope_flag(0, FLAG_SHOW_RMS, false);
+        assert!(s.scope_info(0).contains("\"showRms\":false"));
+        assert_eq!(s.scope_info(3), "null");
+    }
+
+    #[test]
+    fn only_one_scope_at_a_time_can_be_selected() {
+        let mut s = session_with_scope();
+        s.sim.scopes.push(Scope::new());
+        assert_eq!(s.scope_selected(), -1);
+        s.set_scope_selected(1, true);
+        assert_eq!(s.scope_selected(), 1);
+        s.set_scope_selected(0, true);
+        assert_eq!(s.scope_selected(), 0);
+        assert!(!s.sim.scopes[1].selected);
+        s.set_scope_selected(0, false);
+        assert_eq!(s.scope_selected(), -1);
+    }
+
+    #[test]
+    fn a_scope_line_in_the_text_becomes_a_scope_the_binding_can_read() {
+        // The first scope line of the reference's lrc.txt.
+        let text = format!("{DIVIDER}o 0 64 0 4099 20 0.05 0 2 0 3\n");
+        let mut s = Session::new();
+        assert_eq!(s.load(&text), 0, "the scope line is not an element line");
+        assert_eq!(s.scope_count(), 1);
+        assert_eq!(s.sim.scopes[0].speed, 64);
+        assert_eq!(s.sim.scopes[0].plots.len(), 2);
+        // A scope with no layout yet still answers with its whole ring.
+        let data = s.scope_plot_data(0, 0);
+        assert_eq!(data.len(), s.sim.scopes[0].scope_point_count * 2);
+        // ...and the scope survives a dump, so the GUI's changes are not lost.
+        assert!(s.dump().contains("\no 0 64 0 "), "{}", s.dump());
+    }
+}

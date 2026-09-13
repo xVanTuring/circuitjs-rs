@@ -1,0 +1,137 @@
+# circuitjs-rs
+
+A Rust port of [CircuitJS1](https://github.com/pfalstad/circuitjs1), the electronic
+circuit simulator originally written by Paul Falstad as a Java applet and adapted
+for the browser by Iain Sharp.
+
+The port is split so that **one simulation core drives any number of GUIs**:
+
+```
+circuitjs-rs/
+├── crates/circuit-core/   the simulation, document format and view/editor model.
+│                          No platform dependencies — compiles for native and wasm.
+├── crates/circuit-wasm/   a wasm-bindgen wrapper exposing the core to JavaScript
+└── web/                   the browser front-end (Vite + TypeScript + Canvas2D)
+```
+
+The original Java, kept alongside as the reference, lives in `../circuitjs1/`.
+
+## Quick start
+
+```bash
+# The core: simulation, parser, editor model. ~660 tests.
+cargo test -p circuit-core
+
+# Coverage / health report over the 330 bundled example circuits.
+cargo run --release -p circuit-core --example corpus_report
+
+# The wasm binding.
+cargo test -p circuit-wasm
+wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
+
+# The browser front-end.
+cd web
+npm install
+npm run dev                      # http://localhost:5173
+npm run typecheck && npm run build
+node scripts/smoke.mjs           # headless Playwright checks against dist/
+```
+
+`web/scripts/sync-assets.mjs` copies `setuplist.txt` and the 330 example circuits
+out of `../circuitjs1/src/com/lushprojects/circuitjs1/public/` into `web/public/`;
+it runs automatically before `dev` and `build` and is a no-op when they are already
+current. Point `CIRCUITJS1_DIR` at a different checkout if yours is elsewhere.
+
+## Status
+
+| | |
+|---|---|
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised |
+| Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
+| Rendering | every bundled circuit renders without panicking |
+| Tests | 303 unit + ~360 integration/composition, covering physics with hand-derived expectations, invariants, and per-element round-trips |
+| Browser front-end | loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
+| macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
+
+### Verified end to end
+
+The front-end's smoke test drives the real wasm build in a real browser and asserts
+behaviour rather than pixels: an example circuit loads from the served directory,
+the divider in `voltdivide.txt` reads 5 V / 7.5 V / 2.5 V at its taps, editing a
+resistor to `2k2` moves a node to 3.125 V, a `?ctz=` deep link round-trips through
+LZString, a circuit with an `o` line reports a scope whose plot buffer holds 635
+distinct sample values against the 2-3 Hz sine it is watching, and the scope
+settings panel's checkbox reaches the core as a flag bit. Run `node
+scripts/smoke.mjs` for the current list.
+
+## Fidelity to the original
+
+The port reproduces the original's *behaviour*, including the parts that are
+surprising, because the file format and the numerical results depend on them:
+
+- **Node identity is geometric.** Two element posts are the same electrical node
+  exactly when their integer coordinates are equal. There is no node table in the
+  file format.
+- **Node numbering follows element order.** Reordering element lines can change
+  which node becomes the reference and therefore the results; `make_node_list`
+  keeps the original's order deliberately.
+- **Matrix simplification.** Rows with a single non-constant entry are eliminated
+  and their value becomes a constant, with later stamps folded into the right-hand
+  side. The `RowInfo` indirection is reproduced rather than replaced by a solver
+  from a crate, because the elimination order affects the last bits of the result
+  and hence nonlinear convergence.
+- **Crout LU with the original's pivoting.** Partial pivoting uses `>=`, so ties
+  select the *last* candidate row; a zero pivot is replaced with `1e-18` instead of
+  failing.
+- **The convergence protocol** is a single boolean that elements clear, plus
+  per-element Newton limiting and gmin stepping — not a residual norm.
+- **Grid snapping has a half-cell bias downwards** (`(x + size/2 - 1) & ~(size-1)`),
+  so with a 16-unit grid the first coordinate that rounds up is 9, not 8.
+- **Wires are removed from the matrix** and their currents computed by a separate
+  propagation pass.
+
+Where the port *diverges*, it is deliberate and documented at the site:
+
+- **Deterministic iteration.** The original used an unseeded `java.util.Random` and
+  `HashMap` iteration order in a few places; the port seeds its
+  `java.util.Random`-compatible LCG and uses ordered maps, so a circuit replays
+  identically. The RNG reproduces Java's stream exactly for a given seed, including
+  the `Math.abs(Integer.MIN_VALUE)` overflow quirk in `getrand`.
+- **No wall-clock in the simulation.** `runCircuit`'s frame pacing moved out to the
+  caller, so results do not depend on host timing. `ProbeElm`/`TestPointElm` measure
+  with simulation time, not `System.currentTimeMillis()`.
+- **The audio elements** model the signal path faithfully (sample buffers, the
+  exact integer stream the original handed to Web Audio) but do not touch an audio
+  device. The core never blocks on I/O.
+- **Composite internal nodes** are ordered by insertion rather than by `HashMap`
+  iteration, so subcircuit node numbering is reproducible.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `crates/circuit-core/src/geom.rs` | integer `Point`/`Rect`, interpolation |
+| `crates/circuit-core/src/draw.rs` | the display list — how elements draw without a canvas |
+| `crates/circuit-core/src/editor.rs` | view transform, hit-testing, selection, undo, render, info panel |
+| `crates/circuit-core/src/matrix.rs` | dense matrix + the original's LU |
+| `crates/circuit-core/src/sim.rs` | node analysis, stamping, the time-stepping loop |
+| `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
+| `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |
+| `crates/circuit-core/src/models.rs` | named diode/transistor/logic/subcircuit models |
+| `crates/circuit-core/src/expr.rs` | the expression evaluator for controlled sources |
+| `crates/circuit-core/src/scope.rs` | scope buffers, FFT, statistics |
+| `crates/circuit-core/tests/` | the test suite, including the shared harness |
+| `web/src/renderer.ts` | Canvas2D replayer for the display list |
+| `web/src/ui.ts` | menus, sidebar, gestures, status |
+| `web/src/dialogs.ts` | edit dialogs generated from the core's `editRows()` |
+| `web/src/scopes.ts` | scope-strip layout and trace drawing |
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for why it is shaped this way, and for
+what a macOS front-end needs.
+
+## License
+
+GNU General Public License v2.0 or later — the same licence as the original, which
+this is a derivative work of. See `COPYING.txt`. CircuitJS1 is
+Copyright (C) Paul Falstad and Iain Sharp; the port preserves that attribution in
+every file header and in the web UI's footer.

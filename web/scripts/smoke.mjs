@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Part of circuitjs-rs, a derivative work of CircuitJS1
+// (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
+//
+// Headless smoke test: serve dist/, drive the page with Playwright and check
+// that a known circuit simulates. Run with `node scripts/smoke.mjs`
+// (`npm run smoke` builds first). Pass `--mock` to force the mock back-end.
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
+const dist = path.join(webRoot, 'dist');
+const shotDir = path.join(webRoot, 'screenshots');
+const forceMock = process.argv.includes('--mock');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+function fail(message) {
+  process.stdout.write(`FAIL  ${message}\n`);
+  process.exitCode = 1;
+}
+
+function check(label, condition, detail = '') {
+  const mark = condition ? 'ok  ' : 'FAIL';
+  process.stdout.write(`${mark}  ${label}${detail ? ` — ${detail}` : ''}\n`);
+  if (!condition) process.exitCode = 1;
+  return condition;
+}
+
+function ensureBuild() {
+  if (fs.existsSync(path.join(dist, 'index.html'))) return;
+  process.stdout.write('dist/ is missing; running `vite build` first\n');
+  const res = spawnSync('npx', ['vite', 'build'], { cwd: webRoot, stdio: 'inherit', shell: false });
+  if (res.status !== 0) {
+    process.stdout.write('build failed\n');
+    process.exit(1);
+  }
+}
+
+function serve(root) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    let file = path.join(root, decodeURIComponent(url.pathname));
+    if (!file.startsWith(root)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+    if (!fs.existsSync(file)) {
+      res.writeHead(404, { 'content-type': 'text/plain' }).end('not found');
+      return;
+    }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+  });
+}
+
+async function main() {
+  ensureBuild();
+  const { chromium } = await import('playwright');
+  const { server, port } = await serve(dist);
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
+
+  const consoleErrors = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => consoleErrors.push(`pageerror: ${err.message}`));
+
+  const base = `http://127.0.0.1:${port}/index.html`;
+  const open = async (query = '') => {
+    const params = [forceMock ? 'mock=1' : '', query].filter(Boolean).join('&');
+    const url = `${base}${params ? `?${params}` : ''}`;
+    process.stdout.write(`opening ${url}\n`);
+    await page.goto(url, { waitUntil: 'load' });
+    await page.waitForFunction(() => window.__sim && window.__sim.isReady(), null, { timeout: 20000 });
+    await page.waitForTimeout(400);
+  };
+  await open();
+
+  const backend = await page.evaluate(() => window.__sim.backend);
+  const note = await page.evaluate(() => window.__sim.note);
+  process.stdout.write(`back-end: ${backend}${note ? ` (${note})` : ''}\n`);
+
+  // The example circuits are copied out of the reference checkout by
+  // scripts/sync-assets.mjs; without them `loadCircuit` reports an HTTP error.
+  await page.evaluate(() => window.__sim.loadCircuit('voltdivide.txt'));
+  await page.waitForFunction(() => window.__sim.sim.elementCount() > 0, null, { timeout: 10000 });
+  await page.evaluate(() => window.__sim.step(120));
+
+  const elements = await page.evaluate(() => window.__sim.sim.elementCount());
+  check('example circuit loaded from /circuits', elements === 15, `${elements} elements`);
+
+  const exampleTexts = await page.evaluate(() => window.__sim.drawnTexts());
+  check('example circuit is drawn', exampleTexts.length > 0, JSON.stringify(exampleTexts));
+
+  // A 10 V source across two 1 kΩ resistors with an analog output at the tap:
+  // the tap must read 5 V. This is the fixture `crates/circuit-core`'s own
+  // editor tests use, with an `O` element added so the node voltage is drawn.
+  const divider = [
+    '$ 1 0.000005 10.20027730826997 50 5 50 0.00000000005',
+    'v 0 48 0 0 0 0 40 10 0 0 0.5',
+    'g 0 48 0 64 0',
+    'w 0 0 48 0 0',
+    'r 48 0 48 32 0 1000',
+    'r 48 32 48 48 0 1000',
+    'w 48 48 0 48 0',
+    'O 48 32 80 32 1',
+    '',
+  ].join('\n');
+  const skipped = await page.evaluate((text) => window.__sim.loadText(text, 'smoke divider'), divider);
+  await page.evaluate(() => window.__sim.step(160));
+  check('divider parsed completely', skipped === 0, `${skipped} line(s) skipped`);
+
+  const texts = await page.evaluate(() => window.__sim.drawnTexts());
+  check('node voltage is 5 V', texts.includes('5 V'), `drawn: ${JSON.stringify(texts)}`);
+
+  const dividerCount = await page.evaluate(() => window.__sim.sim.elementCount());
+  check('every divider element was built', dividerCount === 7, `${dividerCount} elements`);
+
+  const sample = await page.evaluate(() => window.__sim.pixelSample());
+  check(
+    'canvas is not blank',
+    sample.distinct > 1 && sample.nonBackground > 100,
+    `${sample.distinct} distinct colours, ${sample.nonBackground} drawn samples`,
+  );
+
+  const info = await page.evaluate(() => window.__sim.infoLines());
+  check('info panel reports the clock', info.some((l) => l.startsWith('t = ')), JSON.stringify(info));
+
+  // Double-clicking an element must open the generated editor, and the numeric
+  // shorthand the original accepts (`2k2` = 2200) must reach the core.
+  const point = await page.evaluate(() => {
+    const v = Array.from(window.__sim.sim.view());
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    // The upper resistor's body centre, in circuit coordinates.
+    return { x: r.left + 48 * v[0] + v[4], y: r.top + 16 * v[3] + v[5] };
+  });
+  await page.mouse.dblclick(point.x, point.y);
+  await page.waitForSelector('.modal', { timeout: 5000 });
+  const dialogTitle = await page.textContent('.modal-title');
+  check('double-click opens the element editor', /Resistor/.test(dialogTitle ?? ''), dialogTitle ?? '');
+  await page.fill('.modal input[type=text]', '2k2');
+  await page.click('.modal .dialog-button.primary');
+  await page.evaluate(() => window.__sim.step(160));
+  const edited = await page.evaluate(() => ({
+    dump: window.__sim.sim.dump(),
+    texts: window.__sim.drawnTexts(),
+  }));
+  check('2k2 reached the core as 2200', / 2200\b/.test(edited.dump), '');
+  // 10 V across 2.2 kΩ over 1 kΩ: the tap sits at 3.125 V.
+  check(
+    'edited value changes the node voltage',
+    edited.texts.some((s) => /^3\.12[45] V$/.test(s)),
+    JSON.stringify(edited.texts),
+  );
+
+  // ---- oscilloscope --------------------------------------------------------
+  // `capac.txt` is a 40 Hz source across an RC leg with two `o` scope lines
+  // (capacitor voltage and current): small, and its trace is a real waveform
+  // rather than a constant.
+  await page.evaluate(() => window.__sim.loadCircuit('capac.txt'));
+  await page.waitForFunction(() => window.__sim.sim.scopeCount() > 0, null, { timeout: 10000 });
+  // Run long enough for several periods to land in the ring buffer. The loop is
+  // bounded so a stopped simulator cannot hang the test.
+  const ran = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 0.2 && guard++ < 200) window.__sim.step(200);
+    return { t: sim.time(), steps: sim.steps() };
+  });
+
+  const scope = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    const raw = sim.scopePlotData(0, 0);
+    const values = Array.from(raw);
+    return {
+      count: sim.scopeCount(),
+      backend: window.__sim.scopeBackend(),
+      info: JSON.parse(sim.scopeInfo(0)),
+      canvas: window.__sim.canvasSize(),
+      samples: values.length,
+      distinct: new Set(values.map((v) => v.toFixed(9))).size,
+      first: values.slice(0, 4).map((v) => Number(v.toFixed(4))),
+      last: values.slice(-4).map((v) => Number(v.toFixed(4))),
+      stats: JSON.parse(sim.scopePlotStats(0, 0)),
+    };
+  });
+  check(
+    'a circuit with an o line reports scopes',
+    scope.count > 0,
+    `scopeCount()=${scope.count} (${scope.backend}) at t=${ran.t.toFixed(3)}s, ${ran.steps} steps`,
+  );
+  check(
+    'scopePlotData holds a waveform, not one repeated value',
+    scope.samples > 2 && scope.distinct > 1,
+    `${scope.samples} values, ${scope.distinct} distinct, first ${JSON.stringify(scope.first)}, last ${JSON.stringify(scope.last)}`,
+  );
+  check(
+    'scopePlotStats describes the trace',
+    scope.stats !== null && scope.stats.max > scope.stats.min,
+    JSON.stringify(scope.stats),
+  );
+  check(
+    'the plot was laid out and the ring covers it',
+    scope.info.plotCount === 2 && scope.info.rect[2] > 0 && scope.info.rect[3] >= scope.canvas.h * 0.2,
+    `rect=${JSON.stringify(scope.info.rect)} of ${JSON.stringify(scope.canvas)} plotCount=${scope.info.plotCount} speed=${scope.info.speed}`,
+  );
+
+  fs.mkdirSync(shotDir, { recursive: true });
+  const scopeShot = path.join(shotDir, `smoke-scope-${backend}.png`);
+  await page.screenshot({ path: scopeShot });
+  process.stdout.write(`scope screenshot: ${scopeShot}\n`);
+
+  // The settings wheel opens the properties panel, and its checkboxes must
+  // reach the core as `Scope.FLAG_*` bits.
+  const gear = await page.evaluate(() => {
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    const rect = JSON.parse(window.__sim.sim.scopeInfo(0)).rect;
+    return { x: r.left + rect[0] + 18, y: r.top + rect[1] + rect[3] - 18 };
+  });
+  await page.mouse.click(gear.x, gear.y);
+  await page.waitForSelector('.modal', { timeout: 5000 });
+  const panelTitle = await page.textContent('.modal-title');
+  check('the gear opens the scope settings', /Scope Properties/.test(panelTitle ?? ''), panelTitle ?? '');
+  await page.screenshot({ path: path.join(shotDir, `smoke-scope-settings-${backend}.png`) });
+  const rmsRow = page.locator('.modal label.edit-row', { hasText: 'Show RMS Average' }).locator('input');
+  await rmsRow.check();
+  await page.click('.modal .dialog-button.primary');
+  const flagged = await page.evaluate(() => JSON.parse(window.__sim.sim.scopeInfo(0)));
+  check(
+    'a settings checkbox reaches the core as a flag bit',
+    flagged.showRms === true && (flagged.flags & 16384) !== 0,
+    `flags=${flagged.flags} showRms=${flagged.showRms}`,
+  );
+  await page.evaluate(() => window.__sim.sim.setScopeFlag(0, 16384, false));
+
+  const strip = await page.evaluate(() => window.__sim.scopeStripSample(1));
+  check(
+    'the scope region of the canvas is drawn',
+    strip.distinct > 1,
+    `${strip.distinct} distinct colours, ${strip.nonBackground} drawn samples`,
+  );
+
+  // The share-link checks below expect the divider document, which the scope
+  // checks above replaced.
+  await page.evaluate((text) => window.__sim.loadText(text, 'smoke divider'), divider);
+  await page.evaluate(() => window.__sim.step(120));
+
+  // The share link must round-trip through the same lz-string the original
+  // ships, so a link made here opens there.
+  const linkOk = await page.evaluate(() => {
+    const link = window.__sim.exportLink();
+    const ctz = new URL(link).searchParams.get('ctz');
+    return { link: link.slice(0, 80), hasCtz: Boolean(ctz) && ctz.length > 10 };
+  });
+  check('export link carries a ?ctz= payload', linkOk.hasCtz, linkOk.link);
+
+  // Start-up parameters, matching circuitjs1/README.md: a share link, a plain
+  // `cct=` blob, and a named example circuit.
+  const link = await page.evaluate(() => window.__sim.exportLink());
+  await open(new URL(link).search.slice(1));
+  const shared = await page.evaluate(() => window.__sim.sim.elementCount());
+  check('?ctz= link loads the circuit', shared === 7, `${shared} elements`);
+
+  await open('startCircuit=voltdivide.txt');
+  const named = await page.evaluate(() => window.__sim.sim.elementCount());
+  check('?startCircuit= loads an example', named === 15, `${named} elements`);
+
+  // Percent-encoded once, exactly as a browser sends it.
+  await open('cct=' + encodeURIComponent(divider));
+  const fromText = await page.evaluate(() => window.__sim.sim.elementCount());
+  check('?cct= loads an inline circuit', fromText === 7, `${fromText} elements`);
+
+  // Back to a known state for the screenshot.
+  await open('startCircuit=555int.txt');
+
+  check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
+
+  fs.mkdirSync(shotDir, { recursive: true });
+  const shot = path.join(shotDir, `smoke-${backend}.png`);
+  await page.screenshot({ path: shot });
+  process.stdout.write(`screenshot: ${shot}\n`);
+
+  await browser.close();
+  server.close();
+}
+
+main().catch((err) => {
+  fail(err?.stack ?? String(err));
+});

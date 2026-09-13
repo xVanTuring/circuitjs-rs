@@ -1,0 +1,141 @@
+# Architecture
+
+Why the port is shaped the way it is, and where a new front-end plugs in.
+
+## The problem with the original
+
+`CirSim.java` is ~5,800 lines and is simultaneously the simulator, the editor, the
+renderer, the event loop and the menu system. Elements reach all of it through a
+`static CirSim sim`, and each element's `draw()` talks directly to a GWT Canvas2D
+context. Roughly a third of the file is simulation and two thirds are chrome, with
+no seam between them.
+
+Three of the original's assumptions do not survive a naive translation:
+
+1. **A global mutable singleton.** Elements call `sim.stampResistor(...)`. Rust has
+   no safe equivalent, and threading a global through `dyn` element objects would
+   make the core unusable from more than one thread or instance.
+2. **Fields on a class hierarchy.** Traits cannot own fields, so the ~30 fields
+   every element shares (`x`, `y`, `points`, `nodes`, `volts`, `current`,
+   `boundingBox`, …) have nowhere to live.
+3. **`instanceof`.** Used in ~53 places in `CirSim` alone, meaning "is this element,
+   or a subclass of it?" — with no type tag to check.
+
+## The three decisions everything else follows from
+
+### 1. Shared state lives in `Base`; the simulator is passed in
+
+Every element embeds a [`Base`](crates/circuit-core/src/elm/mod.rs) and exposes it
+through `base()`/`base_mut()`. The `Elm` trait's default methods read it, so an
+element implements only what is genuinely its own — the same convenience Java got
+from inheritance, without duplicating 30 fields 130 times.
+
+The `static CirSim sim` becomes `&mut State`, passed explicitly to `stamp`,
+`do_step`, `calculate_current`, `step_finished`, `start_iteration` and
+`set_edit_value`. `State` is exactly the set of globals elements consulted: the
+matrix and right-hand side, node voltages, timestep, the convergence flag, the RNG,
+and the handful of UI options that affect geometry (the grid size changes pin
+coordinates and therefore node identity, so it cannot be treated as presentation).
+
+This is why `Simulator` is split into `elms: Vec<Box<dyn Elm>>` and `st: State`:
+the two are borrowed disjointly, so `for e in &mut elms { e.stamp(st) }` compiles
+without `Rc<RefCell<..>>` or unsafe.
+
+### 2. `instanceof` becomes a kind table plus `canonical`
+
+[`ElmKind`](crates/circuit-core/src/elm/mod.rs) has a variant per Java class, and
+[`parent`](crates/circuit-core/src/elm/mod.rs) records the superclass chain,
+transcribed from the Java sources. `is_a(k, target)` walks it.
+
+Two subtleties are worth knowing because both caused real bugs:
+
+- **Some Java classes are both concrete and a superclass.** `VoltageElm`, `RailElm`,
+  `DiodeElm`, `MosfetElm`, `JfetElm` and friends have instances *and* subclasses. The
+  enum carries two variants for those — the concrete one (`Voltage`) and a `*Elm`
+  alias (`VoltageElm`) so the Java question `x instanceof VoltageElm` can be asked.
+  [`canonical`](crates/circuit-core/src/elm/mod.rs) collapses the alias, so a chain
+  that passes *through* the class still matches: `is_a(Jfet, Mosfet)` is true because
+  `JfetElm extends MosfetElm`. Before that was added, `is_a(Rail, RailElm)` was
+  false, which broke `set_ground_node`'s rail detection and made **25 bundled
+  circuits** stop with "Matrix error".
+- **The table is worth testing exhaustively.** `ALL_KINDS` exists so a test can walk
+  every variant and assert the chain terminates, is reflexive, and matches a list of
+  relationships transcribed from the Java.
+
+### 3. Elements emit a display list; front-ends replay it
+
+Elements do not know about canvases. `draw()` appends resolution-independent
+commands to a [`DisplayList`](crates/circuit-core/src/draw.rs) — `Vec<f64>` opcodes
+plus a side table of interned strings — which a front-end replays onto whatever
+surface it has.
+
+This is the decision that makes a second GUI cheap. The alternative (each GUI draws
+its own 130 element shapes) means reimplementing every element's rendering per
+platform, and any divergence in a shape or a hit-test rectangle is a divergence in
+behaviour. The primitive set is small — line, rect, ellipse, arc, closed polyline,
+filled polygon, text, linear gradient, save/restore/transform — because the original
+only ever used Canvas2D's basics. There are no Béziers and no image drawing.
+
+The one thing the core needs from the host is **text measurement**, since label
+placement depends on real font metrics. That is a `TextMetrics` trait: the browser
+passes a JS callback, headless code passes an approximation, AppKit will pass
+`NSAttributedString.size()`.
+
+## The view/editor layer
+
+`CirSim`'s mouse handling, selection, hit-testing and undo are not presentation —
+they are pure functions of the document. They live in
+[`editor.rs`](crates/circuit-core/src/editor.rs) for the same reason as the display
+list: two front-ends that compute hit-testing independently will disagree with each
+other and with what is drawn.
+
+- `View` owns the pan/zoom transform and the circuit↔screen mapping, stored the way
+  Canvas2D stores it so the same six numbers go to `setTransform` or
+  `CGAffineTransform`. `fit()` reproduces the original's `centreCircuit`, including
+  its `scale ≤ 1.5` clamp and its margins.
+- `Editor` owns selection, hit-testing (`hit_test`, `post_at`, `switch_at`), the
+  mutations (`add_element`, `finish_add`, `move_selected`, `move_post`,
+  `split_wire`, `delete_selected`) and undo/redo/copy/paste. Undo entries are dump
+  strings, which means undo, redo, the clipboard, auto-recovery, save and export all
+  share one implementation.
+
+One quirk worth knowing: **hit-testing uses the bounding box the element computed
+while drawing**, exactly as the original did, so a front-end must render a frame
+before the user can click anything. Elements that have never been drawn fall back to
+their `(x,y)`–`(x2,y2)` span.
+
+## The document format is the interface
+
+`read_circuit`/`dump_circuit` are one implementation of the CircuitJS1 text format:
+the `$` options line, element lines with their type codes, `o` scopes, `!` custom
+logic, `32`/`34` transistor and diode models, `.` subcircuits, `38` sliders and `h`
+hints, plus the escape/unescape rules. Because the format is complete:
+
+- save, load, export-as-text, export-as-link (`?ctz=` via LZString), undo, redo, the
+  clipboard and auto-recovery are all the same code path;
+- the 330 example circuits are the regression corpus — `cargo run --example
+  corpus_report` reports what parses, what runs, and what is not ported yet;
+- file-format fidelity is testable directly: load → dump → load → dump must be a
+  fixed point, and *every* ported type must survive a save/load cycle with its kind
+  and its live state intact. Both are tested, and both caught real bugs (a lost
+  inductor current affecting 32 circuits; three subclasses writing their parent's
+  type code).
+
+## What a macOS front-end needs
+
+Nothing new in the core. A Swift front-end supplies:
+
+1. **A renderer** for the display list. `CGContext` maps onto the opcodes almost
+   one-to-one; the only traps are that `FILL_OVAL` must reproduce Canvas2D's quirk of
+   deriving the vertical centre from the *width*, and that `POLYLINE` is stroked and
+   closed.
+2. **Text measurement** via `NSAttributedString.size().width`, handed to `render`.
+3. **A frame loop** that calls `analyze_circuit` when `analyze_flag` is set, then
+   `run_circuit(iterations)` with a budget derived from elapsed time
+   (`160 × iter_count` per second, as the original did).
+4. **Menus and dialogs**, which are thin because everything they need is a query:
+   `edit_info`/`set_edit_value` generate an edit dialog for any element, `info_lines`
+   fills the info panel, `get_info` and `pin_info` describe a hovered part.
+
+`crates/circuit-wasm` is the worked example of that marshalling layer — it is only
+marshalling, with no simulation logic of its own.
