@@ -513,6 +513,16 @@ impl Sim {
         self.s.scope_info(i)
     }
 
+    /// Advance one scope's auto range for a frame that is about to be drawn.
+    ///
+    /// The original did this inside `Scope.draw`; a GUI that draws the strip
+    /// must call it once per frame before reading `scopeInfo`, or a signal
+    /// smaller than the scope's scale draws as a flat line at the middle.
+    #[wasm_bindgen(js_name = scopeAdvanceScale)]
+    pub fn scope_advance_scale(&mut self, i: usize) {
+        self.s.scope_advance_scale(i);
+    }
+
     /// One plot's visible samples as interleaved `[min0, max0, min1, max1, ...]`,
     /// oldest first, one pair per pixel column of the scope's width.
     #[wasm_bindgen(js_name = scopePlotData)]

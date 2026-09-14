@@ -117,6 +117,12 @@ export interface ScopeAdapter {
   geometry(i: number): { position: number; speed: number } | null;
   /** Everything needed to draw one scope, read after the layout is applied. */
   info(i: number): ScopeInfo | null;
+  /**
+   * Let the core advance the scope's auto range for the frame about to be
+   * drawn. Called after the layout pass and before `info`, which is where the
+   * original's `Scope.draw` did it.
+   */
+  advanceScale(i: number): void;
   /** Tell the core the plot's pixel geometry; it resizes the ring buffer. */
   setLayout(i: number, x: number, y: number, w: number, h: number): void;
   setFlag(i: number, flag: number, on: boolean): void;
@@ -206,6 +212,7 @@ function wasmAdapter(sim: SimLike): ScopeAdapter {
       }
       return { ...raw, plots };
     },
+    advanceScale: (i) => call<void>(sim, 'scopeAdvanceScale', i),
     setLayout: (i, x, y, w, h) => {
       lastRects[i] = { x, y, w, h };
       call<void>(sim, 'setScopeLayout', i, Math.round(x), Math.round(y), Math.round(w), Math.round(h));
@@ -230,6 +237,7 @@ function fallbackAdapter(sim: SimLike, count: number): ScopeAdapter {
     timeStep: () => (sim.timeStep() > 0 ? sim.timeStep() : 5e-6),
     geometry: () => null,
     info: () => null,
+    advanceScale: () => undefined,
     setLayout: (i, x, y, w, h) => {
       rects[i] = { x, y, w, h };
     },
@@ -388,7 +396,9 @@ export function drawScopeStrip(
 
   // Apply every scope's geometry and timebase *before* reading any samples: the
   // core sizes its ring buffer in `setScopeLayout`, and a stale ring would be
-  // drawn one frame with the wrong pixel-to-sample mapping.
+  // drawn one frame with the wrong pixel-to-sample mapping. The auto range is
+  // advanced in the same pass, so the scale `drawScope` reads is this frame's —
+  // the original did both inside `Scope.draw`.
   for (let i = 0; i < count; i++) {
     const rect = layout.rects[i];
     const y = options.top + rect.y;
@@ -396,6 +406,7 @@ export function drawScopeStrip(
     if ((geometries[i]?.speed ?? layout.speeds[i]) !== layout.speeds[i]) {
       adapter.setSpeed(i, layout.speeds[i]);
     }
+    adapter.advanceScale(i);
   }
 
   let right = 0;
@@ -505,9 +516,12 @@ interface PlotScale {
 /**
  * The vertical scale of one plot.
  *
- * Manual scaling takes the plot's own V/div; otherwise the core's auto scale is
- * used and grown in powers of two until the trace fits — the original's
- * `calcPlotScale`.
+ * Manual scaling takes the plot's own V/div. Otherwise the core's auto scale is
+ * used — `scopeAdvanceScale` has already fitted it to the visible window this
+ * frame — and grown in powers of two here as well until the trace fits, which
+ * is what the original's `calcPlotScale` did. The doubling is what an older
+ * `pkg/` without `scopeAdvanceScale` falls back on, where the scale is never
+ * reduced.
  */
 function plotScale(plot: ScopePlotInfo | undefined, info: ScopeInfo): PlotScale {
   if (info.manualScale && plot) {

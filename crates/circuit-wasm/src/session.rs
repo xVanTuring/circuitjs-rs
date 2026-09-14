@@ -750,6 +750,17 @@ impl Session {
         }
     }
 
+    /// Advance one scope's auto range for a frame that is about to be drawn.
+    ///
+    /// The original did this inside `Scope.draw`; a front-end that draws the
+    /// strip must call it once per frame, before it reads `scopeInfo`, or a
+    /// signal smaller than the scope's scale draws as a flat line.
+    pub fn scope_advance_scale(&mut self, i: usize) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.advance_auto_scale();
+        }
+    }
+
     pub fn set_scope_speed(&mut self, i: usize, speed: i32) {
         let t = self.sim.st.t;
         if let Some(s) = self.sim.scopes.get_mut(i) {

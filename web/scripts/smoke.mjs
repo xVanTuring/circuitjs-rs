@@ -264,6 +264,71 @@ async function main() {
     `hash ${pixelsBefore.h2} -> ${pixelsAfter.h2}, lit ${pixelsBefore.count} -> ${pixelsAfter.count}`,
   );
 
+  // ---- scope auto range ----------------------------------------------------
+  // A signal far smaller than the scale the scope starts with (5 mV into a
+  // 5 V/div scale, which is what a file carrying `capac.txt`'s `o` line asks
+  // for) used to draw a flat line at the middle of the panel: the auto scale
+  // only ever grew. The original halved it on every painted frame
+  // (`Scope.draw`'s `reduceRange` loop) and grew it back to fit, so the trace
+  // fills the panel within a few frames and keeps doing so as the signal
+  // decays.
+  const tinySignal = [
+    '$ 1 0.000005 14.235633750745258 55 5 50',
+    'v 176 256 176 80 0 1 40 0.005 0 0 0.5',
+    'r 176 80 336 80 0 180',
+    'c 336 80 336 256 0 0.000032999999999999996 -0.3187640177720373',
+    'w 176 256 336 256 0',
+    'o 2 64 0 4099 5 0.05 0 2 2 3',
+  ].join('\n');
+  await page.evaluate((text) => window.__sim.loadText(text, 'tiny signal'), tinySignal);
+  const range = await page.evaluate(() => {
+    // Thirty painted frames: the scale should reach the signal's 5 mV peak long
+    // before that, whichever direction it starts from.
+    for (let i = 0; i < 30; i++) window.__sim.step(200);
+    const sim = window.__sim.sim;
+    const info = JSON.parse(sim.scopeInfo(0));
+    const rect = info.rect;
+    const dpr = window.devicePixelRatio || 1;
+    const canvas = document.querySelector('canvas');
+    const x0 = Math.round(rect[0] * dpr);
+    const y0 = Math.round(rect[1] * dpr);
+    const w = Math.round(rect[2] * dpr);
+    const h = Math.round(rect[3] * dpr);
+    const data = canvas.getContext('2d').getImageData(x0, y0, w, h).data;
+    // The plot's colour, by hue rather than exact match: a one-pixel-wide
+    // stroke is antialiased, so most of its pixels are a dimmed green.
+    let minY = h;
+    let maxY = -1;
+    let pixels = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = Math.floor(w / 2); x < w; x++) {
+        const i = (y * w + x) * 4;
+        const r0 = data[i];
+        const g0 = data[i + 1];
+        const b0 = data[i + 2];
+        if (g0 > 90 && g0 > r0 + 50 && g0 > b0 + 50) {
+          pixels++;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    return {
+      height: h,
+      pixels,
+      extent: Math.max(0, maxY - minY),
+      scaleV: info.scale[0],
+      maxScale: info.maxScale,
+      manualScale: info.manualScale,
+      plots: info.plots.length,
+    };
+  });
+  check(
+    'the scope trace fills the panel for a signal far below its scale',
+    range.pixels > 20 && range.extent > range.height * 0.3,
+    `trace spans ${range.extent}/${range.height}px over ${range.pixels} px of plot colour, scale=${range.scaleV}`,
+  );
+
   // The settings wheel opens the properties panel, and its checkboxes must
   // reach the core as `Scope.FLAG_*` bits.
   const gear = await page.evaluate(() => {

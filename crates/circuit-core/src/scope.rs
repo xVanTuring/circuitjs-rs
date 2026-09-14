@@ -579,6 +579,53 @@ impl Scope {
         })
     }
 
+    /// The auto-range step the original ran on every painted frame, from
+    /// `Scope.draw`.
+    ///
+    /// The original grew `scale` in powers of two while it drew that frame's
+    /// plot and then halved it, once per frame, for every unit that had a plot
+    /// (`calcPlotScale` plus the `reduceRange` loop). Without it the scale only
+    /// ever grows, so a signal smaller than the scale the file carries — or one
+    /// that decays — draws as a flat line at the middle of the panel.
+    ///
+    /// Decaying first and growing second reaches the same steady state as the
+    /// original (the scale settles on the smallest power-of-two multiple of the
+    /// window's peak that fits) while guaranteeing the scale is never left
+    /// below that peak, so a rising trace cannot be clipped. `maxScale` pins
+    /// the scale to the peak instead, and manual scale is left alone.
+    pub fn advance_auto_scale(&mut self) {
+        if self.manual_scale() || self.plots.is_empty() {
+            return;
+        }
+        // The original only decayed once the ring held a few samples.
+        let decay = self.plots[0].ptr > 5;
+        let mut live = [false; UNITS_COUNT];
+        for p in &self.plots {
+            if let Some(u) = live.get_mut(p.units.max(0) as usize) {
+                *u = true;
+            }
+        }
+        for (u, has_plot) in live.iter().enumerate() {
+            if !has_plot {
+                continue;
+            }
+            if decay && self.scale[u] > 1e-4 {
+                self.scale[u] /= 2.0;
+            }
+        }
+        let max_scale = self.max_scale();
+        for i in 0..self.plots.len() {
+            let u = self.plots[i].units.max(0) as usize;
+            if u >= UNITS_COUNT {
+                continue;
+            }
+            let Some(stats) = self.stats(i) else {
+                continue;
+            };
+            calc_plot_scale(&stats, &mut self.scale[u], max_scale);
+        }
+    }
+
     pub fn dump(&self, elms: &[Box<dyn Elm>]) -> Option<String> {
         let plot0 = self.plots.first()?;
         let elm = plot0.elm?;
@@ -828,14 +875,29 @@ pub fn plot_window(p: &ScopePlot, out_min: &mut Vec<f64>, out_max: &mut Vec<f64>
 /// Grid divisions the original used for horizontal scale snapping.
 pub const GRID_MULTA: [f64; 3] = [2.0, 2.5, 2.0];
 
-/// Compute an automatic scale for a plot, matching `Scope.calcPlotScale`.
+/// `Scope.calcPlotScale`: grow `scale` in powers of two until the window's peak
+/// fits. With "max scale" on, the scale is pinned to that peak instead, which is
+/// what the original did by resetting it to `1e-4` first and taking the maximum.
+///
+/// The peak is `max(max, -min)`, i.e. the largest absolute value in the window,
+/// not its peak-to-peak range.
 pub fn calc_plot_scale(stats: &PlotStats, scale: &mut f64, max_scale: bool) {
-    if max_scale && *scale != 0.0 {
+    let peak = stats.max.max(-stats.min).max(0.0);
+    if !peak.is_finite() {
         return;
     }
-    let range = (stats.max - stats.min).abs();
-    if range > 0.0 {
-        *scale = range / 2.0;
+    if max_scale {
+        *scale = peak.max(1e-4);
+        return;
+    }
+    if !scale.is_finite() || *scale <= 1e-4 {
+        *scale = 1e-4;
+    }
+    // Bounded so that pathological data cannot hang the frame loop.
+    let mut guard = 0;
+    while peak > *scale && guard < 200 {
+        *scale *= 2.0;
+        guard += 1;
     }
 }
 
@@ -1105,5 +1167,112 @@ mod tests {
         let p = &s.plots[0];
         assert_eq!(p.scope_plot_speed, 8);
         assert_eq!(p.ptr, 0, "a timebase change clears the ring");
+    }
+
+    /// Fill one plot's window with a constant `lo..hi` span, so the auto range
+    /// sees a known peak.
+    fn fill_window(s: &mut Scope, lo: f64, hi: f64) {
+        let n = s.plots[0].scope_point_count;
+        for i in 0..n {
+            s.plots[0].min_values[i] = lo;
+            s.plots[0].max_values[i] = hi;
+        }
+        s.plots[0].ptr = 7; // more samples than the decay needs
+    }
+
+    #[test]
+    fn auto_scale_grows_in_powers_of_two_to_cover_the_peak() {
+        // A window spanning -1..3 has a peak of 3, so 0.5 reaches 4:
+        // 0.5 -> 1 -> 2 -> 4, and 4 >= 3.
+        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let mut scale = 0.5;
+        calc_plot_scale(&stats, &mut scale, false);
+        assert_eq!(scale, 4.0);
+        // The peak is the largest absolute value, not the peak-to-peak range:
+        // a window from -5 to 0.1 needs 8, not 0.64*4.
+        let stats = PlotStats { max: 0.1, min: -5.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let mut scale = 0.5;
+        calc_plot_scale(&stats, &mut scale, false);
+        assert_eq!(scale, 8.0);
+        // "Max scale" pins the scale to the peak instead of doubling past it.
+        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let mut scale = 0.5;
+        calc_plot_scale(&stats, &mut scale, true);
+        assert_eq!(scale, 3.0);
+        // A flat window leaves the scale alone (and never divides by zero).
+        let stats = PlotStats { max: 0.0, min: 0.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let mut scale = 5.0;
+        calc_plot_scale(&stats, &mut scale, false);
+        assert_eq!(scale, 5.0);
+    }
+
+    #[test]
+    fn auto_scale_decays_to_fit_a_signal_below_the_scale() {
+        // `Scope.draw` halved the scale each painted frame and grew it back to
+        // fit. A 5 V/div scope looking at a 10 mV signal therefore settles on
+        // 5/2^8 = 0.0195 V — the smallest power-of-two multiple of 5 that still
+        // covers 10 mV — instead of drawing a flat line for ever.
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        fill_window(&mut s, -0.01, 0.01);
+        assert_eq!(s.scale[UNITS_V as usize], 0.5, "the fixture starts at the default");
+        s.scale[UNITS_V as usize] = 5.0; // as `capac.txt`'s o line asks for
+        for _ in 0..8 {
+            s.advance_auto_scale();
+        }
+        assert_eq!(s.scale[UNITS_V as usize], 5.0 / 256.0);
+        // It stays there: one more frame halves and the growth doubles back.
+        s.advance_auto_scale();
+        assert_eq!(s.scale[UNITS_V as usize], 5.0 / 256.0);
+        // And it covers the peak, so the trace is drawn, not clipped.
+        assert!(s.scale[UNITS_V as usize] >= 0.01);
+    }
+
+    #[test]
+    fn auto_scale_keeps_up_with_a_rising_signal() {
+        // A signal that grows must be followed within one frame: the decay is
+        // the only thing that can shrink the scale, and the growth doubles it
+        // back until the peak fits.
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        s.scale[UNITS_V as usize] = 0.25;
+        fill_window(&mut s, -2.0, 2.0);
+        s.advance_auto_scale();
+        // 0.25 -> decay 0.125 -> doubles to 0.25, 0.5, 1.0, 2.0, and 2.0 >= 2.0.
+        assert_eq!(s.scale[UNITS_V as usize], 2.0);
+    }
+
+    #[test]
+    fn auto_scale_is_left_alone_under_manual_scale_and_pinned_under_max_scale() {
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        fill_window(&mut s, -0.01, 0.01);
+        s.scale[UNITS_V as usize] = 5.0;
+        s.set_flag_bit(FLAG_MAN_SCALE, true);
+        for _ in 0..10 {
+            s.advance_auto_scale();
+        }
+        assert_eq!(s.scale[UNITS_V as usize], 5.0, "manual scale is the user's");
+        // "Max scale" fits the window exactly, every frame, in both directions.
+        s.set_flag_bit(FLAG_MAN_SCALE, false);
+        s.set_flag_bit(FLAG_MAX_SCALE, true);
+        s.advance_auto_scale();
+        assert_eq!(s.scale[UNITS_V as usize], 0.01);
+        fill_window(&mut s, -4.0, 0.0);
+        s.advance_auto_scale();
+        assert_eq!(s.scale[UNITS_V as usize], 4.0);
+    }
+
+    #[test]
+    fn auto_scale_waits_for_samples_before_it_decays() {
+        // The original only halved the scale once the ring held a few samples,
+        // so a scope that has just been added keeps the file's scale.
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        fill_window(&mut s, -0.01, 0.01);
+        s.plots[0].ptr = 2;
+        s.scale[UNITS_V as usize] = 5.0;
+        s.advance_auto_scale();
+        assert_eq!(s.scale[UNITS_V as usize], 5.0);
     }
 }

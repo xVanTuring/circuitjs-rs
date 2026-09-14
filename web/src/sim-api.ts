@@ -76,6 +76,12 @@ export interface SimLike {
   infoLines(): string;
   scopeCount(): number;
   scopeInfo(i: number): string;
+  /**
+   * Advance the scope's auto range for a frame about to be drawn, as the
+   * original did inside `Scope.draw`. Optional: an older `pkg/` that lacks it
+   * still loads, and the strip then only grows the scale.
+   */
+  scopeAdvanceScale?(i: number): void;
   scopePlotData(i: number, plot: number): Float64Array;
   scopePlotStats(i: number, plot: number): string;
   setScopeLayout(i: number, x: number, y: number, w: number, h: number): void;
