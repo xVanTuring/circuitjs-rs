@@ -15,6 +15,7 @@
   import { onMount } from 'svelte';
   import { t } from '../lib/i18n.svelte';
   import type { Session } from '../lib/session.svelte';
+  import { parseScopeInfo } from '../lib/scopes';
   import ScopeChart from './ScopeChart.svelte';
 
   let {
@@ -31,12 +32,52 @@
   let height = $state(savedHeight());
   let collapsed = $state(false);
   let count = $state(0);
-
-  const indexes = $derived(Array.from({ length: count }, (_, i) => i));
+  /** Scopes grouped by their strip column: one card per column, stacked inside. */
+  let groups = $state<{ position: number; indexes: number[] }[]>([]);
 
   function savedHeight(): number {
     const raw = Number(localStorage.getItem(HEIGHT_KEY));
     return Number.isFinite(raw) && raw >= MIN ? Math.round(raw) : 240;
+  }
+
+  /**
+   * Group the scopes by the column the document gives them.
+   *
+   * The original lays its strip out in columns and stacks the scopes that share
+   * one, sharing the first's timebase (`CirSim.setupScopes` then `layoutScopes`);
+   * the dock keeps the same grouping, one card per column. Both the grouping and
+   * the shared timebase are only touched when they actually change — writing a
+   * rune every frame would re-render the charts 60 times a second.
+   */
+  function regroup(): void {
+    const sim = session.sim;
+    if (sim === null) return;
+    const byPosition = new Map<number, number[]>();
+    const speeds = new Map<number, number>();
+    for (let i = 0; i < count; i++) {
+      const info = parseScopeInfo(sim.scopeInfo(i));
+      const position = info?.position ?? 0;
+      const list = byPosition.get(position);
+      if (list === undefined) byPosition.set(position, [i]);
+      else list.push(i);
+      if (info !== null) speeds.set(i, info.speed);
+    }
+    const next = [...byPosition.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([position, list]) => ({ position, indexes: list }));
+    const key = next.map((g) => `${g.position}:${g.indexes.join('+')}`).join('|');
+    if (key === groups.map((g) => `${g.position}:${g.indexes.join('+')}`).join('|')) return;
+    groups = next;
+
+    // A stacked column shares one timebase, as the original's layout forced.
+    for (const group of next) {
+      const first = group.indexes[0];
+      const speed = first === undefined ? undefined : speeds.get(first);
+      if (speed === undefined) continue;
+      for (const i of group.indexes) {
+        if (i !== first && speeds.get(i) !== speed) sim.setScopeSpeed(i, speed);
+      }
+    }
   }
 
   function startResize(event: MouseEvent): void {
@@ -70,6 +111,7 @@
     const stop = session.onFrame(() => {
       const n = session.sim?.scopeCount() ?? 0;
       if (n !== count) count = n;
+      if (count > 0) regroup();
     });
     return () => stop();
   });
@@ -111,8 +153,12 @@
 
     {#if !collapsed}
       <div class="charts">
-        {#each indexes as i (i)}
-          <ScopeChart {session} index={i} {onsettings} />
+        {#each groups as group (group.position)}
+          <div class="group" class:stacked={group.indexes.length > 1}>
+            {#each group.indexes as i (i)}
+              <ScopeChart {session} index={i} {onsettings} stacked={group.indexes.length > 1} />
+            {/each}
+          </div>
         {/each}
       </div>
     {/if}
@@ -181,5 +227,23 @@
     min-height: 0;
     padding: 0 8px 8px;
     overflow-x: auto;
+  }
+
+  /* One card per column of the document's strip layout. */
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1 1 320px;
+    min-width: 260px;
+    min-height: 0;
+  }
+
+  .group.stacked {
+    padding: 4px 6px;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    overflow-y: auto;
   }
 </style>

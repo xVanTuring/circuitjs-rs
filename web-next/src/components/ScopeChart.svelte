@@ -40,10 +40,13 @@
     session,
     index,
     onsettings,
+    stacked = false,
   }: {
     session: Session;
     index: number;
     onsettings: (index: number) => void;
+    /** Inside a stacked column the dock draws the card, so the chart drops its own. */
+    stacked?: boolean;
   } = $props();
 
   interface Trace {
@@ -475,7 +478,7 @@
   const title = $derived(info?.text !== null && info?.text !== undefined && info.text !== '' ? info.text : `${t('Scope')} #${index}`);
 </script>
 
-<figure class="chart" class:selected>
+<figure class="chart" class:selected class:stacked>
   <figcaption>
     <button class="name" onclick={select}>{title}</button>
     {#if info?.plot2d}
@@ -547,6 +550,14 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
+  }
+
+  .chart.stacked {
+    flex: 1 1 0;
+    background: none;
+    border: 0;
+    border-radius: 0;
+    min-height: 120px;
   }
 
   .chart.selected {

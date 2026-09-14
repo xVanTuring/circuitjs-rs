@@ -698,6 +698,54 @@ async function main() {
   const langBack = await page.locator('.menubar .title').first().textContent();
   check('the language switch goes back', langBack === langBefore, `${langBack}`);
 
+  // ---- scope arrangement ---------------------------------------------------
+  // `allpass1.txt` has two scope lines in the same column, so the dock stacks them
+  // in one card; Unstack All spreads them out and Stack All puts them back.
+  await page.evaluate(() => window.__sim.loadCircuit('allpass1.txt'));
+  await page.waitForFunction(() => document.querySelectorAll('.dock .chart').length === 2, null, {
+    timeout: 10000,
+  });
+  await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 0.3 && guard++ < 200) sim.run(500);
+    window.__sim.step(0);
+  });
+  const stacked = await page.evaluate(() => ({
+    groups: document.querySelectorAll('.dock .charts > .group').length,
+    charts: document.querySelectorAll('.dock .group .chart').length,
+    stackedGroups: document.querySelectorAll('.dock .group.stacked').length,
+  }));
+  check(
+    'scopes sharing a column are stacked in one card',
+    stacked.groups === 1 && stacked.charts === 2 && stacked.stackedGroups === 1,
+    JSON.stringify(stacked),
+  );
+
+  await page.locator('.menubar .title', { hasText: 'Scopes' }).click();
+  await page.locator('.panel button.row', { hasText: /^\s*Unstack All\s*$/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dock .charts > .group').length === 2, null, {
+    timeout: 5000,
+  });
+  const unstacked = await page.evaluate(() => ({
+    groups: document.querySelectorAll('.dock .charts > .group').length,
+    positions: [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).position),
+  }));
+  check(
+    'Unstack All gives every scope its own column',
+    unstacked.groups === 2 && unstacked.positions.join(',') === '0,1',
+    JSON.stringify(unstacked),
+  );
+
+  await page.locator('.menubar .title', { hasText: 'Scopes' }).click();
+  // Anchored: "Unstack All" contains "Stack All".
+  await page.locator('.panel button.row', { hasText: /^\s*Stack All\s*$/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dock .group.stacked').length === 1, null, {
+    timeout: 5000,
+  });
+  const restacked = await page.evaluate(() => [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).position));
+  check('Stack All puts them back in one column', restacked.join(',') === '0,0', JSON.stringify(restacked));
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();

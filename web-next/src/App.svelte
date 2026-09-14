@@ -148,10 +148,24 @@
         session.editable = command.enabled;
         session.message(command.enabled ? t('editing enabled') : t('editing disabled'));
         break;
-      case 'scopes':
-        // Arranging scopes needs core support the port does not have yet.
-        session.message(`${t('Section not available:')} ${command.action}`);
+      case 'scopes': {
+        const sim = session.sim;
+        if (sim === null) break;
+        const count = sim.scopeCount();
+        if (command.action === 'stack') {
+          // One column: the scopes share a card and, through the dock, a timebase.
+          for (let i = 0; i < count; i++) sim.setScopePosition(i, 0);
+          session.message(`${t('Stack All')} (${count})`);
+        } else if (command.action === 'unstack') {
+          for (let i = 0; i < count; i++) sim.setScopePosition(i, i);
+          session.message(`${t('Unstack All')} (${count})`);
+        } else {
+          // Combining scopes means merging their plot lists, which the core cannot
+          // do yet; say so rather than pretending.
+          session.message(`${t('Section not available:')} ${command.action}`);
+        }
         break;
+      }
       case 'load-circuit':
         void session.loadCircuitFile(command.file, command.label);
         break;
