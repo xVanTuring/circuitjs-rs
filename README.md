@@ -112,6 +112,12 @@ Where the port *diverges*, it is deliberate and documented at the site:
   device. The core never blocks on I/O.
 - **Composite internal nodes** are ordered by insertion rather than by `HashMap`
   iteration, so subcircuit node numbering is reproducible.
+- **The X-Y (Lissajous) trace is a ring buffer, not a bitmap.** The original
+  painted each sample into an offscreen image and faded it a little every frame,
+  so the trace's length depended on the fade rate and the frame rate. A headless
+  core has no canvas to keep or fade, so `Scope` keeps the last `XY_CAPACITY`
+  (8192) `(x, y)` pairs and a UI draws them all — the same trace, with a bounded
+  and reproducible length, cleared on the same events (`Scope::xy_clear`).
 
 ## Layout
 

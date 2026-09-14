@@ -34,6 +34,16 @@ pub const UNITS_COUNT: usize = 4;
 
 pub const V_POSITION_STEPS: i32 = 200;
 pub const MIN_MAN_SCALE: f64 = 1e-9;
+/// Vertical divisions a manual per-division scale is expressed in, and the
+/// half-height of the panel a plot's vertical position moves within. The
+/// original's `Scope.manDivisions` and `Scope.V_POSITION_STEPS`.
+pub const MAN_DIVISIONS: i32 = 8;
+
+/// Pairs the X-Y ring holds.
+///
+/// The original kept an offscreen bitmap with a fade and re-drew it; a headless
+/// core keeps a bounded history of the samples instead (see [`Scope::xy_push`]).
+pub const XY_CAPACITY: usize = 8192;
 
 // Scope flag bits (see the original's `Scope.dump`).
 pub const FLAG_SHOW_I: i32 = 1;
@@ -65,6 +75,7 @@ pub const PLOT_COLORS: [&str; 8] = [
 pub const PLOT_FLAG_AC: i32 = 1;
 
 /// Radix-2 decimation-in-time FFT, ported from the original `FFT`.
+#[derive(Clone)]
 pub struct Fft {
     size: usize,
     bits: u32,
@@ -342,6 +353,27 @@ pub struct Scope {
     pub selected: bool,
     /// Set by the GUI while the plot is too narrow to sample.
     pub scope_point_count: usize,
+    /// Whether the auto range has ever seen a signal below `-0.05 * scale`, in
+    /// which case zero moves to the middle of the panel and stays there.
+    ///
+    /// The original kept this in `Scope.showNegative` and set it inside
+    /// `drawPlot`; a core that cannot draw updates it in
+    /// [`Scope::advance_auto_scale`], which a GUI calls once per frame.
+    /// `resetGraph` clears it, as the original did.
+    pub show_negative: bool,
+    /// The transform [`Scope::spectrum`] reuses, rebuilt only when the ring
+    /// size changes (the original kept one `FFT` and rebuilt it on a size
+    /// mismatch).
+    fft: Option<Fft>,
+    /// Scratch buffers for the same, sized to the transform.
+    fft_real: Vec<f64>,
+    fft_imag: Vec<f64>,
+    /// The X-Y ring: `2 * XY_CAPACITY` interleaved `(x, y)` pairs, allocated
+    /// on the first push. `xy_head` is the pair index the next sample lands on
+    /// and `xy_full` says whether the ring has wrapped.
+    xy: Vec<f64>,
+    xy_head: usize,
+    xy_full: bool,
 }
 
 impl Scope {
@@ -362,6 +394,13 @@ impl Scope {
             y_elm: None,
             selected: false,
             scope_point_count: 128,
+            show_negative: false,
+            fft: None,
+            fft_real: Vec::new(),
+            fft_imag: Vec::new(),
+            xy: Vec::new(),
+            xy_head: 0,
+            xy_full: false,
         };
         s.set_flags(0);
         s
@@ -467,7 +506,17 @@ impl Scope {
     }
 
     /// Port of `Scope.resetGraph`.
+    ///
+    /// The original's reset also recomputed `scopePointCount` from the current
+    /// width, re-ran `calcVisiblePlots` and cleared the offscreen image (which
+    /// is where the X-Y trace lived). The ring size is [`Scope::set_rect`]'s
+    /// business here and visibility is computed on demand
+    /// ([`Scope::visible_plots`]), so what is left to do is clear the samples,
+    /// drop `showNegative`, and empty the X-Y ring — the last of which is the
+    /// port's replacement for `allocImage` → `clear2dView`.
     pub fn reset_graph(&mut self) {
+        self.show_negative = false;
+        self.xy_clear();
         for p in self.plots.iter_mut() {
             if p.scope_point_count > 0 {
                 p.min_values = vec![0.0; p.scope_point_count];
@@ -492,6 +541,10 @@ impl Scope {
     pub fn resize(&mut self, point_count: usize, speed: i32, t: f64) {
         let spc = point_count.max(1).next_power_of_two();
         self.scope_point_count = spc;
+        // The original's `resetGraph` (and therefore every width change and
+        // timebase change) ran `allocImage` → `clear2dView`, so the X-Y trace
+        // starts over whenever the panel is re-laid-out.
+        self.xy_clear();
         for (i, p) in self.plots.iter_mut().enumerate() {
             p.reset(spc, speed, t, i == 0);
             p.assign_color(i, false);
@@ -659,9 +712,15 @@ impl Scope {
     /// including the never-written slots of a scope that was just added —
     /// cannot dictate the range.
     pub fn advance_auto_scale(&mut self) {
-        if self.manual_scale() || self.plots.is_empty() {
+        if self.plots.is_empty() {
             return;
         }
+        if self.manual_scale() {
+            return;
+        }
+        // `drawPlot` moved zero to the middle of the panel the first time it saw
+        // a negative signal; that is part of the same per-frame pass.
+        self.update_show_negative();
         // The original only decayed once the ring held a few samples.
         let decay = self.plots[0].ptr > 5;
         let mut live = [false; UNITS_COUNT];
@@ -699,6 +758,650 @@ impl Scope {
                 frequency: 0.0,
             };
             calc_plot_scale(&stats, &mut self.scale[u], max_scale);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Visible plots
+    // -----------------------------------------------------------------
+
+    /// Port of `Scope.calcVisiblePlots`: the raw plot indices the flags admit,
+    /// in the original's order.
+    ///
+    /// In X-Y mode the visible plots are the first two plots; otherwise a plot
+    /// is visible when its unit class is shown — voltage plots when `showV` is
+    /// set, current plots when `showI` is, and every other unit class always.
+    ///
+    /// **The visible index is the index every per-plot control uses.** The
+    /// original's `visiblePlots` was a second list, and `setManualScaleValue`,
+    /// `setPlotPosition`, `setAcCoupled`, `removePlot` and `checkForSelection`
+    /// all addressed it rather than `plots`; the setters here do the same, while
+    /// [`Scope::stats`], [`Scope::spectrum`], the [`plot_window`] free function
+    /// and the wasm `scopePlotData`/`scopePlotStats` keep taking raw indices.
+    /// Use [`Scope::raw_plot`] to convert.
+    ///
+    /// The original also re-assigned each visible plot's colour (through
+    /// `assignColor`) as it walked. Colours are not a pure function of the
+    /// flags — the cycle depends on how many plots of each unit class came
+    /// before — so that side effect stays where this port already does it,
+    /// in [`Scope::resize`], and this method stays `&self`.
+    pub fn visible_plots(&self) -> Vec<usize> {
+        let mut visible = Vec::new();
+        if self.plot_2d {
+            // "In 2D mode the visible plots are the first two plots".
+            for i in 0..self.plots.len().min(2) {
+                visible.push(i);
+            }
+            return visible;
+        }
+        for (i, p) in self.plots.iter().enumerate() {
+            if p.units == UNITS_V {
+                if self.show_v() {
+                    visible.push(i);
+                }
+            } else if p.units == UNITS_A {
+                if self.show_i() {
+                    visible.push(i);
+                }
+            } else {
+                visible.push(i);
+            }
+        }
+        visible
+    }
+
+    /// The raw plot index a visible index refers to, or `None` when out of
+    /// range. The conversion [`Scope::visible_plots`] documents.
+    pub fn raw_plot(&self, plot: usize) -> Option<usize> {
+        self.visible_plots().get(plot).copied()
+    }
+
+    // -----------------------------------------------------------------
+    // Time, grid and picking (the crosshair's inputs)
+    // -----------------------------------------------------------------
+
+    /// Seconds per ring slot: `max_time_step * speed`.
+    ///
+    /// This is the original's `sim.maxTimeStep * speed`, the interval one
+    /// pixel column of the trace covers.
+    pub fn sample_interval(&self, max_time_step: f64) -> f64 {
+        max_time_step * self.speed as f64
+    }
+
+    /// The horizontal grid step `calcGridStepX` chose: the first value on the
+    /// 1-2-5 ladder at or above 20 columns' worth of time.
+    pub fn grid_step_x(&self, max_time_step: f64) -> f64 {
+        let mut multptr = 0usize;
+        let mut gsx = 1e-15;
+        let ts = self.sample_interval(max_time_step);
+        while gsx < ts * 20.0 && multptr < 200 {
+            gsx *= GRID_MULTA[multptr % 3];
+            multptr += 1;
+        }
+        gsx
+    }
+
+    /// The ring slot under `x_px`, where `x_px` is **relative to the left edge
+    /// of the scope's rect** — the original computed
+    /// `ip = (mouseX-rect.x+ipa) & (spc-1)`.
+    ///
+    /// `ipa` comes from the *first* plot (`plots.get(0).startIndex(rect.width)`,
+    /// i.e. `ptr + scopePointCount - rect.width`), exactly as the original's
+    /// `checkForSelection` and `drawCrosshairs` did, so every visible plot is
+    /// read at the same column.
+    ///
+    /// `None` when there is no plot to take `ptr` from, the ring is empty, or
+    /// `x_px` lies outside `0 .. width`. The original let the mask wrap such a
+    /// coordinate; a hit-test wants the honest answer instead.
+    pub fn column_at(&self, x_px: f64) -> Option<usize> {
+        let p = self.plots.first()?;
+        if p.scope_point_count == 0 || p.min_values.len() != p.scope_point_count {
+            return None;
+        }
+        let (first, width) = self.window_columns(p);
+        if width == 0 || !(0.0..width as f64).contains(&x_px) {
+            return None;
+        }
+        Some((x_px as usize + first) & (p.scope_point_count - 1))
+    }
+
+    /// The simulation time under a crosshair, from `drawCrosshairs`:
+    /// `t = sim.t - maxTimeStep*speed*(rect.x+rect.width-mouseX)`.
+    ///
+    /// Unlike [`Scope::column_at`] and [`Scope::pick_plot`], `x_px` here is in
+    /// the same coordinate space as `rect` — the original passed the raw
+    /// `sim.mouseCursorX` and subtracted `rect.x` as part of the formula. With
+    /// the crosshair at the right edge this is `now`; at the left edge it is one
+    /// full window (a timebase per column) earlier.
+    pub fn time_at(&self, x_px: f64, now: f64, max_time_step: f64) -> f64 {
+        now - self.sample_interval(max_time_step) * (self.rect.x as f64 + self.rect.width as f64 - x_px)
+    }
+
+    /// The vertical geometry of the first visible plot, or a zeroed
+    /// [`GridGeometry`] when nothing is visible.
+    ///
+    /// See [`Scope::grid_geometry_for`] for the per-plot version, which is what
+    /// a UI tracing a chosen plot needs.
+    pub fn grid_geometry(&self) -> GridGeometry {
+        self.grid_geometry_for(0).unwrap_or_default()
+    }
+
+    /// The vertical geometry of one **visible** plot: the `gridMid`, `gridMax`,
+    /// `gridMult` and `plotOffset` arithmetic of `drawPlot`.
+    ///
+    /// `None` when there is no such visible plot.
+    pub fn grid_geometry_for(&self, plot: usize) -> Option<GridGeometry> {
+        let raw = *self.visible_plots().get(plot)?;
+        self.grid_geometry_for_raw(raw)
+    }
+
+    /// [`Scope::grid_geometry_for`] for a raw plot index.
+    fn grid_geometry_for_raw(&self, raw: usize) -> Option<GridGeometry> {
+        let p = self.plots.get(raw)?;
+        // Java's integer `maxy`; the panel is `2*maxy + 1` pixels tall and the
+        // trace's y is `maxy - gridMult*(value + plotOffset)`.
+        let maxy = ((self.rect.height - 1) / 2) as f64;
+        if self.manual_scale() {
+            // `getGridMaxFromManScale`: half the panel covers
+            // `manDivisions/2 + 0.05` divisions of `manScale` each.
+            let grid_max = (MAN_DIVISIONS as f64 / 2.0 + 0.05) * p.man_scale;
+            let position_offset =
+                grid_max * 2.0 * p.man_v_position as f64 / V_POSITION_STEPS as f64;
+            let mult = if grid_max != 0.0 { maxy / grid_max } else { 0.0 };
+            return Some(GridGeometry {
+                mid: 0.0,
+                max: grid_max,
+                mult,
+                offset: position_offset,
+            });
+        }
+        let mut grid_max = *self.scale.get(p.units.max(0) as usize).unwrap_or(&0.0);
+        let mut grid_mid = 0.0;
+        let position_offset = 0.0;
+        if let Some((all_same, max_value, min_value)) = self.visible_grid_bounds() {
+            if all_same {
+                // With every plot in the same unit class zero can move: to the
+                // bottom of the panel when the signal never goes negative, to
+                // the middle once it has.
+                let mut mx = grid_max;
+                let mut mn = 0.0;
+                if self.max_scale() {
+                    mx = max_value;
+                    mn = min_value;
+                } else if self.show_negative || min_value < (mx + mn) * 0.5 - (mx - mn) * 0.55 {
+                    mn = -grid_max;
+                }
+                grid_mid = (mx + mn) * 0.5;
+                grid_max = (mx - mn) * 0.55; // leave space at top and bottom
+            }
+        }
+        let mult = if grid_max != 0.0 { maxy / grid_max } else { 0.0 };
+        Some(GridGeometry {
+            mid: grid_mid,
+            max: grid_max,
+            mult,
+            offset: -grid_mid + position_offset,
+        })
+    }
+
+    /// The scope-wide inputs every plot's grid geometry shares:
+    /// `allPlotsSameUnits`, `maxValue` and `minValue` from `Scope.draw`'s
+    /// `calcMaxAndMin(visiblePlots.firstElement().units)`.
+    ///
+    /// `None` when nothing is visible or the window holds no samples. The
+    /// original left its `-1e8`/`1e8` sentinels in that case, which drew a
+    /// nonsense grid; nothing to draw is the honest answer.
+    ///
+    /// The original recomputed these only when `allPlotsSameUnits || showMax ||
+    /// showMin` and otherwise reused the previous frame's values; a core with no
+    /// frame history computes them on demand.
+    fn visible_grid_bounds(&self) -> Option<(bool, f64, f64)> {
+        let visible = self.visible_plots();
+        let &first = visible.first()?;
+        let units = self.plots.get(first)?.units;
+        let all_same = visible
+            .iter()
+            .all(|&r| self.plots.get(r).map(|p| p.units) == Some(units));
+        let mut max = f64::NEG_INFINITY;
+        let mut min = f64::INFINITY;
+        for &r in &visible {
+            if self.plots.get(r).map(|p| p.units) != Some(units) {
+                continue;
+            }
+            if let Some((mx, mn)) = self.window_bounds(r) {
+                max = max.max(mx);
+                min = min.min(mn);
+            }
+        }
+        if !max.is_finite() || !min.is_finite() {
+            return None;
+        }
+        Some((all_same, max, min))
+    }
+
+    /// The `showNegative` update `drawPlot`'s auto-range branch performed: once
+    /// the window has seen a value below `-0.05 * scale`, zero belongs at the
+    /// middle of the panel and the flag stays set until
+    /// [`Scope::reset_graph`].
+    fn update_show_negative(&mut self) {
+        if self.max_scale() || self.manual_scale() {
+            return;
+        }
+        let Some((all_same, _, min_value)) = self.visible_grid_bounds() else {
+            return;
+        };
+        if !all_same {
+            return;
+        }
+        let Some(&first) = self.visible_plots().first() else {
+            return;
+        };
+        let Some(p) = self.plots.get(first) else {
+            return;
+        };
+        let grid_max = self.scale.get(p.units.max(0) as usize).copied().unwrap_or(0.0);
+        if self.show_negative || min_value < grid_max * 0.5 - grid_max * 0.55 {
+            self.show_negative = true;
+        }
+    }
+
+    /// The visible plot whose trace passes nearest `y_px` in the column under
+    /// `x_px`, ported from `Scope.checkForSelection`.
+    ///
+    /// Both coordinates are **relative to the scope's rect origin** (the
+    /// original subtracted `rect.x`/`rect.y` from the mouse position), and the
+    /// returned index is a **visible** index. `None` when the point is outside
+    /// the rect, when no plot is visible, or when every trace is more than
+    /// `10000` pixels away — the original's `bestdist` starting value, which is
+    /// how a click far from any trace failed to select one.
+    pub fn pick_plot(&self, x_px: f64, y_px: f64) -> Option<usize> {
+        let visible = self.visible_plots();
+        if visible.is_empty() {
+            return None;
+        }
+        // `Rectangle.contains`: half-open on the right and bottom edges.
+        if x_px < 0.0
+            || y_px < 0.0
+            || x_px >= self.rect.width as f64
+            || y_px >= self.rect.height as f64
+        {
+            return None;
+        }
+        let ip = self.column_at(x_px)?;
+        let maxy = ((self.rect.height - 1) / 2) as f64;
+        let mut bestdist = 10000.0;
+        let mut best = None;
+        for (vi, &raw) in visible.iter().enumerate() {
+            let Some(g) = self.grid_geometry_for_raw(raw) else {
+                continue;
+            };
+            let Some(p) = self.plots.get(raw) else {
+                continue;
+            };
+            let Some(v) = p.max_values.get(ip) else {
+                continue;
+            };
+            // The original truncated these to `int`, so the trace's y is on the
+            // pixel grid rather than between pixels.
+            let maxvy = (g.mult * (v + g.offset)).trunc();
+            let dist = (y_px - (maxy - maxvy)).abs();
+            if dist < bestdist {
+                bestdist = dist;
+                best = Some(vi);
+            }
+        }
+        best
+    }
+
+    // -----------------------------------------------------------------
+    // Spectrum
+    // -----------------------------------------------------------------
+
+    /// The FFT of one plot's ring, or `None` when it cannot be computed.
+    ///
+    /// `plot` is a **raw** plot index: the original always transformed
+    /// `visiblePlots.firstElement()` (falling back to the first plot at all),
+    /// and which plot to show is the caller's decision.
+    ///
+    /// The transform input is the whole ring, newest first —
+    /// `real[i] = 0.5 * (min + max)` of slot `(ptr - i) & (spc - 1)` — as
+    /// `drawFFT` built it. The min/max average is deliberate and is what kills
+    /// the 0 Hz spike: a column's `max` alone is biased above the signal and
+    /// its `min` alone below, so either one leaves a DC term that buries the
+    /// rest of the spectrum.
+    ///
+    /// The bins are `0 .. spc/2`; bin `i` is `i * bin_hz` Hz. Log-vs-linear
+    /// scaling, colours and axis labelling are the GUI's business, so nothing
+    /// but numbers comes back. `None` when the plot has no usable ring, or when
+    /// the timestep or timebase is not positive (the original would have drawn
+    /// an infinite frequency axis).
+    pub fn spectrum(&mut self, plot: usize, max_time_step: f64) -> Option<Spectrum> {
+        if !max_time_step.is_finite() || max_time_step <= 0.0 || self.speed <= 0 {
+            return None;
+        }
+        let interval = self.sample_interval(max_time_step);
+        let Scope {
+            plots,
+            fft,
+            fft_real,
+            fft_imag,
+            ..
+        } = self;
+        let p = plots.get(plot)?;
+        let spc = p.scope_point_count;
+        if spc < 2 || !spc.is_power_of_two() {
+            return None;
+        }
+        if p.min_values.len() != spc || p.max_values.len() != spc {
+            return None;
+        }
+        // The original rebuilt its transform whenever the ring size changed and
+        // kept it otherwise; this is the same cache, and the scratch buffers
+        // are resized rather than reallocated on every frame.
+        if fft.as_ref().map(|f| f.size()) != Some(spc) {
+            *fft = Some(Fft::new(spc));
+        }
+        let f = fft.as_ref()?;
+        fft_real.resize(spc, 0.0);
+        fft_imag.resize(spc, 0.0);
+        let mask = spc - 1;
+        for (i, r) in fft_real.iter_mut().enumerate() {
+            let slot = (p.ptr + spc - i) & mask;
+            // Average max and min: the max alone would leave a positive DC term.
+            *r = 0.5 * (p.max_values[slot] + p.min_values[slot]);
+        }
+        for v in fft_imag.iter_mut() {
+            *v = 0.0;
+        }
+        f.fft(fft_real, fft_imag);
+        let half = spc / 2;
+        let magnitudes = (0..half)
+            .map(|i| f.magnitude(fft_real[i], fft_imag[i]))
+            .collect();
+        Some(Spectrum {
+            magnitudes,
+            bin_hz: 1.0 / (interval * spc as f64),
+            nyquist_hz: 1.0 / (2.0 * interval),
+        })
+    }
+
+    // -----------------------------------------------------------------
+    // X-Y plots
+    // -----------------------------------------------------------------
+
+    /// Port of the 2D half of `Scope.timeStep`: sample the first two visible
+    /// plots into the X-Y ring.
+    ///
+    /// The original drew the pair into a persistent offscreen bitmap as it went
+    /// (`drawTo`), fading it a little each frame. A core with no canvas cannot
+    /// keep a bitmap, so this keeps a bounded ring of the samples instead and
+    /// documents the divergence: a UI draws the whole ring and gets a trace
+    /// whose length is bounded by [`XY_CAPACITY`] rather than by the fade, and
+    /// one that survives a re-layout or an immediate redraw instead of living in
+    /// a bitmap. Everything else — when the ring is cleared, how the scale
+    /// grows, which plots are sampled — follows the original.
+    pub fn xy_push(&mut self, x: f64, y: f64) {
+        if !x.is_finite() || !y.is_finite() {
+            // A non-finite pair would poison the ring for every later read.
+            return;
+        }
+        if !self.manual_scale() {
+            // `timeStep` grew the range in powers of two until the sample fit,
+            // and wiped the trace when it had to (`if (newscale) clear2dView`).
+            // A non-positive range would make the doubling loop below never
+            // terminate, which the original never had to worry about because its
+            // ranges start at 5 and 0.1 and are only ever doubled.
+            if self.scale_x <= 0.0 || self.scale_x.is_nan() {
+                self.scale_x = 1.0;
+            }
+            if self.scale_y <= 0.0 || self.scale_y.is_nan() {
+                self.scale_y = 1.0;
+            }
+            let mut new_scale = false;
+            let mut guard = 0;
+            while (x > self.scale_x || x < -self.scale_x) && guard < 2000 {
+                self.scale_x *= 2.0;
+                new_scale = true;
+                guard += 1;
+            }
+            guard = 0;
+            while (y > self.scale_y || y < -self.scale_y) && guard < 2000 {
+                self.scale_y *= 2.0;
+                new_scale = true;
+                guard += 1;
+            }
+            if new_scale {
+                self.xy_clear();
+            }
+        }
+        if self.xy.len() != XY_CAPACITY * 2 {
+            self.xy = vec![0.0; XY_CAPACITY * 2];
+            self.xy_head = 0;
+            self.xy_full = false;
+        }
+        let head = self.xy_head % XY_CAPACITY;
+        self.xy[2 * head] = x;
+        self.xy[2 * head + 1] = y;
+        self.xy_head = (head + 1) % XY_CAPACITY;
+        if self.xy_head == 0 {
+            self.xy_full = true;
+        }
+    }
+
+    /// The X-Y samples, oldest first and interleaved as `[x0, y0, x1, y1, ...]`.
+    pub fn xy_points(&self, out: &mut Vec<f64>) {
+        out.clear();
+        if self.xy.len() != XY_CAPACITY * 2 {
+            return;
+        }
+        let count = self.xy_pair_count();
+        let start = if self.xy_full { self.xy_head } else { 0 };
+        for k in 0..count {
+            let i = ((start + k) % XY_CAPACITY) * 2;
+            out.push(self.xy[i]);
+            out.push(self.xy[i + 1]);
+        }
+    }
+
+    /// How many X-Y pairs the ring holds.
+    pub fn xy_pair_count(&self) -> usize {
+        if self.xy.len() != XY_CAPACITY * 2 {
+            return 0;
+        }
+        if self.xy_full {
+            XY_CAPACITY
+        } else {
+            self.xy_head
+        }
+    }
+
+    /// Port of `Scope.clear2dView`: drop the X-Y trace. The original also
+    /// cleared its offscreen image, which is the same act.
+    pub fn xy_clear(&mut self) {
+        self.xy_head = 0;
+        self.xy_full = false;
+    }
+
+    /// The X-Y display range per axis, `(scale_x, scale_y)`.
+    ///
+    /// Under manual scale this is the first two plots' per-division scale, which
+    /// is what the original's `timeStep` divided by; otherwise it is the range
+    /// [`Scope::xy_push`] has grown to cover the samples.
+    pub fn xy_scales(&self) -> (f64, f64) {
+        if self.manual_scale() {
+            let x = self.plots.first().map(|p| p.man_scale).unwrap_or(self.scale_x);
+            let y = self
+                .plots
+                .get(1)
+                .map(|p| p.man_scale)
+                .unwrap_or(self.scale_y);
+            (x, y)
+        } else {
+            (self.scale_x, self.scale_y)
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Setters a settings panel needs
+    // -----------------------------------------------------------------
+
+    /// Port of `Scope.setManualScale`. `plot` indices are not involved, but the
+    /// plots it seeds are addressed the same way every other per-plot control
+    /// is: by the raw list, since the original walked `plots` here too.
+    ///
+    /// `roundup` mirrors the original's two callers: the settings panel asked
+    /// for a round number (`true`), a legacy file import did not (`false`).
+    pub fn set_manual_scale(&mut self, value: bool, roundup: bool) {
+        if value != self.manual_scale() {
+            self.xy_clear();
+        }
+        self.set_flag_bit(FLAG_MAN_SCALE, value);
+        for i in 0..self.plots.len() {
+            if self.plots[i].man_scale_set {
+                continue;
+            }
+            // The seed reads the scope's `scale[]`, so it is computed before the
+            // plot is borrowed mutably.
+            let units = self.plots[i].units;
+            let man_scale = self.man_scale_from_max_scale(units, roundup);
+            let p = &mut self.plots[i];
+            p.man_scale = man_scale;
+            p.man_v_position = 0;
+            p.man_scale_set = true;
+        }
+    }
+
+    /// Port of `Scope.setManualScaleValue`: set one **visible** plot's
+    /// per-division scale and mark it as the user's choice.
+    pub fn set_manual_scale_value(&mut self, plot: usize, per_div: f64) {
+        let Some(raw) = self.raw_plot(plot) else {
+            return; // the original returned, "shouldn't happen, but just in case"
+        };
+        self.xy_clear();
+        if let Some(p) = self.plots.get_mut(raw) {
+            p.man_scale = per_div;
+            p.man_scale_set = true;
+        }
+    }
+
+    /// Port of `Scope.setPlotPosition`: move one **visible** plot up or down the
+    /// panel, in `V_POSITION_STEPS` units where `0` is the centre and the
+    /// scrollbar's travel is `±V_POSITION_STEPS`.
+    pub fn set_plot_position(&mut self, plot: usize, v: f64) {
+        let Some(raw) = self.raw_plot(plot) else {
+            return;
+        };
+        if let Some(p) = self.plots.get_mut(raw) {
+            p.man_v_position = (v.trunc() as i32).clamp(-V_POSITION_STEPS, V_POSITION_STEPS);
+        }
+    }
+
+    /// Port of `ScopePlot.setAcCoupled` for one **visible** plot: only a
+    /// voltage plot can be AC coupled, and asking for it on any other unit
+    /// class clears the flag instead.
+    pub fn set_plot_ac_coupled(&mut self, plot: usize, on: bool) {
+        let Some(raw) = self.raw_plot(plot) else {
+            return;
+        };
+        if let Some(p) = self.plots.get_mut(raw) {
+            p.set_ac_coupled(on);
+        }
+    }
+
+    /// Port of `Scope.setText`.
+    pub fn set_text(&mut self, text: &str) {
+        self.text = Some(text.to_string());
+    }
+
+    /// Port of `Scope.setManualScale`'s companion, `getManScaleFromMaxScale`:
+    /// the per-division value the auto range implies.
+    pub fn man_scale_from_max_scale(&self, units: i32, roundup: bool) -> f64 {
+        let mut s = self.scale.get(units.max(0) as usize).copied().unwrap_or(1.0);
+        if units > UNITS_A {
+            // "I think all units other than V and A can only be positive"; the
+            // panel shows half as much of them per division.
+            s *= 0.5;
+        }
+        let per_div = 2.0 * s / MAN_DIVISIONS as f64;
+        if roundup {
+            next_highest_scale(per_div)
+        } else {
+            per_div
+        }
+    }
+
+    /// The "plot V vs I" menu command: X-Y mode with the first two plots as the
+    /// two axes.
+    ///
+    /// The original (`plotxy`) replaced `plots` with `visiblePlots` and called
+    /// `resetGraph`, which also cleared the 2D image. This port keeps the plot
+    /// list intact — losing the voltage and current plots would be a data loss
+    /// no core caller can undo — and reads the first two *visible* plots for the
+    /// trace, which in 2D mode ([`Scope::visible_plots`]) are the first two
+    /// plots anyway.
+    pub fn set_plot_xy(&mut self, on: bool) {
+        self.plot_2d = on;
+        self.set_flag_bit(FLAG_PLOT_XY, on);
+        self.set_flag_bit(FLAG_PLOT2D, on);
+        self.reset_graph();
+    }
+
+    /// Port of the `showvvsi` menu command: X-Y mode on and off, which always
+    /// leaves the "plot x/y" flag cleared.
+    pub fn set_plot_2d(&mut self, on: bool) {
+        self.plot_2d = on;
+        self.set_flag_bit(FLAG_PLOT2D, on);
+        self.set_flag_bit(FLAG_PLOT_XY, false);
+        self.reset_graph();
+    }
+
+    /// Set a flag the way the original's **menu commands** did, rather than the
+    /// way [`Scope::set_flag_bit`] does: with the side effects each command
+    /// carried.
+    ///
+    /// Where a menu entry toggled its flag, `on` is taken as the state the
+    /// caller wants (a settings panel knows what it asked for), except for
+    /// "max scale" in X-Y mode, where the original's `maxScale()` never touched
+    /// the flag at all.
+    ///
+    /// * `FLAG_MAN_SCALE` — `setManualScale(on, true)`: entering manual mode
+    ///   seeds a sensible per-division value for every plot that has none, and
+    ///   the change clears the X-Y trace.
+    /// * `FLAG_SHOW_FFT` — `showFFT`: turning the spectrum off drops the cached
+    ///   transform.
+    /// * `FLAG_PLOT2D` — `showvvsi`: resets the graph (and so the X-Y ring).
+    /// * `FLAG_PLOT_XY` — `plotxy`: turns 2D mode on with it, and resets.
+    /// * `FLAG_MAX_SCALE` — `maxScale`: clears `showNegative`; in 2D mode it
+    ///   shrinks every range by `1e-8` instead of touching the flag, which is
+    ///   the original's "zoom out until the trace fits" for an X-Y plot.
+    /// * `FLAG_SHOW_V` / `FLAG_SHOW_I` — the originals also switched the scope
+    ///   to a plot the element supports when the requested unit class had none
+    ///   (`setValue`, which needs the element list and the reference element);
+    ///   that side effect is not reproduced here.
+    pub fn set_flag_with_effects(&mut self, bit: i32, on: bool) {
+        match bit {
+            FLAG_MAN_SCALE => self.set_manual_scale(on, true),
+            FLAG_SHOW_FFT => {
+                self.set_flag_bit(bit, on);
+                if !on {
+                    self.fft = None;
+                }
+            }
+            FLAG_PLOT2D => self.set_plot_2d(on),
+            FLAG_PLOT_XY => self.set_plot_xy(on),
+            FLAG_MAX_SCALE => {
+                if self.plot_2d {
+                    for s in self.scale.iter_mut() {
+                        *s *= 1e-8;
+                    }
+                    self.scale_x *= 1e-8;
+                    self.scale_y *= 1e-8;
+                    return;
+                }
+                self.set_flag_bit(bit, on);
+                self.show_negative = false;
+            }
+            _ => self.set_flag_bit(bit, on),
         }
     }
 
@@ -911,6 +1614,57 @@ impl Default for Scope {
     fn default() -> Self {
         Scope::new()
     }
+}
+
+/// One plot's frequency-domain data, from [`Scope::spectrum`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spectrum {
+    /// `scope_point_count / 2` magnitudes; index `i` is `i * bin_hz` Hz.
+    pub magnitudes: Vec<f64>,
+    /// Hz per bin, `1 / (max_time_step * speed * scope_point_count)`.
+    pub bin_hz: f64,
+    /// Hz of the last bin, `1 / (2 * max_time_step * speed)`.
+    pub nyquist_hz: f64,
+}
+
+/// The vertical geometry of one plot, lifted out of the original's `drawPlot`
+/// so a UI can hit-test and snap a crosshair without re-deriving it.
+///
+/// A value `v` is drawn at `maxy - mult * (v + offset)` where the panel is
+/// `2*maxy + 1` pixels tall and `maxy = (rect.height - 1) / 2` — the original's
+/// `maxy - (int)(plot.gridMult*(v+plot.plotOffset))`. `mid` is the value at the
+/// vertical centre, and `max * 1.1` is the top of the panel when the auto range
+/// is centring zero (`mid` and `offset` are `-mid` there); under manual scale
+/// `max` is `(manDivisions/2 + 0.05) * manScale` and `offset` additionally
+/// carries the plot's vertical position.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GridGeometry {
+    pub mid: f64,
+    pub max: f64,
+    pub mult: f64,
+    pub offset: f64,
+}
+
+/// Port of `ScopePropertiesDialog.nextHighestScale`: the first value on the
+/// `1-2-5` ladder (the original's `multa` cycle) at or above `d`, starting from
+/// `MIN_MAN_SCALE`.
+///
+/// `d` is nudged up by 0.1% first so that a value already on the ladder steps to
+/// the next rung rather than landing on the rung itself — with one exception:
+/// rounding can put the product a hair below the rung, in which case the rung
+/// itself is returned.
+pub fn next_highest_scale(d: f64) -> f64 {
+    let d = d * 1.001;
+    let mut s = MIN_MAN_SCALE;
+    let mut a = 0usize;
+    // A ladder step multiplies by at most 2.5, so 200 steps cover far more
+    // decades than any scale can need; the bound keeps a pathological input
+    // (an infinite range) from spinning.
+    while s < d && a < 200 {
+        s *= GRID_MULTA[a % 3];
+        a += 1;
+    }
+    s
 }
 
 /// Aggregate statistics shown in the scope's info overlay.
@@ -1751,5 +2505,639 @@ mod tests {
         assert_eq!(st.rms, 0.0, "no complete cycle to take an RMS of");
         assert_eq!(st.duty_cycle, 0.0, "no complete cycle to measure a duty of");
         assert_eq!(st.frequency, 0.0, "no measurable period");
+    }
+
+    // ---- visible plots ---------------------------------------------------
+
+    /// Volts, amps, volts and watts: one plot per branch of
+    /// `calcVisiblePlots`, so the flags can be seen to pick different subsets.
+    fn four_plot_scope() -> Scope {
+        let mut s = Scope::new();
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_A, VAL_CURRENT, 1.0));
+        s.plots
+            .push(ScopePlot::with_value(Some(1), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.plots
+            .push(ScopePlot::with_value(Some(1), UNITS_W, VAL_POWER, 1.0));
+        s
+    }
+
+    #[test]
+    fn visible_plots_follow_the_flags() {
+        let mut s = four_plot_scope();
+        // Nothing is shown to begin with, and a unit class the flags do not
+        // mention (watts) is always visible.
+        assert_eq!(s.visible_plots(), vec![3]);
+
+        s.set_flags(FLAG_SHOW_V);
+        assert_eq!(s.visible_plots(), vec![0, 2, 3]);
+
+        s.set_flags(FLAG_SHOW_V | FLAG_SHOW_I);
+        assert_eq!(s.visible_plots(), vec![0, 1, 2, 3]);
+
+        // X-Y mode shows the first two plots whatever the flags say.
+        s.set_flags(FLAG_PLOT2D);
+        s.plot_2d = true;
+        assert_eq!(s.visible_plots(), vec![0, 1]);
+
+        // A single plot cannot make a pair.
+        s.plots.truncate(1);
+        assert_eq!(s.visible_plots(), vec![0]);
+        s.plots.clear();
+        assert!(s.visible_plots().is_empty());
+    }
+
+    #[test]
+    fn raw_plot_is_the_inverse_of_the_visible_index() {
+        let mut s = four_plot_scope();
+        s.set_flags(FLAG_SHOW_I);
+        assert_eq!(s.visible_plots(), vec![1, 3]);
+        assert_eq!(s.raw_plot(0), Some(1));
+        assert_eq!(s.raw_plot(1), Some(3));
+        assert_eq!(s.raw_plot(2), None);
+    }
+
+    // ---- time, columns and picking ---------------------------------------
+
+    /// A 64-column scope with a 40-pixel-tall panel, at `(10, 20)`.
+    fn small_scope() -> Scope {
+        let mut s = scope_with_plot();
+        s.set_rect(10, 20, 64, 40, 0.0);
+        assert_eq!(s.scope_point_count, 64);
+        s
+    }
+
+    #[test]
+    fn sample_interval_is_the_timebase_times_the_timestep() {
+        let mut s = small_scope();
+        s.set_speed(4, 0.0);
+        assert_eq!(s.sample_interval(5e-6), 2e-5);
+    }
+
+    #[test]
+    fn column_at_reads_the_newest_sample_column() {
+        const MAX_TS: f64 = 5e-6;
+        let mut rail: Box<dyn Elm> = Box::new(RailElm::new(0, 0, WF_AC));
+        rail.alloc_nodes();
+
+        let mut s = small_scope();
+        s.set_speed(1, 0.0);
+        // One column per timestep, so after ten timesteps the write pointer is
+        // at 10 and the newest *complete* column is 9.
+        for i in 1..=10 {
+            s.time_step(std::slice::from_ref(&rail), i as f64 * MAX_TS, MAX_TS);
+        }
+        let ptr = s.plots[0].ptr;
+        // Ten intervals of 5 µs each, to within the accumulation of
+        // `lastUpdateTime`; the assertion below is derived from where the ring
+        // actually points rather than from an exact count.
+        assert!(ptr >= 9, "the ring advanced once per timestep, ptr = {ptr}");
+        assert_eq!(
+            s.column_at(63.0),
+            Some((ptr + 63) & 63),
+            "the right edge is the newest sample, one before the write pointer"
+        );
+        assert_eq!(
+            s.column_at(0.0),
+            Some(ptr & 63),
+            "the left edge is one full window back from it"
+        );
+        // Outside the panel there is no column, and the original's mask would
+        // have wrapped a coordinate from somewhere else entirely.
+        assert_eq!(s.column_at(-1.0), None);
+        assert_eq!(s.column_at(64.0), None);
+        assert_eq!(s.column_at(f64::NAN), None);
+    }
+
+    #[test]
+    fn time_at_reads_now_at_the_right_edge() {
+        const MAX_TS: f64 = 5e-6;
+        let mut s = small_scope();
+        s.set_speed(4, 0.0);
+        let interval = 2e-5;
+        let now = 0.1234;
+        // `drawCrosshairs` measured from the rect's own origin, so the right
+        // edge of the panel is "now" and the left edge is one full window back.
+        assert_close(
+            s.time_at(s.rect.x as f64 + s.rect.width as f64, now, MAX_TS),
+            now,
+            1e-12,
+            "right edge",
+        );
+        assert_close(
+            s.time_at(s.rect.x as f64, now, MAX_TS),
+            now - interval * 64.0,
+            1e-12,
+            "left edge",
+        );
+    }
+
+    /// `windowed_scope` with its volts plot shown and a 41-pixel-tall panel, so
+    /// the original's integer `maxy = (rect.height - 1) / 2` is exactly 20.
+    fn grid_scope(speed: i32) -> Scope {
+        let mut s = windowed_scope(speed);
+        s.set_flags(FLAG_SHOW_V);
+        s.set_rect(0, 0, 200, 41, 0.0);
+        assert_eq!(s.visible_plots(), vec![0]);
+        s
+    }
+
+    #[test]
+    fn grid_geometry_puts_zero_at_the_bottom_for_a_positive_signal() {
+        let mut s = grid_scope(1);
+        s.plots[0].min_values.iter_mut().for_each(|v| *v = 0.0);
+        s.plots[0].max_values.iter_mut().for_each(|v| *v = 0.5);
+        s.scale[UNITS_V as usize] = 1.0;
+        let g = s.grid_geometry();
+        // Never negative, so `mn` stays 0: mid = (1+0)/2, max = (1-0)*0.55.
+        assert_close(g.mid, 0.5, 1e-12, "mid");
+        assert_close(g.max, 0.55, 1e-12, "max");
+        assert_close(g.offset, -0.5, 1e-12, "offset");
+        assert_close(g.mult, 20.0 / 0.55, 1e-12, "mult");
+        // 0 V therefore lands near the bottom of the panel — y = maxy - mult*(0
+        // + offset) = 20 + 18.18 = 38.18, with the bottom edge at 2*maxy = 40 —
+        // and the middle of the panel (y = maxy = 20) is 0.5 V.
+        let y0 = 20.0 - g.mult * (0.0 + g.offset);
+        let y_mid = 20.0 - g.mult * (0.5 + g.offset);
+        assert!(y0 > 0.9 * 40.0 && y0 < 40.0, "0 V is at {y0} px");
+        assert_close(y_mid, 20.0, 1e-12, "0.5 V is the centre of the panel");
+        assert!(!s.show_negative);
+    }
+
+    #[test]
+    fn grid_geometry_centres_zero_for_a_bipolar_signal() {
+        let mut s = grid_scope(1);
+        s.plots[0].min_values.iter_mut().for_each(|v| *v = -0.5);
+        s.plots[0].max_values.iter_mut().for_each(|v| *v = 1.0);
+        s.scale[UNITS_V as usize] = 1.0;
+        let g = s.grid_geometry();
+        // min < -0.05*scale, so `mn` becomes -gridMax and zero moves to the
+        // middle: mid = 0, max = (1-(-1))*0.55.
+        assert_close(g.mid, 0.0, 1e-12, "mid");
+        assert_close(g.max, 1.1, 1e-12, "max");
+        assert_close(g.offset, 0.0, 1e-12, "offset");
+        assert_close(g.mult, 20.0 / 1.1, 1e-12, "mult");
+        assert!(!s.show_negative, "the flag itself is `drawPlot`'s job");
+        // The per-frame pass is where the flag moves, and it makes the grid
+        // geometry above the sticky one from then on.
+        s.advance_auto_scale();
+        assert!(s.show_negative);
+    }
+
+    #[test]
+    fn grid_geometry_follows_the_manual_scale_and_position() {
+        let mut s = grid_scope(1);
+        s.set_flag_bit(FLAG_MAN_SCALE, true);
+        s.plots[0].man_scale = 2.0;
+        s.plots[0].man_v_position = 100; // half way to the top
+        let g = s.grid_geometry();
+        // `getGridMaxFromManScale` = (manDivisions/2 + 0.05) * manScale.
+        assert_close(g.max, 4.05 * 2.0, 1e-12, "max");
+        assert_close(g.mid, 0.0, 1e-12, "mid");
+        // positionOffset = gridMax * 2 * manVPosition / V_POSITION_STEPS.
+        assert_close(g.offset, 8.1, 1e-12, "offset");
+        assert_close(g.mult, 20.0 / 8.1, 1e-12, "mult");
+    }
+
+    #[test]
+    fn grid_geometry_has_no_answer_without_a_visible_plot() {
+        let s = small_scope(); // one volts plot, `showV` clear
+        assert!(s.visible_plots().is_empty());
+        assert_eq!(s.grid_geometry(), GridGeometry::default());
+        assert_eq!(s.grid_geometry_for(0), None);
+        assert_eq!(s.pick_plot(0.0, 0.0), None);
+    }
+
+    /// A scope with two volts plots, both visible, whose traces sit at
+    /// different heights: plot 0 flat at 0 V and plot 1 flat at 0.5 V.
+    fn two_trace_scope() -> Scope {
+        let mut s = Scope::new();
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.plots
+            .push(ScopePlot::with_value(Some(1), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.set_flags(FLAG_SHOW_V);
+        s.set_rect(0, 0, 64, 41, 0.0);
+        assert_eq!(s.visible_plots(), vec![0, 1]);
+        for (i, v) in [(0, 0.0), (1, 0.5)] {
+            s.plots[i].min_values.iter_mut().for_each(|x| *x = v);
+            s.plots[i].max_values.iter_mut().for_each(|x| *x = v);
+        }
+        // `scale[V]` is the constructor's 0.5, so the panel shows 0.5 V; the
+        // window's peak of 0.5 fits it, zero stays at the bottom and the two
+        // traces land at y = maxy - mult*(v - 0.25) with maxy = 20 and
+        // mult = 20/0.275: 0 V → 38 px, 0.5 V → 2 px.
+        s.scale[UNITS_V as usize] = 0.5;
+        s
+    }
+
+    #[test]
+    fn picking_picks_the_nearer_trace() {
+        let s = two_trace_scope();
+        let g = s.grid_geometry();
+        assert_close(g.mult, 20.0 / 0.275, 1e-12, "mult");
+        let y0 = 20.0 - g.mult * (0.0 + g.offset);
+        let y1 = 20.0 - g.mult * (0.5 + g.offset);
+        assert!(y0 > y1, "0 V is the lower trace: {y0} against {y1}");
+
+        assert_eq!(s.pick_plot(10.0, y0), Some(0));
+        assert_eq!(s.pick_plot(10.0, y1), Some(1));
+        assert_eq!(s.pick_plot(10.0, y0 + 1.0), Some(0));
+        assert_eq!(s.pick_plot(10.0, y1 - 1.0), Some(1));
+        // Exactly between them the original's `dist < bestdist` kept the first.
+        assert_eq!(s.pick_plot(10.0, (y0 + y1) / 2.0), Some(0));
+    }
+
+    #[test]
+    fn picking_a_point_outside_the_rect_selects_nothing() {
+        let s = two_trace_scope();
+        assert_eq!(s.pick_plot(-1.0, 20.0), None, "left of the panel");
+        assert_eq!(s.pick_plot(64.0, 20.0), None, "right of the panel");
+        assert_eq!(s.pick_plot(10.0, -1.0), None, "above the panel");
+        assert_eq!(s.pick_plot(10.0, 41.0), None, "below the panel");
+        assert_eq!(s.pick_plot(10.0, 40.0), Some(0), "the last row is inside");
+    }
+
+    // ---- spectrum --------------------------------------------------------
+
+    #[test]
+    fn a_tone_lands_in_the_bin_for_its_frequency() {
+        const MAX_TS: f64 = 5e-6;
+        // 16 columns per period at 4 timesteps of 5 µs per column is 80 µs —
+        // 12.5 kHz. A 256-column ring holds 16 whole periods, so the tone falls
+        // exactly on bin 256/16 = 16 with no leakage.
+        const PERIOD: usize = 16;
+        let mut s = windowed_scope(4);
+        for i in 0..s.plots[0].scope_point_count {
+            let v = (2.0 * std::f64::consts::PI * i as f64 / PERIOD as f64).sin();
+            s.plots[0].min_values[i] = v;
+            s.plots[0].max_values[i] = v;
+        }
+        let spec = s.spectrum(0, MAX_TS).expect("spectrum");
+
+        assert_eq!(spec.magnitudes.len(), 128, "bins 0..spc/2");
+        // binHz = 1/(5 µs × 4 × 256) = 1/5.12 ms = 195.3125 Hz; the Nyquist
+        // frequency is half the sampling rate 1/(20 µs) = 50 kHz.
+        assert_close(spec.bin_hz, 195.3125, 1e-9, "bin width");
+        assert_close(spec.nyquist_hz, 25000.0, 1e-9, "Nyquist");
+
+        let peak = (0..spec.magnitudes.len())
+            .max_by(|a, b| {
+                spec.magnitudes[*a]
+                    .partial_cmp(&spec.magnitudes[*b])
+                    .unwrap()
+            })
+            .unwrap();
+        assert_eq!(peak, PERIOD, "the 3125 Hz tone belongs in bin 16");
+        assert_close(
+            peak as f64 * spec.bin_hz,
+            1.0 / (PERIOD as f64 * MAX_TS * 4.0),
+            1e-9,
+            "bin frequency against 1/period",
+        );
+        // A full-scale sine splits its amplitude between ±bin, so half of it
+        // shows at +16 — and the min/max average leaves nothing at 0 Hz beyond
+        // the transform's own rounding.
+        assert_close(spec.magnitudes[peak], 0.5, 1e-9, "tone magnitude");
+        assert!(
+            spec.magnitudes[0] < 1e-15,
+            "the tone has no DC term: bin 0 is {}",
+            spec.magnitudes[0]
+        );
+    }
+
+    #[test]
+    fn the_min_max_average_is_what_kills_the_zero_hz_spike() {
+        // `drawFFT` averages min and max of each column for a reason: taking
+        // `maxValues[i]` alone leaves every column at or above the signal, so
+        // the series has a positive mean that shows up as a 0 Hz spike big
+        // enough to hide the rest of the spectrum. Here every column swings
+        // between -1 and +1 (as a column of a sampled sine does), so the
+        // averages cancel exactly.
+        const MAX_TS: f64 = 5e-6;
+        let mut s = windowed_scope(4);
+        for i in 0..s.plots[0].scope_point_count {
+            s.plots[0].min_values[i] = -1.0;
+            s.plots[0].max_values[i] = 1.0;
+        }
+        let spec = s.spectrum(0, MAX_TS).expect("spectrum");
+        assert_close(spec.magnitudes[0], 0.0, 1e-12, "averaged series has no DC");
+
+        // What the max-only series would have carried: a flat +1 V, i.e. unity
+        // in bin 0 (the FFT's magnitude is normalised by the point count).
+        let fft = Fft::new(256);
+        let mut real = vec![1.0; 256];
+        let mut imag = vec![0.0; 256];
+        fft.fft(&mut real, &mut imag);
+        assert_close(fft.magnitude(real[0], imag[0]), 1.0, 1e-9, "max-only DC");
+    }
+
+    #[test]
+    fn a_constant_reports_its_own_value_in_bin_zero() {
+        const MAX_TS: f64 = 5e-6;
+        let mut s = windowed_scope(4);
+        for i in 0..s.plots[0].scope_point_count {
+            s.plots[0].min_values[i] = 5.0;
+            s.plots[0].max_values[i] = 5.0;
+        }
+        let spec = s.spectrum(0, MAX_TS).expect("spectrum");
+        assert_close(spec.magnitudes[0], 5.0, 1e-9, "DC bin");
+        for (i, m) in spec.magnitudes.iter().enumerate().skip(1) {
+            assert!(*m < 1e-9, "bin {i} of a constant is {m}");
+        }
+    }
+
+    #[test]
+    fn a_spectrum_needs_a_ring_a_timebase_and_a_timestep() {
+        let mut s = windowed_scope(4);
+        assert!(s.spectrum(1, 5e-6).is_none(), "there is only one plot");
+        assert!(s.spectrum(0, 0.0).is_none(), "no timestep, no frequency axis");
+        assert!(s.spectrum(0, -1.0).is_none());
+        s.set_speed(64, 0.0);
+        s.speed = 0; // a scope that has never been given a timebase
+        assert!(s.spectrum(0, 5e-6).is_none());
+    }
+
+    // ---- X-Y -------------------------------------------------------------
+
+    /// A volts plot and an amps plot, both visible.
+    fn scope_with_two_plots() -> Scope {
+        let mut s = Scope::new();
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        s.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_A, VAL_CURRENT, 1.0));
+        s.set_flags(FLAG_SHOW_V | FLAG_SHOW_I);
+        s
+    }
+
+    #[test]
+    fn two_quadrature_sines_trace_a_circle() {
+        let mut s = scope_with_two_plots();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        s.set_plot_2d(true);
+        for k in 0..180 {
+            let a = 2.0 * std::f64::consts::PI * k as f64 / 180.0;
+            s.xy_push(a.cos(), a.sin());
+        }
+        assert_eq!(s.xy_pair_count(), 180);
+        let mut pts = Vec::new();
+        s.xy_points(&mut pts);
+        assert_eq!(pts.len(), 360);
+        for p in pts.chunks(2) {
+            // x = cos, y = sin: every point is exactly one unit from the origin.
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert_close(r, 1.0, 1e-9, "radius");
+        }
+        // Oldest first: the first pair pushed is 0° and the last is 358°.
+        assert_close(pts[0], 1.0, 1e-12, "first x");
+        assert!(pts[1].abs() < 1e-12, "first y");
+        // 180 samples of 2° end at 358°.
+        let last = 2.0 * std::f64::consts::PI * 179.0 / 180.0;
+        assert_close(pts[358], last.cos(), 1e-12, "last x");
+        assert_close(pts[359], last.sin(), 1e-12, "last y");
+        assert!(pts[358] < 1.0, "the trace stops one step short of a full turn");
+        // The volts range started at the constructor's 0.5 and had to double
+        // once to cover a unit circle; the amps range already covered it.
+        assert_eq!(s.xy_scales(), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_resize_a_speed_change_or_a_scale_change_clears_the_xy_ring() {
+        let mut s = scope_with_two_plots();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        let push = |s: &mut Scope| {
+            for k in 0..5 {
+                s.xy_push(0.0, k as f64 * 0.1);
+            }
+            assert_eq!(s.xy_pair_count(), 5);
+        };
+
+        push(&mut s);
+        s.set_speed(2, 0.0);
+        assert_eq!(s.xy_pair_count(), 0, "a timebase change clears the trace");
+
+        push(&mut s);
+        s.set_rect(0, 0, 129, 40, 0.0);
+        assert_eq!(s.xy_pair_count(), 0, "a width change resizes and clears");
+
+        // A height-only change is not a resize, exactly as in the original:
+        // only the width feeds the ring.
+        push(&mut s);
+        s.set_rect(0, 0, 129, 80, 0.0);
+        assert_eq!(s.xy_pair_count(), 5, "a height change keeps the samples");
+
+        s.set_manual_scale(true, true);
+        assert_eq!(s.xy_pair_count(), 0, "entering manual scale clears the trace");
+
+        push(&mut s);
+        s.set_plot_2d(false);
+        assert_eq!(s.xy_pair_count(), 0, "leaving 2D mode clears the trace");
+    }
+
+    #[test]
+    fn xy_scales_report_the_scaled_range_grown_in_powers_of_two() {
+        let mut s = scope_with_two_plots();
+        assert_eq!(s.xy_scales(), (0.5, 1.0), "the constructor's ranges");
+        s.xy_push(3.0, -2.5);
+        // 0.5 → 4 in three doublings, 1.0 → 4 in two.
+        assert_eq!(s.xy_scales(), (4.0, 4.0));
+        // A point beyond the range doubles it again and wipes the trace, which
+        // is `if (newscale) clear2dView()`.
+        s.xy_push(0.0, 5.0);
+        assert_eq!(s.xy_scales(), (4.0, 8.0));
+        assert_eq!(s.xy_pair_count(), 1, "the wipe left only the newest point");
+    }
+
+    #[test]
+    fn a_non_finite_pair_never_enters_the_ring() {
+        let mut s = scope_with_two_plots();
+        s.xy_push(f64::NAN, 1.0);
+        s.xy_push(1.0, f64::INFINITY);
+        assert_eq!(s.xy_pair_count(), 0);
+    }
+
+    // ---- setters ---------------------------------------------------------
+
+    #[test]
+    fn entering_manual_scale_seeds_a_round_value_for_every_plot() {
+        let mut s = scope_with_two_plots();
+        s.set_manual_scale(true, true);
+        assert!(s.manual_scale());
+        // Volts: `scale[V]` is 0.5, so 2*0.5/8 = 0.125 per division. The 1-2-5
+        // ladder from MIN_MAN_SCALE (1e-9) runs 1e-9, 2e-9, 5e-9, 1e-8, …,
+        // 1e-1, 2e-1, 5e-1, 1, so the first rung at or above 0.125125 is 0.2.
+        assert_close(s.plots[0].man_scale, 0.2, 1e-9, "volts per division");
+        // Amps: `scale[A]` is 1.0, so 0.25 per division — and 0.5 is the first
+        // rung at or above 0.25025.
+        assert_close(s.plots[1].man_scale, 0.5, 1e-9, "amps per division");
+        for p in &s.plots {
+            assert_eq!(p.man_v_position, 0, "a seeded plot starts centred");
+            assert!(p.man_scale_set);
+        }
+        assert_eq!(s.xy_scales(), (0.2, 0.5), "the X-Y trace uses them too");
+    }
+
+    #[test]
+    fn the_round_up_flag_keeps_the_raw_value_for_a_legacy_import() {
+        let mut s = scope_with_two_plots();
+        s.set_manual_scale(true, false);
+        assert_close(s.plots[0].man_scale, 0.125, 1e-12, "volts per division");
+        assert_close(s.plots[1].man_scale, 0.25, 1e-12, "amps per division");
+    }
+
+    #[test]
+    fn a_manual_value_is_the_users_and_the_auto_range_is_not() {
+        let mut s = scope_with_two_plots();
+        s.set_manual_scale(true, true);
+        s.set_manual_scale_value(0, 3.0);
+        assert_close(s.plots[0].man_scale, 3.0, 1e-12, "the user's value");
+        // Re-entering manual mode must not reseed over it...
+        s.set_manual_scale(false, true);
+        s.set_manual_scale(true, true);
+        assert_close(s.plots[0].man_scale, 3.0, 1e-12, "still the user's value");
+        // ...and the auto range for volts is untouched by any of it.
+        assert_eq!(s.scale[UNITS_V as usize], 0.5);
+        // The setter takes a *visible* index; there is no third visible plot.
+        s.set_manual_scale_value(2, 9.0);
+        assert_close(s.plots[1].man_scale, 0.5, 1e-12, "plot 1 is untouched");
+    }
+
+    #[test]
+    fn the_manual_setters_address_visible_plots() {
+        let mut s = four_plot_scope();
+        // Volts and amps shown: visible plots are raw 0, 1 and 3.
+        s.set_flags(FLAG_SHOW_V | FLAG_SHOW_I);
+        assert_eq!(s.visible_plots(), vec![0, 1, 2, 3]);
+        s.set_plot_position(1, -50.0);
+        assert_eq!(s.plots[1].man_v_position, -50);
+        assert_eq!(s.plots[0].man_v_position, 0);
+        // The scrollbar only travels ±V_POSITION_STEPS.
+        s.set_plot_position(1, 1e6);
+        assert_eq!(s.plots[1].man_v_position, V_POSITION_STEPS);
+
+        s.set_flags(FLAG_SHOW_V);
+        assert_eq!(s.visible_plots(), vec![0, 2, 3]);
+        // Visible plot 1 is now raw plot 2.
+        s.set_plot_position(1, 25.0);
+        assert_eq!(s.plots[2].man_v_position, 25);
+        assert_eq!(s.plots[1].man_v_position, V_POSITION_STEPS, "raw 1 keeps its own value");
+    }
+
+    #[test]
+    fn ac_coupling_is_ignored_for_a_current_plot() {
+        let mut s = scope_with_two_plots();
+        s.set_plot_ac_coupled(0, true);
+        assert!(s.plots[0].is_ac_coupled(), "volts can be AC coupled");
+        s.set_plot_ac_coupled(1, true);
+        assert!(
+            !s.plots[1].is_ac_coupled(),
+            "`setAcCoupled` forces the flag off for anything but volts"
+        );
+        // Out-of-range indices do nothing rather than panicking.
+        s.set_plot_ac_coupled(7, true);
+    }
+
+    #[test]
+    fn set_text_stores_the_caption_verbatim() {
+        let mut s = small_scope();
+        s.set_text("V(out) vs I(L1)");
+        assert_eq!(s.text.as_deref(), Some("V(out) vs I(L1)"));
+    }
+
+    #[test]
+    fn display_switching_sets_the_flags_and_clears_what_the_original_cleared() {
+        let mut s = scope_with_two_plots();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        s.set_speed(4, 0.0);
+
+        // Into X-Y: 2D on, "plot x/y" on, graph reset.
+        s.xy_push(0.5, 0.5);
+        assert!(s.xy_pair_count() > 0);
+        s.set_flag_with_effects(FLAG_PLOT_XY, true);
+        assert!(s.plot_2d && s.plot_xy());
+        assert_eq!(s.xy_pair_count(), 0, "the trace starts over");
+        assert_eq!(s.visible_plots(), vec![0, 1], "2D mode shows the first two");
+
+        // Out of it: the original's `showvvsi` always dropped "plot x/y".
+        s.set_flag_with_effects(FLAG_PLOT2D, false);
+        assert!(!s.plot_2d);
+        assert!(!s.plot_xy());
+
+        // A spectrum switch drops the cached transform when it goes off, so a
+        // later ring size cannot be measured with a stale table.
+        s.set_flag_with_effects(FLAG_SHOW_FFT, true);
+        assert!(s.show_fft());
+        assert!(s.spectrum(0, 5e-6).is_some());
+        s.set_flag_with_effects(FLAG_SHOW_FFT, false);
+        assert!(!s.show_fft());
+        assert!(s.fft.is_none());
+    }
+
+    #[test]
+    fn entering_manual_mode_through_the_flag_seeds_the_same_values() {
+        let mut s = scope_with_two_plots();
+        s.set_flag_with_effects(FLAG_MAN_SCALE, true);
+        assert!(s.manual_scale());
+        assert_close(s.plots[0].man_scale, 0.2, 1e-9, "volts per division");
+        assert_close(s.plots[1].man_scale, 0.5, 1e-9, "amps per division");
+        s.set_flag_with_effects(FLAG_MAN_SCALE, false);
+        assert!(!s.manual_scale());
+    }
+
+    #[test]
+    fn max_scale_clears_the_negative_flag_and_zooms_out_in_2d_mode() {
+        let mut s = scope_with_two_plots();
+        s.show_negative = true;
+        s.set_flag_with_effects(FLAG_MAX_SCALE, true);
+        assert!(s.max_scale());
+        assert!(!s.show_negative);
+
+        // In X-Y mode the original's `maxScale()` never touched the flag: it
+        // shrank every range by 1e-8 instead, which is how a trace that has run
+        // off the panel is brought back.
+        s.set_flag_with_effects(FLAG_PLOT_XY, true);
+        let before = (s.scale_x, s.scale_y, s.scale[UNITS_V as usize]);
+        s.set_flag_with_effects(FLAG_MAX_SCALE, true);
+        assert_eq!(
+            (s.scale_x, s.scale_y, s.scale[UNITS_V as usize]),
+            (before.0 * 1e-8, before.1 * 1e-8, before.2 * 1e-8)
+        );
+    }
+
+    #[test]
+    fn show_negative_latches_once_the_window_goes_negative() {
+        let mut s = grid_scope(1);
+        s.plots[0].min_values.iter_mut().for_each(|v| *v = 0.0);
+        s.plots[0].max_values.iter_mut().for_each(|v| *v = 0.5);
+        s.scale[UNITS_V as usize] = 1.0;
+        s.advance_auto_scale();
+        assert!(!s.show_negative, "a positive-only signal keeps zero at the bottom");
+
+        s.plots[0].min_values.iter_mut().for_each(|v| *v = -0.5);
+        s.advance_auto_scale();
+        assert!(s.show_negative, "one dip below -0.05*scale moves zero");
+
+        // It stays moved even after the signal goes positive again, and only a
+        // graph reset clears it.
+        s.plots[0].min_values.iter_mut().for_each(|v| *v = 0.0);
+        s.advance_auto_scale();
+        assert!(s.show_negative, "the original's flag was sticky");
+        s.reset_graph();
+        assert!(!s.show_negative);
+    }
+
+    #[test]
+    fn next_highest_scale_walks_the_one_two_five_ladder() {
+        // The ladder is MIN_MAN_SCALE times the repeating 2, 2.5, 2 — i.e. a
+        // decade per three rungs, with a 2 and a 5 inside each decade.
+        assert_close(next_highest_scale(1e-12), MIN_MAN_SCALE, 1e-9, "below the floor");
+        assert_close(next_highest_scale(1e-9), 2e-9, 1e-9, "the 0.1% nudge steps up");
+        assert_close(next_highest_scale(0.11), 0.2, 1e-9, "between rungs");
+        assert_close(next_highest_scale(0.2), 0.5, 1e-9, "on a rung, also steps up");
+        assert_close(next_highest_scale(0.0), MIN_MAN_SCALE, 1e-9, "no target");
+        assert_close(next_highest_scale(-1.0), MIN_MAN_SCALE, 1e-9, "negative");
     }
 }

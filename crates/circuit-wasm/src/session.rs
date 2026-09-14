@@ -805,6 +805,182 @@ impl Session {
             .unwrap_or(-1)
     }
 
+    /// JSON array of the raw plot indices the scope's flags admit, in the
+    /// original's `calcVisiblePlots` order, or `null` when `i` is out of range.
+    ///
+    /// Every per-plot setter takes an index into *this* array, not into
+    /// `scopeInfo`'s `plots`.
+    pub fn scope_visible_plots(&self, i: usize) -> String {
+        json::visible_plots(&self.sim, i)
+    }
+
+    /// Seconds per scope column: the timestep times the scope's timebase.
+    pub fn scope_sample_interval(&self, i: usize) -> f64 {
+        let max_time_step = self.sim.st.max_time_step;
+        self.sim
+            .scopes
+            .get(i)
+            .map(|s| s.sample_interval(max_time_step))
+            .unwrap_or(0.0)
+    }
+
+    /// The simulation time a crosshair at `x_px` points at.
+    ///
+    /// `x_px` is in the scope's own coordinate space (the one `scopeInfo`'s
+    /// rect lives in), unlike the picking and column lookups, which are
+    /// relative to the rect's corner — the same split the original had between
+    /// `drawCrosshairs` and `checkForSelection`.
+    pub fn scope_time_at(&self, i: usize, x_px: f64) -> f64 {
+        let (t, max_time_step) = (self.sim.st.t, self.sim.st.max_time_step);
+        self.sim
+            .scopes
+            .get(i)
+            .map(|s| s.time_at(x_px, t, max_time_step))
+            .unwrap_or(0.0)
+    }
+
+    /// JSON with one visible plot's vertical geometry, or `null`.
+    pub fn scope_grid_info(&self, i: usize) -> String {
+        json::grid_info(&self.sim, i)
+    }
+
+    /// The visible index of the plot whose trace passes under `(x_px, y_px)`,
+    /// or -1 when the point is outside the rect or nothing is near enough.
+    ///
+    /// Both coordinates are relative to the scope rect's corner, which is where
+    /// the original measured its mouse position from.
+    pub fn scope_pick_plot(&self, i: usize, x_px: f64, y_px: f64) -> i32 {
+        self.sim
+            .scopes
+            .get(i)
+            .and_then(|s| s.pick_plot(x_px, y_px))
+            .map(|p| p as i32)
+            .unwrap_or(-1)
+    }
+
+    /// One plot's spectrum magnitudes, bins `0..scope_point_count/2`.
+    ///
+    /// `plot` is a **raw** index, as in `scopePlotData`; the original always
+    /// transformed its first visible plot. Empty when there is no spectrum.
+    pub fn scope_spectrum(&mut self, i: usize, plot: usize) -> Vec<f64> {
+        let max_time_step = self.sim.st.max_time_step;
+        match self
+            .sim
+            .scopes
+            .get_mut(i)
+            .and_then(|s| s.spectrum(plot, max_time_step))
+        {
+            Some(spec) => spec.magnitudes,
+            None => Vec::new(),
+        }
+    }
+
+    /// JSON describing one plot's spectrum — bin width, Nyquist frequency, unit
+    /// class and the auto range for that class — or `null`.
+    pub fn scope_spectrum_info(&mut self, i: usize, plot: usize) -> String {
+        let max_time_step = self.sim.st.max_time_step;
+        let spec = self
+            .sim
+            .scopes
+            .get_mut(i)
+            .and_then(|s| s.spectrum(plot, max_time_step));
+        json::spectrum_info(&self.sim, i, plot, spec.as_ref())
+    }
+
+    /// JSON describing the X-Y trace: how many pairs the ring holds, the display
+    /// range per axis and whether that range is the user's.
+    pub fn scope_xy_info(&self, i: usize) -> String {
+        json::xy_info(&self.sim, i)
+    }
+
+    /// The X-Y samples, oldest first and interleaved as `[x0, y0, x1, y1, ...]`.
+    pub fn scope_xy_data(&self, i: usize) -> Vec<f64> {
+        let mut out = Vec::new();
+        if let Some(s) = self.sim.scopes.get(i) {
+            s.xy_points(&mut out);
+        }
+        out
+    }
+
+    /// Set one **visible** plot's manual per-division scale.
+    pub fn set_scope_plot_scale(&mut self, i: usize, plot: usize, per_div: f64) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_manual_scale_value(plot, per_div);
+        }
+    }
+
+    /// Move one **visible** plot up or down the panel, in `V_POSITION_STEPS`
+    /// units about the centre.
+    pub fn set_scope_plot_position(&mut self, i: usize, plot: usize, v: f64) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_plot_position(plot, v);
+        }
+    }
+
+    /// AC-couple one **visible** plot, which only a voltage plot can be.
+    pub fn set_scope_plot_ac(&mut self, i: usize, plot: usize, on: bool) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_plot_ac_coupled(plot, on);
+        }
+    }
+
+    /// The caption the scope draws over its trace.
+    pub fn set_scope_text(&mut self, i: usize, text: &str) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_text(text);
+        }
+    }
+
+    /// Switch a scope between its four display modes: `"time"`, `"fft"`,
+    /// `"fftLog"` or `"xy"`. An unknown mode is ignored.
+    ///
+    /// Each mode is the original's combination of `showFFT`, `logSpectrum`,
+    /// `plot2d` and `plotXY` menu entries, with the side effects those carried
+    /// (`Scope::set_flag_with_effects`): leaving the spectrum drops the cached
+    /// transform, and changing in or out of X-Y mode resets the graph — which is
+    /// what empties the X-Y ring.
+    pub fn set_scope_display(&mut self, i: usize, mode: &str) {
+        use circuit_core::scope::{
+            FLAG_LOG_SPECTRUM, FLAG_PLOT2D, FLAG_PLOT_XY, FLAG_SHOW_FFT,
+        };
+        let Some(s) = self.sim.scopes.get_mut(i) else {
+            return;
+        };
+        match mode {
+            "time" => {
+                s.set_flag_with_effects(FLAG_SHOW_FFT, false);
+                s.set_flag_with_effects(FLAG_LOG_SPECTRUM, false);
+                // Leaving 2D mode clears "plot x/y" too, as the original's
+                // `showvvsi` did.
+                s.set_flag_with_effects(FLAG_PLOT2D, false);
+            }
+            "fft" => {
+                s.set_flag_with_effects(FLAG_PLOT2D, false);
+                s.set_flag_with_effects(FLAG_PLOT_XY, false);
+                s.set_flag_with_effects(FLAG_LOG_SPECTRUM, false);
+                s.set_flag_with_effects(FLAG_SHOW_FFT, true);
+            }
+            "fftLog" => {
+                s.set_flag_with_effects(FLAG_PLOT2D, false);
+                s.set_flag_with_effects(FLAG_PLOT_XY, false);
+                s.set_flag_with_effects(FLAG_SHOW_FFT, true);
+                s.set_flag_with_effects(FLAG_LOG_SPECTRUM, true);
+            }
+            "xy" => s.set_flag_with_effects(FLAG_PLOT_XY, true),
+            _ => {}
+        }
+    }
+
+    /// Set a flag with the side effects the original's menu commands had.
+    ///
+    /// The plain `setScopeFlag` binding only writes the bit; a settings panel
+    /// that toggles manual scale or the spectrum wants this one.
+    pub fn set_scope_flag_with_effects(&mut self, i: usize, flag: i32, on: bool) {
+        if let Some(s) = self.sim.scopes.get_mut(i) {
+            s.set_flag_with_effects(flag, on);
+        }
+    }
+
     // -----------------------------------------------------------------
     // Geometry helpers shared with the input layer
     // -----------------------------------------------------------------
@@ -1219,5 +1395,223 @@ r 32 32 0 32 0 1000
         assert_eq!(data.len(), s.sim.scopes[0].scope_point_count * 2);
         // ...and the scope survives a dump, so the GUI's changes are not lost.
         assert!(s.dump().contains("\no 0 64 0 "), "{}", s.dump());
+    }
+
+    /// A scope a settings panel would drive: a volts plot and an amps plot,
+    /// both shown, laid out 64 px wide in a 41 px panel and sampling every
+    /// fourth timestep.
+    fn session_with_two_plot_scope() -> Session {
+        let mut s = Session::new();
+        let mut sc = Scope::new();
+        sc.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_V, VAL_VOLTAGE, 1.0));
+        sc.plots
+            .push(ScopePlot::with_value(Some(0), UNITS_A, VAL_CURRENT, 1.0));
+        sc.set_flags(FLAG_SHOW_V | FLAG_SHOW_I);
+        s.sim.scopes.push(sc);
+        s.set_scope_layout(0, 0, 0, 64, 41);
+        s.set_scope_speed(0, 4);
+        s
+    }
+
+    /// Fill both plots' rings with a constant, so their traces sit at known
+    /// heights.
+    fn fill_traces(s: &mut Session, volts: f64, amps: f64) {
+        let sc = &mut s.sim.scopes[0];
+        for (i, v) in [(0usize, volts), (1, amps)] {
+            sc.plots[i].min_values.iter_mut().for_each(|x| *x = v);
+            sc.plots[i].max_values.iter_mut().for_each(|x| *x = v);
+        }
+    }
+
+    use circuit_core::scope::{FLAG_MAN_SCALE, FLAG_SHOW_I, FLAG_SHOW_V, UNITS_A, VAL_CURRENT};
+
+    #[test]
+    fn the_visible_plot_list_is_what_the_per_plot_setters_address() {
+        let mut s = session_with_two_plot_scope();
+        assert_eq!(s.scope_visible_plots(0), "[0,1]");
+        assert_eq!(s.scope_visible_plots(9), "null");
+        assert!(s.scope_info(0).contains("\"visiblePlots\":[0,1]"));
+
+        s.set_scope_plot_scale(0, 1, 0.25);
+        assert_eq!(s.sim.scopes[0].plots[1].man_scale, 0.25);
+        assert!(s.sim.scopes[0].plots[1].man_scale_set);
+        assert_eq!(s.sim.scopes[0].plots[0].man_scale, 1.0, "plot 0 is untouched");
+
+        s.set_scope_plot_position(0, 0, -30.0);
+        assert_eq!(s.sim.scopes[0].plots[0].man_v_position, -30);
+        s.set_scope_text(0, "V(out) vs I(L1)");
+        assert!(s.scope_info(0).contains("\"V(out) vs I(L1)\""));
+
+        // Out-of-range visible indices are ignored rather than panicking — a
+        // front-end that has just hidden a plot may still send its index.
+        s.set_scope_plot_scale(0, 5, 9.0);
+        s.set_scope_plot_position(0, 5, 9.0);
+        assert_eq!(s.sim.scopes[0].plots[0].man_scale, 1.0);
+
+        // Hiding volts shortens the visible list, so visible plot 0 becomes the
+        // amps plot.
+        s.set_scope_flag(0, FLAG_SHOW_V, false);
+        assert_eq!(s.scope_visible_plots(0), "[1]");
+        s.set_scope_plot_ac(0, 0, true);
+        assert!(
+            !s.sim.scopes[0].plots[1].is_ac_coupled(),
+            "an amps plot cannot be AC coupled"
+        );
+        // Visible plot 0 is the amps plot now, so the scale setter reaches it.
+        s.set_scope_plot_scale(0, 0, 0.75);
+        assert_eq!(s.sim.scopes[0].plots[1].man_scale, 0.75, "raw 1");
+        assert_eq!(s.sim.scopes[0].plots[0].man_scale, 1.0, "raw 0 untouched");
+        s.set_scope_flag(0, FLAG_SHOW_V, true);
+        s.set_scope_plot_ac(0, 0, true);
+        assert!(s.sim.scopes[0].plots[0].is_ac_coupled());
+    }
+
+    #[test]
+    fn the_flag_with_effects_binding_seeds_the_manual_scale() {
+        let mut s = session_with_two_plot_scope();
+        s.set_scope_flag_with_effects(0, FLAG_MAN_SCALE, true);
+        assert!(s.scope_info(0).contains("\"manualScale\":true"));
+        // The seeded values are `getManScaleFromMaxScale` on the 1-2-5 ladder:
+        // 2*0.5/8 = 0.125 rounds up to 0.2 V, 2*1/8 = 0.25 to 0.5 A.
+        assert!((s.sim.scopes[0].plots[0].man_scale - 0.2).abs() < 1e-9);
+        assert!((s.sim.scopes[0].plots[1].man_scale - 0.5).abs() < 1e-9);
+        // The raw bit write is still the raw bit write.
+        s.set_scope_flag(0, FLAG_MAN_SCALE, false);
+        assert!(s.scope_info(0).contains("\"manualScale\":false"));
+    }
+
+    #[test]
+    fn the_spectrum_bindings_carry_the_bins_and_their_axis() {
+        const MAX_TS: f64 = 5e-6;
+        let mut s = session_with_two_plot_scope();
+        assert_eq!(s.sim.st.max_time_step, MAX_TS);
+        // A 16-column tone in a 64-column ring: bin 64/16 = 4, and
+        // binHz = 1/(5 µs × 4 × 64) = 781.25 Hz.
+        for i in 0..64 {
+            let v = (2.0 * std::f64::consts::PI * i as f64 / 16.0).sin();
+            s.sim.scopes[0].plots[0].min_values[i] = v;
+            s.sim.scopes[0].plots[0].max_values[i] = v;
+        }
+        let info = s.scope_spectrum_info(0, 0);
+        // binHz = 1/(5 µs × 4 timesteps × 64 points) = 781.25 Hz and the
+        // Nyquist frequency is half the column rate 1/(20 µs) = 25 kHz. They
+        // are compared numerically because the divisions do not land on words.
+        assert_eq!(json_field(&info, "count"), 32.0);
+        assert!((json_field(&info, "binHz") - 781.25).abs() < 1e-9, "{info}");
+        assert!((json_field(&info, "nyquistHz") - 25000.0).abs() < 1e-6, "{info}");
+        assert_eq!(json_field(&info, "units"), 0.0);
+        assert_eq!(json_field(&info, "scale"), 0.5);
+        let bins = s.scope_spectrum(0, 0);
+        assert_eq!(bins.len(), 32);
+        let peak = (0..bins.len()).max_by(|a, b| bins[*a].partial_cmp(&bins[*b]).unwrap()).unwrap();
+        assert_eq!(peak, 4, "the 3125 Hz tone is bin 4");
+        assert!((peak as f64 * 781.25 - 3125.0).abs() < 1e-9);
+        assert!((bins[peak] - 0.5).abs() < 1e-9, "half the amplitude at +f");
+
+        // The second plot's ring still holds its constant, i.e. DC.
+        let other = s.scope_spectrum(0, 1);
+        assert_eq!(other.len(), 32);
+        assert_eq!(other[0], 0.0);
+        // Out of range: no bins and no axis rather than a panic.
+        assert!(s.scope_spectrum(0, 7).is_empty());
+        assert_eq!(s.scope_spectrum_info(0, 7), "null");
+        assert_eq!(s.scope_spectrum_info(4, 0), "null");
+    }
+
+    #[test]
+    fn the_time_and_grid_helpers_agree_with_the_layout() {
+        let mut s = session_with_two_plot_scope();
+        assert_eq!(s.scope_sample_interval(0), 2e-5, "5 µs × 4 timesteps");
+        // The crosshair's coordinate space is the rect's, so the right edge of
+        // the panel reads "now" — which is t = 0 before anything runs.
+        assert_eq!(s.scope_time_at(0, 64.0), 0.0);
+        assert!((s.scope_time_at(0, 0.0) - -64.0 * 2e-5).abs() < 1e-15);
+
+        let grid = s.scope_grid_info(0);
+        for key in ["\"mid\"", "\"max\"", "\"mult\"", "\"offset\"", "\"width\":64", "\"height\":41"] {
+            assert!(grid.contains(key), "missing {key} in {grid}");
+        }
+
+        // Two traces, one at 0 V and one at 0.25 A: the volts plot maps
+        // y = 20 - (20/0.5)*v and the amps plot y = 20 - (20/1.0)*i, so the two
+        // land at y = 20 and y = 15 — the picking coordinates are relative to
+        // the rect's corner.
+        fill_traces(&mut s, 0.0, 0.25);
+        assert_eq!(s.scope_pick_plot(0, 10.0, 20.0), 0);
+        assert_eq!(s.scope_pick_plot(0, 10.0, 15.0), 1);
+        assert_eq!(s.scope_pick_plot(0, -1.0, 20.0), -1, "outside the panel");
+        assert_eq!(s.scope_pick_plot(0, 10.0, 41.0), -1);
+        assert_eq!(s.scope_pick_plot(3, 10.0, 20.0), -1, "no such scope");
+    }
+
+    #[test]
+    fn the_xy_bindings_follow_the_display_mode() {
+        // A real circuit, because `runCircuit` does nothing with an empty
+        // element list and a 2D scope needs two plots to sample.
+        let text = format!(
+            "{DIVIDER}\
+v 48 48 48 112 0 1 1000 5 0 0 0.5
+r 48 112 48 176 0 1000
+g 48 176 48 192 0
+o 0 4 0 4096 0.5 1 0 2 0 3
+"
+        );
+        let mut s = Session::new();
+        s.load(&text);
+        assert_eq!(s.scope_count(), 1);
+        assert!(s.scope_xy_info(0).contains("\"count\":0"));
+        assert!(s.scope_xy_data(0).is_empty());
+        assert!(s.scope_xy_data(9).is_empty());
+        assert_eq!(s.scope_xy_info(9), "null");
+
+        s.set_scope_display(0, "xy");
+        assert!(s.scope_info(0).contains("\"plot2d\":true"));
+        assert!(s.scope_info(0).contains("\"plotXY\":true"));
+        // In 2D mode the visible plots are the first two whatever the flags say.
+        assert_eq!(s.scope_visible_plots(0), "[0,1]");
+        s.set_scope_flag(0, FLAG_SHOW_I, false);
+        assert_eq!(s.scope_visible_plots(0), "[0,1]");
+        s.set_scope_flag(0, FLAG_SHOW_I, true);
+
+        // One pair per simulation step: 200 frames of a 1 kHz sine is 1 ms of
+        // simulation, at least 200 steps at a 5 µs timestep.
+        s.sim.run_circuit(200);
+        let count = json_field(&s.scope_xy_info(0), "count");
+        assert!(count >= 200.0, "the ring filled: {}", s.scope_xy_info(0));
+        assert_eq!(s.scope_xy_data(0).len(), count as usize * 2);
+        let (scale_x, scale_y) = (
+            json_field(&s.scope_xy_info(0), "scaleX"),
+            json_field(&s.scope_xy_info(0), "scaleY"),
+        );
+        for p in s.scope_xy_data(0).chunks(2) {
+            assert!(p[0].abs() <= scale_x && p[1].abs() <= scale_y, "point {p:?}");
+        }
+
+        // Leaving 2D mode clears it and stops the feed.
+        s.set_scope_display(0, "time");
+        assert!(s.scope_info(0).contains("\"plot2d\":false"));
+        assert_eq!(json_field(&s.scope_xy_info(0), "count"), 0.0);
+        s.sim.run_circuit(20);
+        assert_eq!(
+            json_field(&s.scope_xy_info(0), "count"),
+            0.0,
+            "a scope that is not in 2D mode feeds nothing"
+        );
+
+        // An unknown mode changes nothing.
+        let before = s.scope_info(0);
+        s.set_scope_display(0, "sideways");
+        assert_eq!(s.scope_info(0), before);
+    }
+
+    /// One number out of a JSON object payload, for comparisons that are not
+    /// exact in the last bits.
+    fn json_field(json: &str, key: &str) -> f64 {
+        let key = format!("\"{key}\":");
+        let start = json.find(&key).expect("the field") + key.len();
+        let rest = &json[start..];
+        let end = rest.find([',', '}']).unwrap_or(rest.len());
+        rest[..end].parse().expect("a number")
     }
 }

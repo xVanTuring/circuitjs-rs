@@ -518,9 +518,169 @@ impl Sim {
     }
 
     /// JSON for one scope, or `null` when the index is out of range.
+    ///
+    /// Read it **after** `setScopeLayout`, `setScopeSpeed` and
+    /// `scopeAdvanceScale` of the frame: the layout sizes the ring, the timebase
+    /// moves the sampling interval, and the auto-range step is what
+    /// `scopeAdvanceScale` exists for. It carries `visiblePlots`, the raw plot
+    /// indices the flags admit — the indices every `setScopePlot*` and
+    /// `scopePickPlot` call takes.
     #[wasm_bindgen(js_name = scopeInfo)]
     pub fn scope_info(&self, i: usize) -> String {
         self.s.scope_info(i)
+    }
+
+    /// JSON array of the raw plot indices the scope's flags admit (the
+    /// original's `calcVisiblePlots` order), or `null`.
+    ///
+    /// The per-plot setters take an index into this array; `scopePlotData`,
+    /// `scopePlotStats` and `scopeSpectrum` take one into `scopeInfo`'s `plots`.
+    ///
+    /// # When to read it
+    ///
+    /// The scope read-outs all belong to the same per-frame sequence as
+    /// `scopeInfo`: `setScopeLayout` (which sizes the ring), `setScopeSpeed`
+    /// (which moves the sampling interval), `scopeAdvanceScale` (which is the
+    /// original's `Scope.draw` pass and settles the auto range), and only then
+    /// the queries. `scopeGridInfo` in particular reads the auto range and the
+    /// zero-position flag that step updates, and `scopeSpectrum`/
+    /// `scopeXyData` are sized by the layout.
+    #[wasm_bindgen(js_name = scopeVisiblePlots)]
+    pub fn scope_visible_plots(&self, i: usize) -> String {
+        self.s.scope_visible_plots(i)
+    }
+
+    /// Seconds per scope column (`max_time_step * speed`).
+    ///
+    /// Read it after `setScopeSpeed`; the timebase is one of the two terms.
+    #[wasm_bindgen(js_name = scopeSampleInterval)]
+    pub fn scope_sample_interval(&self, i: usize) -> f64 {
+        self.s.scope_sample_interval(i)
+    }
+
+    /// The simulation time a crosshair at `xPx` points at.
+    ///
+    /// `xPx` is in the same space as `scopeInfo`'s `rect` — the whole point of
+    /// the crosshair is that the right edge reads "now" and the left edge "one
+    /// window ago". The picking calls, by contrast, take coordinates relative to
+    /// the rect's corner.
+    #[wasm_bindgen(js_name = scopeTimeAt)]
+    pub fn scope_time_at(&self, i: usize, x_px: f64) -> f64 {
+        self.s.scope_time_at(i, x_px)
+    }
+
+    /// JSON with the scope's grid geometry
+    /// (`{mid, max, mult, offset, width, height, gridStepX, plot}`), or `null`
+    /// when nothing is visible.
+    ///
+    /// Read it after `setScopeLayout` and `scopeAdvanceScale`: the geometry is
+    /// the auto range and the window's bounds, both of which that sequence
+    /// settles. A value `v` is drawn at `(height - 1) / 2 - mult * (v + offset)`,
+    /// and `gridStepX` is the seconds between vertical grid lines.
+    #[wasm_bindgen(js_name = scopeGridInfo)]
+    pub fn scope_grid_info(&self, i: usize) -> String {
+        self.s.scope_grid_info(i)
+    }
+
+    /// The visible index of the trace under `(xPx, yPx)`, or -1.
+    ///
+    /// The coordinates are relative to the scope rect's corner.
+    #[wasm_bindgen(js_name = scopePickPlot)]
+    pub fn scope_pick_plot(&self, i: usize, x_px: f64, y_px: f64) -> i32 {
+        self.s.scope_pick_plot(i, x_px, y_px)
+    }
+
+    /// One plot's spectrum magnitudes as a `Float64Array`, bins
+    /// `0 .. scope_point_count/2`; empty when there is no spectrum.
+    ///
+    /// `plot` is a raw plot index; the original always transformed its first
+    /// visible plot. Scaling (linear or log), colours and the axis labels are
+    /// the caller's, so nothing but magnitudes crosses the boundary — pair it
+    /// with `scopeSpectrumInfo` for `binHz`/`nyquistHz`.
+    ///
+    /// Read it after `setScopeLayout`: the number of bins is half the ring size,
+    /// and the transform itself is cached between calls and only rebuilt when
+    /// that size changes.
+    #[wasm_bindgen(js_name = scopeSpectrum)]
+    pub fn scope_spectrum(&mut self, i: usize, plot: usize) -> Vec<f64> {
+        self.s.scope_spectrum(i, plot)
+    }
+
+    /// JSON describing one plot's spectrum
+    /// (`{count, binHz, nyquistHz, units, scale}`), or `null`.
+    ///
+    /// `count` is how many magnitudes `scopeSpectrum` returns for the same
+    /// arguments; `scale` is the scope's auto range for the plot's unit class.
+    #[wasm_bindgen(js_name = scopeSpectrumInfo)]
+    pub fn scope_spectrum_info(&mut self, i: usize, plot: usize) -> String {
+        self.s.scope_spectrum_info(i, plot)
+    }
+
+    /// JSON describing the X-Y trace (`{count, scaleX, scaleY, manual}`), or
+    /// `null`.
+    #[wasm_bindgen(js_name = scopeXyInfo)]
+    pub fn scope_xy_info(&self, i: usize) -> String {
+        self.s.scope_xy_info(i)
+    }
+
+    /// The X-Y samples, oldest first, interleaved as `[x0, y0, x1, y1, ...]`.
+    #[wasm_bindgen(js_name = scopeXyData)]
+    pub fn scope_xy_data(&self, i: usize) -> Vec<f64> {
+        self.s.scope_xy_data(i)
+    }
+
+    /// Set one visible plot's manual per-division scale.
+    ///
+    /// `plot` is a visible index (see `scopeInfo`'s `visiblePlots`). This clears
+    /// the X-Y trace, as the original's `setManualScaleValue` did.
+    #[wasm_bindgen(js_name = setScopePlotScale)]
+    pub fn set_scope_plot_scale(&mut self, i: usize, plot: usize, per_div: f64) {
+        self.s.set_scope_plot_scale(i, plot, per_div);
+    }
+
+    /// Move one visible plot up or down the panel, in `±200` units about the
+    /// centre (`Scope::V_POSITION_STEPS`).
+    #[wasm_bindgen(js_name = setScopePlotPosition)]
+    pub fn set_scope_plot_position(&mut self, i: usize, plot: usize, v: f64) {
+        self.s.set_scope_plot_position(i, plot, v);
+    }
+
+    /// AC-couple one visible plot. Only a voltage plot can be: on any other
+    /// unit class the flag is cleared instead, as the original's
+    /// `ScopePlot.setAcCoupled` did.
+    #[wasm_bindgen(js_name = setScopePlotAc)]
+    pub fn set_scope_plot_ac(&mut self, i: usize, plot: usize, on: bool) {
+        self.s.set_scope_plot_ac(i, plot, on);
+    }
+
+    /// The caption drawn over the scope's trace.
+    #[wasm_bindgen(js_name = setScopeText)]
+    pub fn set_scope_text(&mut self, i: usize, text: &str) {
+        self.s.set_scope_text(i, text);
+    }
+
+    /// Switch a scope between its display modes: `"time"`, `"fft"`, `"fftLog"`
+    /// or `"xy"`.
+    ///
+    /// Each mode carries the side effects of the original's menu commands:
+    /// leaving the spectrum drops the cached transform, and changing in or out
+    /// of X-Y mode resets the graph — which is what empties the X-Y trace. An
+    /// unknown mode is ignored.
+    #[wasm_bindgen(js_name = setScopeDisplay)]
+    pub fn set_scope_display(&mut self, i: usize, mode: &str) {
+        self.s.set_scope_display(i, mode);
+    }
+
+    /// Set a flag **with** the side effects the original's menu commands had
+    /// (entering manual scale seeds a per-division value for every plot that has
+    /// none, leaving the spectrum drops the cached transform, the X-Y toggles
+    /// reset the graph).
+    ///
+    /// `setScopeFlag` stays the raw bit write, which is what a caller replaying
+    /// a file's flags wants.
+    #[wasm_bindgen(js_name = setScopeFlagWithEffects)]
+    pub fn set_scope_flag_with_effects(&mut self, i: usize, flag: i32, on: bool) {
+        self.s.set_scope_flag_with_effects(i, flag, on);
     }
 
     /// Advance one scope's auto range for a frame that is about to be drawn.

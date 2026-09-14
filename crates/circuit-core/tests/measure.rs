@@ -238,6 +238,94 @@ g 0 0 0 -16 0
     assert_between(stats.rms, 0.68, 0.72, "scope RMS");
 }
 
+/// A 1 kHz, 5 V sine into 1 kΩ, watched by a docked two-plot scope in X-Y mode.
+///
+/// The `o` line's flags are `4096` (`FLAG_PLOTS`, the modern multi-plot format)
+/// plus `64` (`FLAG_PLOT2D`): the first plot is the source's voltage (element
+/// 0, `VAL_VOLTAGE`) and the second the same element's current
+/// (`VAL_CURRENT`). Four timesteps of 5 µs per column is 20 µs, so 5 ms of
+/// simulation is 250 X-Y pairs.
+const XY_CIRCUIT: &str = "\
+v 48 48 48 112 0 1 1000 5 0 0 0.5
+r 48 112 48 176 0 1000
+g 48 176 48 192 0
+o 0 4 0 4160 0.5 1 0 2 0 3
+";
+
+#[test]
+fn a_2d_scope_feeds_its_xy_ring_once_per_timestep() {
+    let mut c = Circuit::new(XY_CIRCUIT);
+    assert_eq!(c.sim.scopes.len(), 1);
+    assert!(c.sim.scopes[0].plot_2d, "the file's flags put it in 2D mode");
+
+    c.run_for(0.005);
+    c.assert_clean();
+    let sc = &c.sim.scopes[0];
+    // One pair per simulation step, not per pixel column: 5 ms of simulation is
+    // at least 5 ms / 5 µs = 1000 steps, and the simulator's adaptive timestep
+    // may subdivide those further, so the count is a floor rather than a value.
+    let pairs = sc.xy_pair_count();
+    assert!(
+        (1000..=circuit_core::scope::XY_CAPACITY).contains(&pairs),
+        "{pairs} X-Y pairs from 5 ms at a 5 µs timestep"
+    );
+    let mut pts = Vec::new();
+    sc.xy_points(&mut pts);
+    assert_eq!(pts.len(), sc.xy_pair_count() * 2);
+    let (scale_x, scale_y) = sc.xy_scales();
+    assert!(scale_x > 0.0 && scale_y > 0.0);
+    // A voltage and a current that are in phase trace a line, so x and y carry
+    // the same sign everywhere; a single stuck sample would fail this.
+    let mut radii = Vec::new();
+    for p in pts.chunks(2) {
+        assert!(p[0].is_finite() && p[1].is_finite(), "point {p:?}");
+        assert!(p[0].abs() <= scale_x, "x = {} exceeds {scale_x}", p[0]);
+        assert!(p[1].abs() <= scale_y, "y = {} exceeds {scale_y}", p[1]);
+        radii.push(p[0] * p[0] + p[1] * p[1]);
+    }
+    radii.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!(
+        radii[0] < 0.5 * radii[radii.len() - 1],
+        "the trace sweeps out an area rather than sitting on one point"
+    );
+
+    // Turning 2D off clears the ring and stops the feed, as the original's
+    // `clear2dView` plus the `plot2d` guard did.
+    c.sim.scopes[0].set_plot_2d(false);
+    assert_eq!(c.sim.scopes[0].xy_pair_count(), 0);
+    c.run_for(0.001);
+    assert_eq!(
+        c.sim.scopes[0].xy_pair_count(),
+        0,
+        "a scope that is not in 2D mode feeds nothing"
+    );
+}
+
+/// The same feed for an *undocked* scope element: `ScopeElm.stepScope` called
+/// the embedded scope's `timeStep`, 2D branch and all.
+#[test]
+fn a_2d_scope_element_feeds_its_xy_ring_too() {
+    let mut c = Circuit::new("\
+v 0 0 0 32 0 1 1000 5 0 0 0.5
+g 0 0 0 -16 0
+r 0 32 64 32 0 1000
+w 64 0 0 0 0
+403 64 64 192 128 0 0_4_0_4160_0.5_1_1_2_0_3
+");
+    c.run_for(0.001);
+    c.assert_clean();
+    let sc = c.elm(ElmKind::Scope);
+    let scope = c.sim.elms[sc].scope().expect("scope element");
+    assert!(scope.plot_2d);
+    assert_eq!(scope.plots.len(), 2);
+    // At least 1 ms / 5 µs = 200 steps, for the same reason as above.
+    let pairs = scope.xy_pair_count();
+    assert!(
+        (200..=circuit_core::scope::XY_CAPACITY).contains(&pairs),
+        "{pairs} X-Y pairs from 1 ms at a 5 µs timestep"
+    );
+}
+
 #[test]
 fn scope_element_defaults_are_sane() {
     let c = Circuit::new("\

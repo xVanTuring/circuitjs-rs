@@ -1502,6 +1502,14 @@ impl Elm for ScopeElm {
             let v = vals.get(i).copied().unwrap_or(0.0);
             scope_plot_sample(p, v, t, max_time_step);
         }
+        // An undocked scope is drawn by its own element, but its X-Y trace is
+        // the same one `Scope.timeStep` fed for a docked scope: `ScopeElm`'s
+        // `stepScope` called the embedded scope's `timeStep`, 2D branch and all.
+        if self.scope.plot_2d && self.scope.plots.len() >= 2 {
+            let x = self.scope.plots[0].last_value;
+            let y = self.scope.plots[1].last_value;
+            self.scope.xy_push(x, y);
+        }
     }
 
     /// Whether `Simulator::calc_wire_currents` must run after every timestep.

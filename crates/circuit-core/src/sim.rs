@@ -1416,6 +1416,16 @@ impl Simulator {
         // elements while mutating a scope is fine.
         for s in self.scopes.iter_mut() {
             s.time_step(&self.elms, t, max_ts);
+            // Port of the 2D half of `Scope.timeStep`, which sampled the first
+            // two plots into the X-Y trace after the plots themselves. In 2D
+            // mode the first two visible plots are the first two plots (see
+            // `Scope::visible_plots`), so indexing `plots` directly is what the
+            // original's `plots = visiblePlots` left it doing.
+            if s.plot_2d && s.plots.len() >= 2 {
+                let x = s.plots[0].last_value;
+                let y = s.plots[1].last_value;
+                s.xy_push(x, y);
+            }
         }
 
         // Undocked scopes are elements, so they cannot read their targets while

@@ -205,9 +205,11 @@ pub fn string_array(names: &[&str]) -> String {
 /// `scopeInfo(i)`: everything the GUI needs to draw one scope, or `null` when
 /// the index is out of range.
 ///
-/// The plot list is the scope's *own* plots; which of them are visible is a
-/// rendering decision (the original's `visiblePlots`), so it is left to the
-/// caller rather than baked in here.
+/// `plots` is the scope's *own* plot list, in file order; `visiblePlots` holds
+/// the raw indices of the plots the flags currently admit, in the original's
+/// `calcVisiblePlots` order. The per-plot controls (`setScopePlotScale`,
+/// `setScopePlotAc`, `scopePickPlot`, …) take an index into **that** array,
+/// while `scopePlotData`/`scopePlotStats`/`scopeSpectrum` take one into `plots`.
 pub fn scope_info(sim: &Simulator, i: usize) -> String {
     let Some(s) = sim.scopes.get(i) else {
         return "null".to_string();
@@ -234,6 +236,10 @@ pub fn scope_info(sim: &Simulator, i: usize) -> String {
     object(&[
         ("rect", rect_json(&r)),
         ("plotCount", num(s.plots.len() as f64)),
+        (
+            "visiblePlots",
+            array(s.visible_plots().iter().map(|p| num(*p as f64))),
+        ),
         ("speed", num(s.speed as f64)),
         ("position", num(s.position as f64)),
         // The raw flag word, not `get_flags()`: the GUI toggles named bits and
@@ -258,6 +264,101 @@ pub fn scope_info(sim: &Simulator, i: usize) -> String {
             s.text.as_ref().map(|t| quote(t)).unwrap_or("null".into()),
         ),
         ("plots", array(plots)),
+    ])
+}
+
+/// `scopeVisiblePlots(i)`: the raw plot indices the scope's flags admit, as a
+/// JSON array, or `null` when the scope index is out of range.
+///
+/// This is `scopeInfo`'s `visiblePlots` on its own, for a caller that only wants
+/// the mapping.
+pub fn visible_plots(sim: &Simulator, i: usize) -> String {
+    let Some(s) = sim.scopes.get(i) else {
+        return "null".to_string();
+    };
+    array(s.visible_plots().iter().map(|p| num(*p as f64)))
+}
+
+/// `scopeSpectrumInfo(i, plot)`: the frequency axis of one plot's spectrum, or
+/// `null` when there is none.
+///
+/// `plot` is a raw plot index, matching `scopeSpectrum`. `scale` is the scope's
+/// auto range for the plot's unit class — the original's log-scaled spectrum
+/// offset its axis by `log(scale[units])`.
+pub fn spectrum_info(
+    sim: &Simulator,
+    i: usize,
+    plot: usize,
+    spec: Option<&circuit_core::scope::Spectrum>,
+) -> String {
+    let Some(s) = sim.scopes.get(i) else {
+        return "null".to_string();
+    };
+    let Some(spec) = spec else {
+        return "null".to_string();
+    };
+    let units = s
+        .plots
+        .get(plot)
+        .map(|p| p.units)
+        .unwrap_or(circuit_core::scope::UNITS_V);
+    object(&[
+        ("count", num(spec.magnitudes.len() as f64)),
+        ("binHz", num(spec.bin_hz)),
+        ("nyquistHz", num(spec.nyquist_hz)),
+        ("units", num(units as f64)),
+        (
+            "scale",
+            num(s
+                .scale
+                .get(units.max(0) as usize)
+                .copied()
+                .unwrap_or(0.0)),
+        ),
+    ])
+}
+
+/// `scopeXyInfo(i)`: the X-Y trace's extent and display range, or `null` when
+/// the scope index is out of range.
+pub fn xy_info(sim: &Simulator, i: usize) -> String {
+    let Some(s) = sim.scopes.get(i) else {
+        return "null".to_string();
+    };
+    let (scale_x, scale_y) = s.xy_scales();
+    object(&[
+        ("count", num(s.xy_pair_count() as f64)),
+        ("scaleX", num(scale_x)),
+        ("scaleY", num(scale_y)),
+        ("manual", boolean(s.manual_scale())),
+    ])
+}
+
+/// `scopeGridInfo(i)`: the geometry of the scope's grid — the vertical
+/// arithmetic of its first visible plot, the panel size and the horizontal grid
+/// step — or `null` when nothing is visible.
+///
+/// `plot` is the visible index the vertical geometry describes; a UI that draws
+/// another plot converts through `visiblePlots`. The trace's y for a value `v`
+/// is `(height - 1) / 2 - mult * (v + offset)`, and `gridStepX` is the interval
+/// between the original's vertical grid lines (the first 1-2-5 value at or above
+/// 20 columns' worth of time).
+pub fn grid_info(sim: &Simulator, i: usize) -> String {
+    let Some(s) = sim.scopes.get(i) else {
+        return "null".to_string();
+    };
+    let Some(g) = s.grid_geometry_for(0) else {
+        return "null".to_string();
+    };
+    let r = s.rect;
+    object(&[
+        ("mid", num(g.mid)),
+        ("max", num(g.max)),
+        ("mult", num(g.mult)),
+        ("offset", num(g.offset)),
+        ("width", num(r.width as f64)),
+        ("height", num(r.height as f64)),
+        ("gridStepX", num(s.grid_step_x(sim.st.max_time_step))),
+        ("plot", num(0.0)),
     ])
 }
 
@@ -321,7 +422,9 @@ mod tests {
         assert_eq!(join_texts(&t), "V\u{1f}1.0");
     }
 
-    use circuit_core::scope::{Scope, ScopePlot, FLAG_SHOW_RMS, UNITS_V, VAL_VOLTAGE};
+    use circuit_core::scope::{
+        Scope, ScopePlot, FLAG_SHOW_RMS, FLAG_SHOW_V, UNITS_A, UNITS_V, VAL_VOLTAGE,
+    };
 
     fn sim_with_scope() -> Simulator {
         let mut sim = Simulator::new();
@@ -372,6 +475,86 @@ mod tests {
         sim.scopes[0].text = None;
         let json = scope_info(&sim, 0);
         assert!(json.contains("\"text\":null"), "{json}");
+    }
+
+    #[test]
+    fn scope_info_lists_the_visible_plots() {
+        // One volts plot and `showV` clear: the flags admit nothing, which is
+        // what a UI needs to know before it asks for a per-plot setting.
+        let sim = sim_with_scope();
+        assert!(scope_info(&sim, 0).contains("\"visiblePlots\":[]"));
+        assert_eq!(visible_plots(&sim, 0), "[]");
+        assert_eq!(visible_plots(&sim, 9), "null");
+
+        let mut sim = sim_with_scope();
+        sim.scopes[0].set_flag_bit(FLAG_SHOW_V, true);
+        assert!(scope_info(&sim, 0).contains("\"visiblePlots\":[0]"));
+        assert_eq!(visible_plots(&sim, 0), "[0]");
+    }
+
+    #[test]
+    fn spectrum_info_describes_the_frequency_axis_or_is_null() {
+        let sim = sim_with_scope();
+        assert_eq!(spectrum_info(&sim, 0, 0, None), "null");
+        assert_eq!(spectrum_info(&sim, 4, 0, None), "null");
+
+        let spec = circuit_core::scope::Spectrum {
+            magnitudes: vec![0.0; 128],
+            bin_hz: 195.3125,
+            nyquist_hz: 25000.0,
+        };
+        let json = spectrum_info(&sim, 0, 0, Some(&spec));
+        for expected in [
+            "\"count\":128",
+            "\"binHz\":195.3125",
+            "\"nyquistHz\":25000",
+            "\"units\":0",
+            // The scope's auto range for the plot's unit class (volts).
+            "\"scale\":0.5",
+        ] {
+            assert!(json.contains(expected), "missing {expected} in {json}");
+        }
+    }
+
+    #[test]
+    fn xy_info_reports_the_range_and_whether_it_is_the_users() {
+        let mut sim = sim_with_scope();
+        // Two plots, so the manual branch has an amps range to report too.
+        sim.scopes[0]
+            .plots
+            .push(ScopePlot::with_value(Some(0), UNITS_A, 3, 1.0));
+        let json = xy_info(&sim, 0);
+        for expected in [
+            "\"count\":0",
+            "\"scaleX\":0.5",
+            "\"scaleY\":1",
+            "\"manual\":false",
+        ] {
+            assert!(json.contains(expected), "missing {expected} in {json}");
+        }
+        assert_eq!(xy_info(&sim, 7), "null");
+    }
+
+    #[test]
+    fn grid_info_carries_the_geometry_or_is_null() {
+        let mut sim = sim_with_scope();
+        // Nothing visible yet.
+        assert_eq!(grid_info(&sim, 0), "null");
+        assert_eq!(grid_info(&sim, 3), "null");
+        sim.scopes[0].set_flag_bit(FLAG_SHOW_V, true);
+        let json = grid_info(&sim, 0);
+        for key in [
+            "\"mid\"",
+            "\"max\"",
+            "\"mult\"",
+            "\"offset\"",
+            "\"width\":300",
+            "\"height\":100",
+            "\"gridStepX\":",
+            "\"plot\":0",
+        ] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
     }
 
     #[test]

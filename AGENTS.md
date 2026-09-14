@@ -161,4 +161,4 @@ assert_close(c.v(48, 32), 5.0, 1e-4, "divider midpoint");
 
 ## 未完成
 
-macOS 界面未实现（核心侧接口齐备，见 `ARCHITECTURE.md` 最后一节）；示波器的 FFT 频谱与 X-Y 模式只读标志位未绘制；示波器排列命令未接；编辑对话框的 textarea 行只读（wasm 接口只传数字，缺 `setEditText`）；`?editable=false` 不挡拖动。
+macOS 界面未实现（核心侧接口齐备，见 `ARCHITECTURE.md` 最后一节）；示波器的 FFT 频谱与 X-Y 模式：核心与 wasm 已经给出绘制所需的数据（`Scope::spectrum`、`Scope::xy_points`、`Scope::grid_geometry`、`Scope::pick_plot`，对应 wasm 的 `scopeSpectrum`/`scopeXyInfo`/`scopeXyData`/`scopeGridInfo`/`scopePickPlot` 与 `setScopeDisplay`），但 `web/` 前端仍只读标志位、没有绘制路径；示波器排列命令未接；编辑对话框的 textarea 行只读（wasm 接口只传数字，缺 `setEditText`）；`?editable=false` 不挡拖动。
