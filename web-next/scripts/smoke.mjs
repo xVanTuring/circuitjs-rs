@@ -299,6 +299,21 @@ async function main() {
   check('the Options menu flips a core option', dotsBefore !== dotsAfter, `dots ${dotsBefore} -> ${dotsAfter}`);
 
   await page.locator('.menubar .title', { hasText: 'Draw' }).click();
+  // Every element row carries the same symbol the palette shows for it.
+  const drawIcons = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.panel button.row')];
+    return {
+      rows: rows.length,
+      withIcon: rows.filter((r) => r.querySelector('svg path') !== null).length,
+    };
+  });
+  check(
+    'the Draw menu shows an element symbol on its element rows',
+    drawIcons.withIcon >= 100,
+    `${drawIcons.withIcon} of ${drawIcons.rows} rows have an icon`,
+  );
+  fs.mkdirSync(shotDir, { recursive: true });
+  await page.screenshot({ path: path.join(shotDir, 'smoke-draw-menu.png') });
   await page.locator('.panel button.row', { hasText: 'Add Wire' }).click();
   const placing = await page.evaluate(() => window.__sim.sim.mouseMode());
   check('the Draw menu enters placement mode', placing !== 'DragAll', placing);

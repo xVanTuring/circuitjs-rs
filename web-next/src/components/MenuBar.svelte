@@ -14,6 +14,7 @@
 -->
 <script lang="ts">
   import { t } from '../lib/i18n.svelte';
+  import { ICONS } from '../lib/icons';
   import type { Session } from '../lib/session.svelte';
   import {
     MENUS,
@@ -65,6 +66,8 @@
     key: string;
     kind: MenuItem['kind'];
     label: string;
+    /** Icon key for `ICONS`, on the rows that have one (the Draw menu's elements). */
+    icon?: string;
     hint?: string;
     shortcut?: string;
     indent?: number;
@@ -91,6 +94,8 @@
     menu === null ? [] : menu.dynamic === 'circuits' ? (circuits ?? []) : menu.items,
   );
   const rows: Row[] = $derived(items.map(rowOf));
+  /** Only the panels that have symbols reserve a column for them. */
+  const iconsInPanel = $derived(rows.some((row) => row.icon !== undefined));
   const loading = $derived(menu?.dynamic === 'circuits' && circuits === null && circuitsNote === '');
 
   function rowOf(item: MenuItem, index: number): Row {
@@ -107,6 +112,7 @@
       key: `${index}:${item.label}`,
       kind: 'action',
       label: item.label,
+      icon: item.icon,
       hint: item.hint,
       shortcut: item.shortcut?.replace('Mod', modKey),
       indentPx: indentOf(item.indent),
@@ -255,7 +261,7 @@
       >{t(menu.label)}</button>
 
       {#if open === menu.id}
-        <div class="panel" role="menu" aria-label={t(menu.label)}>
+        <div class="panel" class:with-icons={iconsInPanel} role="menu" aria-label={t(menu.label)}>
           {#if loading}
             <div class="note" role="presentation">{t('Loading…')}</div>
           {:else if circuitsNote !== '' && menu.dynamic === 'circuits'}
@@ -282,6 +288,24 @@
                   onclick={() => run(commandOf(items[j]))}
                 >
                   <span class="check">{row.checkable && row.checked ? '✓' : ''}</span>
+                  <!-- The element's own symbol, the same one the palette shows. -->
+                  <span class="icon">
+                    {#if row.icon}
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="15"
+                        height="15"
+                        aria-hidden="true"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d={ICONS[row.icon]} />
+                      </svg>
+                    {/if}
+                  </span>
                   <span class="label">{t(row.label)}</span>
                   {#if row.hint}<span class="hint">{row.hint}</span>{/if}
                   {#if row.shortcut}<span class="shortcut">{row.shortcut}</span>{/if}
@@ -364,6 +388,26 @@
 
   .row:disabled {
     color: var(--text-faint);
+  }
+
+  /* A fixed column so labels line up, but only in a panel that has symbols —
+     the other menus keep their own width. */
+  .icon {
+    display: none;
+  }
+
+  .panel.with-icons .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 18px;
+    height: 15px;
+    color: var(--text-dim);
+  }
+
+  .row:hover:not(:disabled) .icon {
+    color: var(--text);
   }
 
   .check {

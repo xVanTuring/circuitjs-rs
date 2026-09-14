@@ -20,6 +20,7 @@
  */
 
 import { DRAW_MENU, MODE_ENTRIES, isGroup, type ElementEntry } from './elements';
+import { iconFor } from './icons';
 import { OPTION_CANDIDATES } from './sim-api';
 import type { CircuitEntry } from './session.svelte';
 
@@ -96,6 +97,8 @@ export interface MenuAction {
   kind: 'action';
   /** English label, and the i18n key. */
   label: string;
+  /** Icon key for `ICONS`; the Draw menu shows one per element, as the palette does. */
+  icon?: string;
   /** Static, or built from live state (`Disable Editing` flips the current value). */
   command: MenuCommand | ((state: MenuState) => MenuCommand);
   /** Shortcut with `Mod` standing for the platform's command key. */
@@ -193,7 +196,12 @@ function optionItems(): MenuItem[] {
 }
 
 function addItem(entry: ElementEntry): MenuAction {
-  return { kind: 'action', label: entry.label, command: { id: 'add', className: entry.className } };
+  return {
+    kind: 'action',
+    label: entry.label,
+    icon: iconFor(entry.className),
+    command: { id: 'add', className: entry.className },
+  };
 }
 
 /**
