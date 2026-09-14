@@ -746,6 +746,54 @@ async function main() {
   const restacked = await page.evaluate(() => [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).position));
   check('Stack All puts them back in one column', restacked.join(',') === '0,0', JSON.stringify(restacked));
 
+  // ---- probe panel ---------------------------------------------------------
+  // `inv-osc.txt` has both a probe (`p 192 208 192 272`) and a scope, which is the
+  // combination the panel exists for: a value the canvas only paints, in a list.
+  await page.evaluate(() => window.__sim.loadCircuit('inv-osc.txt'));
+  await page.waitForFunction(() => document.querySelectorAll('.probes li').length >= 1, null, {
+    timeout: 10000,
+  });
+  await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 0.05 && guard++ < 200) sim.run(200);
+    window.__sim.step(0);
+  });
+
+  const probe = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let index = -1;
+    for (let i = 0; i < sim.elementCount(); i++) {
+      if (JSON.parse(sim.elementInfo(i)).kind === 'Probe') index = i;
+    }
+    const info = index < 0 ? null : JSON.parse(sim.measurementInfo(index));
+    return {
+      index,
+      info,
+      rows: document.querySelectorAll('.probes li').length,
+      shown: document.querySelector('[data-testid="probe-value"]')?.textContent?.trim() ?? '',
+    };
+  });
+  check(
+    'the probe panel lists the measuring element',
+    probe.rows === 1 && probe.info !== null && probe.info.kind === 'Probe',
+    `${probe.rows} rows, ${JSON.stringify(probe.info?.kind)}`,
+  );
+  check(
+    'the panel shows the probe’s live reading',
+    /[-\d.]+ ?(V|mV|µV)/.test(probe.shown) && probe.shown === probe.info.rows[0].text,
+    `"${probe.shown}" vs core "${probe.info?.rows?.[0]?.text}"`,
+  );
+
+  // Clicking a row points the schematic at the element it is describing.
+  await page.locator('.probes .entry').first().click();
+  await page.evaluate(() => window.__sim.step(0));
+  const probeSelected = await page.evaluate(
+    (i) => JSON.parse(window.__sim.sim.elementInfo(i)).selected,
+    probe.index,
+  );
+  check('clicking a probe selects that element in the circuit', probeSelected === true, `index ${probe.index}`);
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();
