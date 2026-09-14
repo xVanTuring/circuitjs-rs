@@ -680,6 +680,24 @@ async function main() {
   await page.locator('.modal .dialog-button').click();
   await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
 
+  // ---- URL switches and the language switch --------------------------------
+  await open('hideInfoBox=1');
+  const readoutHidden = await page.locator('[data-testid="readout"]').count();
+  check('?hideInfoBox=1 hides the read-out', readoutHidden === 0);
+
+  await open();
+  const langBefore = await page.locator('.menubar .title').first().textContent();
+  await page.locator('.topbar button', { hasText: '中文' }).click();
+  const langAfter = await page.locator('.menubar .title').first().textContent();
+  check(
+    'the language switch relabels the menus',
+    langBefore !== langAfter && langAfter === '文件',
+    `${langBefore} -> ${langAfter}`,
+  );
+  await page.locator('.topbar button', { hasText: 'English' }).click();
+  const langBack = await page.locator('.menubar .title').first().textContent();
+  check('the language switch goes back', langBack === langBefore, `${langBack}`);
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();

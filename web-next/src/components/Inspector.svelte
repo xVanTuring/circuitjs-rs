@@ -15,7 +15,7 @@
   import type { Session } from '../lib/session.svelte';
   import { t } from '../lib/i18n.svelte';
 
-  let { session }: { session: Session } = $props();
+  let { session, showInfoBox = true }: { session: Session; showInfoBox?: boolean } = $props();
 
   /** Read an option, re-reading it whenever anything changed an option. */
   function opt(candidates: readonly string[]): number {
@@ -74,6 +74,7 @@
     <div class="dim">{session.elements} {t('elements')} · {session.mouseMode}</div>
   </section>
 
+  {#if showInfoBox}
   <section class="readout">
     <h2>{t('Readout')}</h2>
     <div class="lines" data-testid="readout">
@@ -87,6 +88,7 @@
       <div class="stopped">{session.stopMessage}</div>
     {/if}
   </section>
+  {/if}
 
   <ProbePanel {session} />
 </aside>

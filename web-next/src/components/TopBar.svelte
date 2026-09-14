@@ -9,7 +9,7 @@
 -->
 <script lang="ts">
   import type { Session } from '../lib/session.svelte';
-  import { t } from '../lib/i18n.svelte';
+  import { lang, setLang, t } from '../lib/i18n.svelte';
 
   let {
     session,
@@ -45,6 +45,14 @@
 
   <div class="spacer"></div>
 
+  <button
+    class="ghost"
+    title={t('Language')}
+    aria-label={t('Language')}
+    onclick={() => setLang(lang() === 'zh' ? 'en' : 'zh')}
+  >
+    {lang() === 'zh' ? t('English') : t('中文')}
+  </button>
   <div class="mode" title="pointer mode">{session.mouseMode}</div>
   <button class="ghost" onclick={oncommands} title={`${modKey}+K`}>{t('Commands')}</button>
   <button class="ghost" onclick={onshortcuts} title={t('Keyboard Shortcuts')}>?</button>

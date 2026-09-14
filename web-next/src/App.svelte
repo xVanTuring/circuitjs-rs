@@ -222,7 +222,7 @@
       onContextMenu={(at) => (contextAt = at)}
     />
     {#if urlConfig.showSidebar}
-      <Inspector {session} />
+      <Inspector {session} showInfoBox={urlConfig.showInfoBox} />
     {/if}
   </div>
 

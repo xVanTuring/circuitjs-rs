@@ -53,6 +53,9 @@ const EXTRA: Record<Lang, Record<string, string>> = {
     'Search elements…': '搜索元件…',
     'Search commands…': '搜索命令…',
     'No match': '无匹配',
+    Language: '语言',
+    English: 'English',
+    中文: '中文',
   },
 };
 
