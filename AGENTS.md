@@ -94,6 +94,7 @@ is_a(ElmKind::Rail, ElmKind::RailElm)     // true：别名等价
 2. **在所属族文件里实现**（见下表），内嵌 `Base`，实现 `Elm` trait。
 3. **接进 registry**：`create_ce` 加分支、`OWNED_TYPES` 加类型码、`kind_for_type` 加映射、`construct_element` 加类名（网页端的 Draw 菜单靠它列出元件）。
 4. **如果新建族文件**，在 `registry.rs` 顶部的族分发链里加一行。
+5. **决定它测不测东西**：元件要显示读数就实现 `Elm::measurement()`（面板的 header 行是 `rows[0]`；只报元件真正算出来的量——原版里从未赋值的字段不要报），数据记录类元件另外实现 `Elm::export_text()`。这一步不是可选的：`tests/measure.rs` 的 `MEASURING` / `NOT_MEASURING` 两张表必须与 `ALL_KINDS` 完全覆盖，新增一个 `ElmKind` 变体就会让 `every_kind_is_classified` 失败，直到在这里做出决定。
 
 | 族文件 | 内容 |
 |---|---|
@@ -162,3 +163,7 @@ assert_close(c.v(48, 32), 5.0, 1e-4, "divider midpoint");
 ## 未完成
 
 macOS 界面未实现（核心侧接口齐备，见 `ARCHITECTURE.md` 最后一节）；示波器的 FFT 频谱与 X-Y 模式：核心与 wasm 已经给出绘制所需的数据（`Scope::spectrum`、`Scope::xy_points`、`Scope::grid_geometry`、`Scope::pick_plot`，对应 wasm 的 `scopeSpectrum`/`scopeXyInfo`/`scopeXyData`/`scopeGridInfo`/`scopePickPlot` 与 `setScopeDisplay`），但 `web/` 前端仍只读标志位、没有绘制路径；示波器排列命令未接；编辑对话框的 textarea 行只读（wasm 接口只传数字，缺 `setEditText`）；`?editable=false` 不挡拖动。
+
+测量面板（`Elm::measurement` / `Elm::export_text`，wasm 的 `measurementInfo` / `dataRecorderText`）已经实现，覆盖探针、测试点、电流表、数据记录仪、停止触发和逻辑输入/输出，`web-next/` 的探头面板在用；`web/` 还没接。**`ScopeElm` 故意没有实现 `measurement()`**：它的统计（`Scope::stats`）要 `max_time_step`，而不带 `State` 的元件拿不到这个数，硬凑一个量程反而会给出与示波器面板不一致的数字。
+
+`ProbeElm` 的峰值/均方根统计与原版有一处不一致，未改动（怕动既有行为）：原版 `stepFinished` 的"电压上升"分支会顺手把 `decreasingV` 置 `false`，移植里漏了这一步（`TestPointElm` 有）。对恒定输入，探针因此会算出 `rms_v`（原版停在 0），`last_max_v` 两边都是 0。要改的话得同时核对 `fidelity.rs` 里钉住的探针读数。

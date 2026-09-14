@@ -493,6 +493,30 @@ impl Sim {
         self.s.edit_rows(i)
     }
 
+    /// JSON describing one element's live measurement — the reading a probe,
+    /// test point, ammeter, data recorder, stop trigger or logic input/output
+    /// shows right now — or the literal `"null"` when the element measures
+    /// nothing (including an out-of-range index).
+    ///
+    /// The shape is
+    /// `{"elm":i,"kind":"Probe","label":"V","x":..,"y":..,"bbox":[x1,y1,w,h],
+    /// "rows":[{"name":"Value","value":5,"unit":"V","text":"5 V"}, ...]}`,
+    /// with the headline reading first. `kind` is a stable ASCII name, `label`
+    /// a short description for a panel header, and `bbox` the element's
+    /// rectangle so the panel can highlight what it is describing.
+    #[wasm_bindgen(js_name = measurementInfo)]
+    pub fn measurement_info(&self, i: usize) -> String {
+        self.s.measurement_info(i)
+    }
+
+    /// The text a data recorder would download — a header line carrying the
+    /// simulator's timestep followed by one sample per line — or `""` when the
+    /// element is not a data recorder.
+    #[wasm_bindgen(js_name = dataRecorderText)]
+    pub fn data_recorder_text(&self, i: usize) -> String {
+        self.s.data_recorder_text(i)
+    }
+
     /// Write one edit row. Text rows (a text area's contents, a button's
     /// label) cannot be written through this numeric entry point; everything
     /// else can.

@@ -9,7 +9,7 @@
 //! meaningful quantity here anyway.
 
 use crate::draw::{DisplayList, DrawCtx};
-use crate::elm::{draw_thick_line, Elm, ElmKind};
+use crate::elm::{draw_thick_line, Elm, ElmKind, Measurement, MeasurementRow};
 use crate::geom::{interp_point, Point};
 use crate::parse::Tokens;
 use crate::sim::State;
@@ -111,6 +111,44 @@ impl ProbeElm {
 
     pub fn must_show_voltage(&self) -> bool {
         self.base.flags & PROBE_FLAG_SHOWVOLTAGE != 0
+    }
+
+    /// Port of `ProbeElm.getMeter()`: the name of the selected reading.
+    pub fn meter_name(&self) -> &'static str {
+        match self.meter {
+            TP_VOL => "V",
+            TP_RMS => "V(rms)",
+            TP_MAX => "Vmax",
+            TP_MIN => "Vmin",
+            TP_P2P => "Peak to peak",
+            TP_BIN => "Binary",
+            TP_FRQ => "Frequency",
+            TP_PER => "Period",
+            TP_PWI => "Pulse width",
+            TP_DUT => "Duty cycle",
+            _ => "",
+        }
+    }
+
+    /// The selected reading — the switch at the head of `draw`, minus the
+    /// selectors this element cannot compute.
+    ///
+    /// `frequency` is deliberately absent: neither the Java nor this port ever
+    /// assigns it, so `TP_FRQ` falls through to the instantaneous voltage
+    /// rather than reporting a zero that looks like a measurement. The same
+    /// goes for the `Period`/`Pulse width`/`Duty cycle` selectors the probe's
+    /// edit dialog does not offer; a file can still name them, and the honest
+    /// answer for a selector this element has no reading for is the voltage it
+    /// is sitting on.
+    pub fn selected_reading(&self) -> f64 {
+        match self.meter {
+            TP_RMS => self.rms_v,
+            TP_MAX => self.last_max_v,
+            TP_MIN => self.last_min_v,
+            TP_P2P => self.last_max_v - self.last_min_v,
+            TP_BIN => self.binary_level,
+            _ => self.get_voltage_diff(),
+        }
     }
 
     /// Port of `ProbeElm.stepFinished`.
@@ -223,6 +261,37 @@ impl Elm for ProbeElm {
     fn get_info(&self, arr: &mut Vec<String>) {
         arr[0] = "voltmeter".to_string();
         arr[1] = format!("Vd = {}", units::get_voltage_text(self.get_voltage_diff()));
+    }
+
+    /// The probe's live reading.
+    ///
+    /// The headline follows the meter selector; the rows after it are the
+    /// statistics the probe keeps regardless of what it displays. Its own
+    /// `selected_value` is not used: the port only writes it inside `draw`, so
+    /// outside a paint pass it holds the last displayed value, not the current
+    /// one.
+    fn measurement(&self) -> Option<Measurement> {
+        let label = match self.meter_name() {
+            "" => "Probe",
+            n => n,
+        };
+        let unit = match self.meter {
+            TP_BIN => "",
+            // `TP_FRQ` and the selectors this element has no reading for fall
+            // through to the voltage, which `selected_reading` returns.
+            _ => "V",
+        };
+        Some(Measurement::new(
+            label,
+            "Probe",
+            vec![
+                MeasurementRow::new("Value", self.selected_reading(), unit),
+                MeasurementRow::new("Vrms", self.rms_v, "V"),
+                MeasurementRow::new("Vmax", self.last_max_v, "V"),
+                MeasurementRow::new("Vmin", self.last_min_v, "V"),
+                MeasurementRow::new("Vpp", self.last_max_v - self.last_min_v, "V"),
+            ],
+        ))
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -424,6 +493,17 @@ impl TestPointElm {
         }
     }
 
+    /// The suffix for the selected reading — the units `draw` and `getInfo`
+    /// print for it.
+    pub fn meter_unit(&self) -> &'static str {
+        match self.meter {
+            TP_FRQ => "Hz",
+            TP_PER | TP_PWI => "S",
+            TP_BIN | TP_DUT => "",
+            _ => "V",
+        }
+    }
+
     /// Port of `TestPointElm.stepFinished`.
     fn update_stats(&mut self, t: f64) {
         let v = self.base.volts[0];
@@ -585,6 +665,33 @@ impl Elm for TestPointElm {
             TP_DUT => format!("Duty cycle = {}", units::show_format(self.duty_cycle)),
             _ => String::new(),
         };
+    }
+
+    /// The test point's live reading.
+    ///
+    /// Unlike the probe's, this element's `selected_value` is recomputed in
+    /// `update_stats` on every timestep, so it is safe to read here — that is
+    /// what the headline is. `frequency` is left out: it is assigned nowhere in
+    /// the Java or in this port, so a `Frequency` row would always read zero.
+    fn measurement(&self) -> Option<Measurement> {
+        let label = match self.meter_name() {
+            "" => "Test point",
+            n => n,
+        };
+        Some(Measurement::new(
+            label,
+            "TestPoint",
+            vec![
+                MeasurementRow::new("Value", self.selected_value, self.meter_unit()),
+                MeasurementRow::new("Vrms", self.rms_v, "V"),
+                MeasurementRow::new("Vmax", self.last_max_v, "V"),
+                MeasurementRow::new("Vmin", self.last_min_v, "V"),
+                MeasurementRow::new("Period", self.period, "S"),
+                MeasurementRow::new("Pulse width", self.pulse_width, "S"),
+                MeasurementRow::new("Duty cycle", self.duty_cycle, ""),
+                MeasurementRow::new("Binary", self.binary_level, ""),
+            ],
+        ))
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -871,6 +978,31 @@ impl Elm for AmmeterElm {
         };
     }
 
+    /// The ammeter's live reading: the branch current the MNA source reports,
+    /// or the accumulated RMS when the meter is switched to it.
+    ///
+    /// This is the same pair of quantities `update_stats` keeps in
+    /// `selected_value`, read from the fields it was built from.
+    fn measurement(&self) -> Option<Measurement> {
+        let headline = match self.meter {
+            AM_RMS => self.rms_i,
+            _ => self.get_current(),
+        };
+        let label = match self.meter_name() {
+            "" => "Ammeter",
+            n => n,
+        };
+        Some(Measurement::new(
+            label,
+            "Ammeter",
+            vec![
+                MeasurementRow::new("Value", headline, "A"),
+                MeasurementRow::new("Imax", self.last_max_i, "A"),
+                MeasurementRow::new("Imin", self.last_min_i, "A"),
+            ],
+        ))
+    }
+
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let (point1, point2) = (self.base.point1, self.base.point2);
         self.set_bbox_pts(point1, point2, 3.0);
@@ -1073,6 +1205,30 @@ impl Elm for DataRecorderElm {
         arr[2] = format!("{}/{}", self.sample_count(), self.data_count);
     }
 
+    /// The recorder's live reading: the node voltage it is sampling, plus how
+    /// full its buffer is.
+    fn measurement(&self) -> Option<Measurement> {
+        Some(Measurement::new(
+            "data export",
+            "DataRecorder",
+            vec![
+                MeasurementRow::new("Value", self.base.volts[0], "V"),
+                MeasurementRow::new("Samples", self.sample_count() as f64, ""),
+                MeasurementRow::new("Data points", self.data_count as f64, ""),
+                MeasurementRow::new(
+                    "Has data",
+                    if self.has_data() { 1.0 } else { 0.0 },
+                    "",
+                ),
+            ],
+        ))
+    }
+
+    /// The payload the original turned into a download, header line and all.
+    fn export_text(&self, time_step: f64) -> Option<String> {
+        Some(self.data_text(time_step))
+    }
+
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let (point1, point2) = (self.base.point1, self.base.point2);
         let hl = self.needs_highlight(ctx);
@@ -1244,6 +1400,30 @@ impl Elm for StopTriggerElm {
 
     fn get_voltage_diff(&self) -> f64 {
         self.base.volts[0]
+    }
+
+    /// The trigger's live state: the watched node, its arming, and the flags a
+    /// front end needs to show whether the run is about to be stopped.
+    ///
+    /// `trigger type` is reported as the raw selector (`0` = `>=`, `1` = `<=`),
+    /// which is what the file stores.
+    fn measurement(&self) -> Option<Measurement> {
+        Some(Measurement::new(
+            "stop trigger",
+            "StopTrigger",
+            vec![
+                MeasurementRow::new("Value", self.base.volts[0], "V"),
+                MeasurementRow::new("Trigger voltage", self.trigger_voltage, "V"),
+                MeasurementRow::new("Trigger type", self.trigger_type as f64, ""),
+                MeasurementRow::new("Delay", self.delay, "s"),
+                MeasurementRow::new(
+                    "Triggered",
+                    if self.triggered { 1.0 } else { 0.0 },
+                    "",
+                ),
+                MeasurementRow::new("Stopped", if self.stopped { 1.0 } else { 0.0 }, ""),
+            ],
+        ))
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
@@ -1621,6 +1801,83 @@ mod tests {
         assert_eq!(sim2.elms.len(), 1, "dump not recognised: {d1}");
         let d2 = dump_circuit(&sim2);
         assert_eq!(d1, d2, "dump is not idempotent");
+    }
+
+    #[test]
+    fn probe_meter_names_match_the_java_get_meter() {
+        // `ProbeElm.getMeter()` — the port gained one for the panel's label.
+        let expected = [
+            (TP_VOL, "V"),
+            (TP_RMS, "V(rms)"),
+            (TP_MAX, "Vmax"),
+            (TP_MIN, "Vmin"),
+            (TP_P2P, "Peak to peak"),
+            (TP_BIN, "Binary"),
+            (TP_FRQ, "Frequency"),
+            (TP_PER, "Period"),
+            (TP_PWI, "Pulse width"),
+            (TP_DUT, "Duty cycle"),
+        ];
+        let mut e = ProbeElm::new(0, 0);
+        for (meter, name) in expected {
+            e.meter = meter;
+            assert_eq!(e.meter_name(), name, "meter {meter}");
+        }
+        // A selector the file invented has no name, and the panel falls back to
+        // the family name.
+        e.meter = 42;
+        assert_eq!(e.meter_name(), "");
+    }
+
+    /// No measurement reports a frequency: neither the Java nor this port ever
+    /// assigns `ProbeElm.frequency`, so a row for it would always read zero.
+    #[test]
+    fn no_measurement_reports_the_unassigned_frequency() {
+        let mut e = ProbeElm::new(0, 0);
+        e.base.alloc(2);
+        let m = e.measurement().expect("a probe measures");
+        assert!(m.rows.iter().all(|r| !r.name.contains("Freq")), "{:?}", m.rows);
+
+        let mut tp = TestPointElm::new(0, 0);
+        tp.base.alloc(1);
+        let m = tp.measurement().expect("a test point measures");
+        assert!(m.rows.iter().all(|r| !r.name.contains("Freq")), "{:?}", m.rows);
+        assert_eq!(tp.frequency, 0.0, "the field stays unassigned");
+    }
+
+    /// The trait's `export_text` is the data recorder's own payload, header and
+    /// all — the same string `data_text` builds.
+    #[test]
+    fn export_text_is_the_recorders_payload() {
+        let mut e = DataRecorderElm::new(0, 0);
+        e.set_data_count(4);
+        e.base.alloc(1);
+        e.base.volts[0] = 1.25;
+        let mut st = State {
+            time_step_count: 1,
+            time_step: 2.5e-6,
+            ..State::default()
+        };
+        e.step_finished(&mut st);
+        let text = e.export_text(st.time_step).expect("a recorder exports");
+        assert_eq!(text, e.data_text(2.5e-6));
+        assert_eq!(text, "# time step = 0.0000025 sec\n1.25\n");
+        // The rows describe the same buffer.
+        let m = e.measurement().expect("a recorder measures");
+        let samples = m
+            .rows
+            .iter()
+            .find(|r| r.name == "Samples")
+            .expect("a Samples row");
+        assert_eq!(samples.value, 1.0);
+        assert_eq!(
+            m.rows
+                .iter()
+                .find(|r| r.name == "Data points")
+                .expect("a capacity row")
+                .value,
+            4.0
+        );
     }
 
     #[test]

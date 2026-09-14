@@ -651,6 +651,25 @@ impl Session {
         json::edit_rows(&self.sim, i)
     }
 
+    /// JSON describing one element's live measurement, or the literal `"null"`
+    /// when the element measures nothing — including an out-of-range index.
+    pub fn measurement_info(&self, i: usize) -> String {
+        json::measurement_info(&self.sim, i)
+    }
+
+    /// The text a data recorder would download, or `""` when `i` is not a
+    /// recorder.
+    ///
+    /// The header line carries the simulator's current timestep, as the
+    /// original's `sim.timeStep` did.
+    pub fn data_recorder_text(&self, i: usize) -> String {
+        let time_step = self.sim.st.time_step;
+        self.sim
+            .get_elm(i)
+            .and_then(|e| e.export_text(time_step))
+            .unwrap_or_default()
+    }
+
     /// Write one edit row, as the generated edit dialog does.
     ///
     /// The frozen surface carries a number, so a row whose payload is text
@@ -1055,6 +1074,7 @@ pub fn count_skipped_lines(text: &str) -> usize {
 pub(crate) mod tests {
     use super::*;
     use circuit_core::draw::ApproxTextMetrics;
+    use circuit_core::elm::ElmKind;
 
     /// 10 V across two equal resistors: midpoint at 5 V.
     pub(crate) const DIVIDER: &str = "\
@@ -1603,6 +1623,88 @@ o 0 4 0 4096 0.5 1 0 2 0 3
         let before = s.scope_info(0);
         s.set_scope_display(0, "sideways");
         assert_eq!(s.scope_info(0), before);
+    }
+
+    /// A divider with a probe on its midpoint and a recorder on the same node.
+    ///
+    /// The midpoint is 10 V × 1/2 = 5 V, the probe's headline, and the recorder
+    /// samples the same node once per 5 µs timestep.
+    const PROBE_AND_RECORDER: &str = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 0 40 10 0 0 0.5
+g 0 48 0 64 0
+w 0 0 48 0 0
+r 48 0 48 32 0 1000
+r 48 32 48 48 0 1000
+w 48 48 0 48 0
+p 48 32 48 48 1 0 0
+210 48 32 48 16 0 16
+";
+
+    #[test]
+    fn measurement_info_reaches_the_session() {
+        let mut s = session(PROBE_AND_RECORDER);
+        s.set_running(true);
+        s.run(16.0);
+        let probe = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::Probe)
+            .expect("a probe");
+        let recorder = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::DataRecorder)
+            .expect("a recorder");
+
+        // The probe's headline is the 5 V midpoint, and its own coordinates are
+        // in the payload.
+        let json = s.measurement_info(probe);
+        assert!(json.contains("\"kind\":\"Probe\""), "{json}");
+        assert!(
+            json.contains("{\"name\":\"Value\",\"value\":5,\"unit\":\"V\",\"text\":\"5 V\"}"),
+            "{json}"
+        );
+        assert!(json.contains("\"x\":48"), "{json}");
+
+        // A recorder reports too, and exports its samples.
+        let json = s.measurement_info(recorder);
+        assert!(json.contains("\"kind\":\"DataRecorder\""), "{json}");
+        assert!(json.contains("\"name\":\"Samples\""), "{json}");
+
+        // A resistor is not an element index here, so use the last element for
+        // "measures nothing": the recorder is one, and the source is not.
+        let source = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::Voltage)
+            .expect("a source");
+        assert_eq!(s.measurement_info(source), "null");
+        assert_eq!(s.measurement_info(9999), "null", "no such element");
+        assert_eq!(s.data_recorder_text(source), "", "not a recorder");
+        assert_eq!(s.data_recorder_text(9999), "");
+    }
+
+    #[test]
+    fn data_recorder_text_is_the_payload_the_original_downloaded() {
+        let mut s = session(PROBE_AND_RECORDER);
+        s.set_running(true);
+        // 16 ms of 5 µs steps is far more than the 16-sample ring holds.
+        s.run(16.0);
+        let recorder = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::DataRecorder)
+            .expect("a recorder");
+        let text = s.data_recorder_text(recorder);
+
+        let lines: Vec<&str> = text.lines().collect();
+        // One header line, then one line per sample the ring holds. The ring is
+        // 16 deep and the run is far longer, so it is full.
+        assert_eq!(lines.len(), 17, "{text}");
+        // The header carries the simulator's own timestep, as `sim.timeStep`
+        // did: 5 µs at the default timebase.
+        assert_eq!(lines[0], "# time step = 0.000005 sec");
+        // Every sample is the 5 V midpoint the recorder sits on.
+        for line in &lines[1..] {
+            assert_eq!(*line, "5");
+        }
+
+        // The panel's own row agrees with the payload's length.
+        let json = s.measurement_info(recorder);
+        assert!(json.contains("\"name\":\"Samples\",\"value\":16"), "{json}");
     }
 
     /// One number out of a JSON object payload, for comparisons that are not

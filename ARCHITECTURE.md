@@ -148,3 +148,45 @@ it is the functional verification of the core (`node scripts/smoke.mjs` drives t
 real wasm build in a real browser) and the migration base for the next UI, so a new
 front-end should first match its behaviour, element by element, rather than invent
 its own interaction model.
+
+## The second browser front-end (`web-next/`)
+
+`web-next/` is that migration: Svelte 5 (runes) + Vite + TypeScript, reading the same
+wasm module as `web/`. The two front-ends are not a rewrite of each other — they
+share the core and the interaction model, and the second one exists to carry a
+different *shell* around the same document.
+
+**What it reuses unchanged**: the whole of `circuit-core`. The view transform, hit
+testing, selection, undo, the display list, the file format and the scopes all live
+there, so a gesture here is the same call `web/` makes (`mouseDown`/`mouseDrag`/
+`mouseUp`, `wheel`, `key`) and a click cannot mean two different things in the two
+front-ends. `web-next/src/lib/renderer.ts`, `elements.ts`, `lzstring.ts` and
+`units.ts` are ports of the reference front-end's framework-free modules, kept in
+step with it deliberately rather than re-derived.
+
+**What it adds**: a docked chart panel instead of a strip inside the circuit canvas;
+an oscilloscope per scope with its own canvas, a DOM legend and live values; the
+spectrum and X-Y views drawn from the core's scope read-outs; a measurement panel
+listing every probe, meter and recorder; a searchable element palette, a right-click
+menu, a command palette over all 330 example circuits, and a shortcut sheet.
+
+**What that required from the core** (and therefore benefits every future front-end):
+the visible-window statistics and the frequency estimate, `Scope::spectrum`,
+`Scope::grid_geometry`/`pick_plot`/`time_at`/`column_at`, the X-Y ring, the per-plot
+setters a properties panel needs, and `Elm::measurement` — which, with
+`Elm::export_text`, is bound as `measurementInfo(i)`/`dataRecorderText(i)` and reaches
+the panel already formatted (value, unit and the same text the canvas would print).
+None of it is front-end-specific: an AppKit front-end gets the same numbers.
+
+**What is deliberately different from `web/`**: the chart panel only takes space when
+a scope exists (the reference strip always reserves a quarter of the canvas), the
+read-outs are DOM rather than canvas text (selectable, and legible when the circuit
+is zoomed out), and there is no mock back-end — a hand-written fake of a surface that
+is still being extended would go stale, and a smoke test passing against invented data
+is worse than no test. A missing wasm module is reported instead.
+
+**Verification**: `web-next/scripts/smoke.mjs`, the same shape as the reference one —
+a real browser, a real wasm build, assertions on behaviour (node voltages, an edit
+reaching the core, a drag moving one grid step, a view change repainting, the
+spectrum peaking at the source frequency). `web/`'s own smoke test must keep passing:
+it is the contract both front-ends are held to.

@@ -908,6 +908,18 @@ impl Elm for LogicInputElm {
         arr[2] = format!("I = {}", units::get_current_text(self.sw.base.current));
     }
 
+    /// The input's driven voltage and its switch position.
+    fn measurement(&self) -> Option<crate::elm::Measurement> {
+        Some(crate::elm::Measurement::new(
+            "logic input",
+            "LogicInput",
+            vec![
+                crate::elm::MeasurementRow::new("Value", self.sw.base.volts[0], "V"),
+                crate::elm::MeasurementRow::new("Position", self.sw.position as f64, ""),
+            ],
+        ))
+    }
+
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let hl = self.needs_highlight(ctx);
         let col = if hl {
@@ -1098,6 +1110,22 @@ impl Elm for LogicOutputElm {
 
     fn get_voltage_diff(&self) -> f64 {
         self.base.volts[0]
+    }
+
+    /// The output's node voltage, next to the threshold it is compared with so
+    /// a panel can show which side of it the element is on.
+    ///
+    /// The element's own `value` string is not read: `draw` is the only thing
+    /// that writes it, so it is stale whenever no frame has been painted.
+    fn measurement(&self) -> Option<crate::elm::Measurement> {
+        Some(crate::elm::Measurement::new(
+            "logic output",
+            "LogicOutput",
+            vec![
+                crate::elm::MeasurementRow::new("Value", self.base.volts[0], "V"),
+                crate::elm::MeasurementRow::new("Threshold", self.threshold, "V"),
+            ],
+        ))
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {

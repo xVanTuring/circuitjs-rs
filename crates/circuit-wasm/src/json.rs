@@ -120,6 +120,39 @@ pub fn element_info(sim: &Simulator, i: usize) -> String {
     ])
 }
 
+/// `measurementInfo(i)`: the live reading of one measurement element, or
+/// `null` when the element measures nothing.
+///
+/// Returns `null` for an out-of-range index as well, so a stale index cannot
+/// panic the module. `bbox` is the same rectangle `elementInfo` reports, so a
+/// panel can highlight the element it is describing.
+pub fn measurement_info(sim: &Simulator, i: usize) -> String {
+    let Some(e) = sim.get_elm(i) else {
+        return "null".to_string();
+    };
+    let Some(m) = e.measurement() else {
+        return "null".to_string();
+    };
+    let b = e.base();
+    let rows = m.rows.iter().map(|r| {
+        object(&[
+            ("name", quote(&r.name)),
+            ("value", num(r.value)),
+            ("unit", quote(&r.unit)),
+            ("text", quote(&r.text())),
+        ])
+    });
+    object(&[
+        ("elm", num(i as f64)),
+        ("kind", quote(&m.kind)),
+        ("label", quote(&m.label)),
+        ("x", num(b.x as f64)),
+        ("y", num(b.y as f64)),
+        ("bbox", rect_json(&e.bounding_box())),
+        ("rows", array(rows)),
+    ])
+}
+
 fn widget_name(w: &EditWidget) -> &'static str {
     match w {
         EditWidget::Text => "text",
@@ -414,6 +447,91 @@ mod tests {
         let sim = Simulator::new();
         assert_eq!(element_info(&sim, 3), "null");
         assert_eq!(edit_rows(&sim, 3), "[]");
+        assert_eq!(measurement_info(&sim, 3), "null");
+    }
+
+    /// A 10 V divider with a probe on its midpoint.
+    ///
+    /// Ratio 1 kΩ / (1 kΩ + 1 kΩ) = 1/2, so the midpoint is at 5 V.
+    const PROBE_CIRCUIT: &str = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 0 40 10 0 0 0.5
+g 0 48 0 64 0
+w 0 0 48 0 0
+r 48 0 48 32 0 1000
+r 48 32 48 48 0 1000
+w 48 48 0 48 0
+p 48 32 48 48 1 0 0
+";
+
+    /// The settled probe, and its index.
+    fn sim_with_probe() -> (Simulator, usize) {
+        let mut sim = Simulator::new();
+        circuit_core::parse::read_circuit(&mut sim, PROBE_CIRCUIT, 0);
+        sim.analyze_circuit();
+        sim.run_circuit(50);
+        let i = (0..sim.elms.len())
+            .find(|&i| sim.elms[i].kind() == ElmKind::Probe)
+            .expect("the circuit has a probe");
+        (sim, i)
+    }
+
+    #[test]
+    fn measurement_info_is_null_for_anything_that_does_not_measure() {
+        let mut sim = Simulator::new();
+        circuit_core::parse::read_circuit(&mut sim, "r 0 0 64 0 0 1000\n", 0);
+        assert_eq!(measurement_info(&sim, 0), "null", "a resistor measures nothing");
+        assert_eq!(measurement_info(&sim, 9), "null", "no such element");
+    }
+
+    #[test]
+    fn measurement_info_carries_the_headline_bbox_and_rows() {
+        let (sim, i) = sim_with_probe();
+        let json = measurement_info(&sim, i);
+        for expected in [
+            &format!("\"elm\":{i}"),
+            "\"kind\":\"Probe\"",
+            "\"label\":\"V\"",
+            "\"x\":48",
+            "\"y\":32",
+            // The element's own rectangle, exactly as `elementInfo` reports it.
+            "\"bbox\":[48,32,1,17]",
+            "\"rows\":[",
+            // The headline: the divider's 5 V, formatted by the core's units.
+            "{\"name\":\"Value\",\"value\":5,\"unit\":\"V\",\"text\":\"5 V\"}",
+            // The constant input's mean square is 25, so the RMS is 5 V too.
+            "{\"name\":\"Vrms\",\"value\":5,\"unit\":\"V\",\"text\":\"5 V\"}",
+            "{\"name\":\"Vmax\",\"value\":0,\"unit\":\"V\",\"text\":\"0 V\"}",
+        ] {
+            assert!(json.contains(expected), "missing {expected} in {json}");
+        }
+        assert!(json.ends_with("]}"), "{json}");
+    }
+
+    #[test]
+    fn measurement_info_reports_the_ammeters_milliamps() {
+        // 10 V into 1 kΩ is 10 mA, which the panel must print with its prefix.
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 0 0 32 0 0 40 10 0 0 0.5
+g 0 0 0 -16 0
+r 0 32 64 32 0 1000
+370 64 32 64 0 1 0 0
+w 64 0 0 0 0
+";
+        let mut sim = Simulator::new();
+        circuit_core::parse::read_circuit(&mut sim, text, 0);
+        sim.analyze_circuit();
+        sim.run_circuit(50);
+        let i = (0..sim.elms.len())
+            .find(|&i| sim.elms[i].kind() == ElmKind::Ammeter)
+            .expect("the circuit has an ammeter");
+        let json = measurement_info(&sim, i);
+        assert!(json.contains("\"kind\":\"Ammeter\""), "{json}");
+        assert!(
+            json.contains("{\"name\":\"Value\",\"value\":0.01,\"unit\":\"A\",\"text\":\"10 mA\"}"),
+            "{json}"
+        );
     }
 
     #[test]

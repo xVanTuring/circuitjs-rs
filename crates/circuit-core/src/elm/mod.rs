@@ -635,6 +635,70 @@ impl Base {
     }
 }
 
+// ===========================================================================
+// Measurement panel
+// ===========================================================================
+
+/// One row of a measurement panel: a name, a value and the unit suffix.
+///
+/// `unit` is the short suffix the front end prints after the number (`"V"`,
+/// `"A"`, `""`); [`MeasurementRow::text`] is the value already formatted the
+/// way the rest of the program formats it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasurementRow {
+    pub name: String,
+    pub value: f64,
+    pub unit: String,
+}
+
+impl MeasurementRow {
+    pub fn new(name: &str, value: f64, unit: &str) -> MeasurementRow {
+        MeasurementRow {
+            name: name.to_string(),
+            value,
+            unit: unit.to_string(),
+        }
+    }
+
+    /// The value as text, using the same helpers as the canvas displays.
+    ///
+    /// A row with no unit is a bare number (a binary level, an index); the
+    /// others get the scaled prefix and the suffix (`5 V`, `10 mA`).
+    pub fn text(&self) -> String {
+        if self.unit.is_empty() {
+            units::show_format(self.value)
+        } else {
+            units::get_unit_text(self.value, &self.unit)
+        }
+    }
+}
+
+/// What one element measures right now — see [`Elm::measurement`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Measurement {
+    /// Short human description, the meter's own name where there is one.
+    pub label: String,
+    /// Stable ASCII name of the family, e.g. `"Probe"`.
+    pub kind: String,
+    /// The rows to show, headline first.
+    pub rows: Vec<MeasurementRow>,
+}
+
+impl Measurement {
+    pub fn new(label: &str, kind: &str, rows: Vec<MeasurementRow>) -> Measurement {
+        Measurement {
+            label: label.to_string(),
+            kind: kind.to_string(),
+            rows,
+        }
+    }
+
+    /// The headline reading, which is `rows[0]`.
+    pub fn headline(&self) -> Option<&MeasurementRow> {
+        self.rows.first()
+    }
+}
+
 /// The trait every circuit element implements.
 ///
 /// Only a handful of methods are required; everything else has a default that
@@ -912,6 +976,27 @@ pub trait Elm {
 
     /// Feed sampled values back into an undocked scope.
     fn scope_apply_samples(&mut self, _vals: &[f64], _t: f64, _max_time_step: f64) {}
+
+    // ---- measurement panel (implemented by the meter elements) ---------
+
+    /// What this element measures right now, or `None` when it measures
+    /// nothing.
+    ///
+    /// A front end lists every element whose `measurement()` is `Some` and
+    /// shows the rows; `rows[0]` is the headline. Only quantities the element
+    /// actually computes are reported — several of these elements carry fields
+    /// the original never assigned, and a made-up number is worse than no row.
+    fn measurement(&self) -> Option<Measurement> {
+        None
+    }
+
+    /// The text this element would download (the data recorder), if it has one.
+    ///
+    /// `time_step` is the simulator's current step, which the recorder writes
+    /// into the header line.
+    fn export_text(&self, _time_step: f64) -> Option<String> {
+        None
+    }
 
     // ---- composite / chip introspection --------------------------------
 
@@ -1461,6 +1546,38 @@ pub fn dot_count_add(cur: f64, cc: f64, s: &crate::draw::DrawSettings) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A measurement row renders through the same helpers as the canvas, so a
+    /// panel and the element's own display cannot disagree about prefixes.
+    #[test]
+    fn measurement_rows_format_like_the_canvas() {
+        assert_eq!(MeasurementRow::new("Value", 5.0, "V").text(), "5 V");
+        assert_eq!(MeasurementRow::new("Value", 0.01, "A").text(), "10 mA");
+        assert_eq!(
+            MeasurementRow::new("Value", 2.2e3, "\u{3a9}").text(),
+            "2.2 k\u{3a9}"
+        );
+        assert_eq!(MeasurementRow::new("Value", -1e-3, "V").text(), "-1 mV");
+        // A row with no unit is a bare number — a binary level, an index, a
+        // switch position — and must not carry a stray space.
+        assert_eq!(MeasurementRow::new("Binary", 1.0, "").text(), "1");
+        assert_eq!(MeasurementRow::new("Position", 2.0, "").text(), "2");
+    }
+
+    #[test]
+    fn a_measurement_headline_is_its_first_row() {
+        let m = Measurement::new(
+            "V",
+            "Probe",
+            vec![
+                MeasurementRow::new("Value", 5.0, "V"),
+                MeasurementRow::new("Vrms", 5.0, "V"),
+            ],
+        );
+        assert_eq!(m.headline().map(|r| r.name.as_str()), Some("Value"));
+        assert_eq!(m.headline().map(|r| r.value), Some(5.0));
+        assert!(Measurement::new("V", "Probe", Vec::new()).headline().is_none());
+    }
 
     #[test]
     fn instanceof_hierarchy_matches_java() {
