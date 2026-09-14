@@ -346,9 +346,15 @@ impl Session {
     // -----------------------------------------------------------------
 
     /// Run the simulator for the wall-clock time the frame took.
+    ///
+    /// The current-dot and power multipliers are refreshed every frame, running
+    /// or not: they say how fast a frame's worth of current should be animated,
+    /// and the original updated both in `paint`, outside its `simRunning` test.
     pub fn run(&mut self, elapsed_ms: f64) {
         self.advance_analysis();
-        if !self.sim.sim_running {
+        let running = self.sim.sim_running;
+        self.sim.st.update_display_multipliers(running, elapsed_ms);
+        if !running {
             return;
         }
         let iters = iteration_budget(elapsed_ms, self.sim.st.iter_count());
@@ -949,6 +955,44 @@ r 32 32 0 32 0 1000
         s.run(16.0);
         assert_eq!(s.time(), t1, "a paused simulator must not advance");
         assert!(!s.running());
+    }
+
+    #[test]
+    fn the_dots_advance_at_a_visible_rate_each_frame() {
+        // Regression: the current multiplier used to sit at 1 for ever, so the
+        // dots advanced by `current` units per frame. At the divider's few
+        // milliamps that is a pixel every few seconds, and every circuit with
+        // milliamp currents looked frozen. `CirSim.paint` scales the phase by
+        // the frame time: 5 mA at 16 ms with the default scrollbar is
+        // 5e-3 * 1.7 * 16 * exp(50/3.5 - 14.2) = 0.148 units of dot spacing.
+        let mut s = session(DIVIDER);
+        s.set_running(true);
+        let divider_resistor = 3; // v, g, w, r, r, w
+        let mut metrics = ApproxTextMetrics;
+        let phase = |s: &Session| s.sim.elms[divider_resistor].base().curcount;
+        // The first frame has no predecessor to measure, so `paint` leaves the
+        // multiplier alone and the dots move by the bare current.
+        s.run(16.0);
+        s.render(&mut metrics);
+        let first = phase(&s);
+        s.run(16.0);
+        s.render(&mut metrics);
+        let cur = s.sim.elms[divider_resistor].get_current();
+        assert!(cur > 1e-3, "the divider should carry milliamps, got {cur}");
+        let want = cur * 1.7 * 16.0 * (50.0f64 / 3.5 - 14.2).exp();
+        let advance = phase(&s) - first;
+        assert!(
+            (advance - want).abs() < want * 1e-9,
+            "one 16 ms frame advanced the dot phase by {advance} ({cur} A), expected {want}"
+        );
+        // The phase keeps up that rate: twenty frames is several units of dot
+        // spacing, which is what makes the LRC circuit's dots travel.
+        for _ in 0..18 {
+            s.run(16.0);
+            s.render(&mut metrics);
+        }
+        let total = phase(&s) - first;
+        assert!(total > 2.5, "twenty frames must move the dots visibly, got {total}");
     }
 
     #[test]

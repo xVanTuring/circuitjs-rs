@@ -139,8 +139,13 @@ pub struct State {
     pub speed_bar: f64,
     pub current_bar: f64,
     pub power_bar: f64,
+    /// How far the current dots advance per drawn frame, per amp.
     pub current_mult: f64,
+    /// Power-display brightness multiplier.
     pub power_mult: f64,
+    /// Whether the previous frame ran, i.e. `CirSim.lastTime != 0`: the current
+    /// multiplier needs two frames to span a frame time.
+    pub last_frame_ran: bool,
     pub show_resistance_in_voltage_sources: bool,
 
     pub rand: Rng,
@@ -192,6 +197,7 @@ impl Default for State {
             power_bar: 50.0,
             current_mult: 1.0,
             power_mult: 1.0,
+            last_frame_ran: false,
             show_resistance_in_voltage_sources: true,
             rand: Rng::default_seeded(),
             stop_message: None,
@@ -226,6 +232,54 @@ impl State {
             return;
         }
         self.speed_bar = (10.0 * it).ln() * 24.0 + 61.5;
+    }
+
+    /// Update the two display multipliers for a frame that took `elapsed_ms`.
+    ///
+    /// Port of the multiplier block at the top of `CirSim.paint`:
+    ///
+    /// ```text
+    /// if (simRunning) {
+    ///     if (lastTime != 0) {
+    ///         int inc = (int)(sysTime - lastTime);
+    ///         currentMult = 1.7 * inc * exp(currentBar/3.5 - 14.2);
+    ///         if (!conventionCheckItem.getState()) currentMult = -currentMult;
+    ///     }
+    ///     lastTime = sysTime;
+    /// } else lastTime = 0;
+    /// powerMult = exp(powerBar/4.762 - 7);
+    /// ```
+    ///
+    /// The current dots advance once per *drawn frame* by `current * currentMult`
+    /// (`CircuitElm.updateDotCount`), so the multiplier has to carry the frame
+    /// time: without it the animation speed is set by the frame rate instead of
+    /// by the current, and milliamp circuits appear frozen. `elapsed_ms` is that
+    /// frame time — the original read it off the wall clock, which the core
+    /// never does.
+    ///
+    /// While the simulation is stopped the dots do not advance and the original
+    /// left `currentMult` alone (it zeroes `lastTime`, so the first frame after
+    /// resuming does not jump ahead); `powerMult` is refreshed either way.
+    ///
+    /// `sim_running` is passed in for the same reason [`State::draw_settings`]
+    /// takes it: the flag lives on the [`Simulator`], next to the elements.
+    pub fn update_display_multipliers(&mut self, sim_running: bool, elapsed_ms: f64) {
+        if sim_running {
+            if self.last_frame_ran {
+                // Java truncates the frame time to whole milliseconds.
+                let inc = elapsed_ms as i32 as f64;
+                let c = (self.current_bar / 3.5 - 14.2).exp();
+                let mut mult = 1.7 * inc * c;
+                if !self.conventional_current {
+                    mult = -mult;
+                }
+                self.current_mult = mult;
+            }
+            self.last_frame_ran = true;
+        } else {
+            self.last_frame_ran = false;
+        }
+        self.power_mult = (self.power_bar / 4.762 - 7.0).exp();
     }
 
     // ---- stamping helpers ---------------------------------------------
@@ -1703,5 +1757,90 @@ mod tests {
         st.speed_bar = st.speed_bar.trunc();
         let it3 = st.iter_count();
         assert!((it2 - it3).abs() < 1e-9, "{it2} vs {it3}");
+    }
+
+    #[test]
+    fn the_current_multiplier_carries_the_frame_time() {
+        // `CirSim.paint`: currentMult = 1.7 * inc(ms) * exp(currentBar/3.5 - 14.2).
+        // At the default scrollbar position (50, the value `$` lines carry) a
+        // 16 ms frame — 60 Hz — gives 29.6343, i.e. dots that advance by
+        // current*30 per frame rather than by the bare current.
+        let mut st = State {
+            current_bar: 50.0,
+            ..State::default()
+        };
+        // The first frame has no predecessor, so the original leaves the
+        // multiplier alone (`lastTime != 0`).
+        st.update_display_multipliers(true, 16.0);
+        assert_eq!(st.current_mult, 1.0);
+        st.update_display_multipliers(true, 16.0);
+        let want = 1.7 * 16.0 * (50.0f64 / 3.5 - 14.2).exp();
+        assert!((st.current_mult - want).abs() < 1e-9, "{} vs {want}", st.current_mult);
+        // The frame time is a whole number of milliseconds, as Java's
+        // `(int)(sysTime - lastTime)` was: 8.7 ms advances the phase by 8.
+        st.update_display_multipliers(true, 8.7);
+        let want8 = 1.7 * 8.0 * (50.0f64 / 3.5 - 14.2).exp();
+        assert!((st.current_mult - want8).abs() < 1e-9, "{} vs {want8}", st.current_mult);
+    }
+
+    #[test]
+    fn the_current_multiplier_slides_with_the_scrollbar_and_flips_with_the_convention() {
+        let mut st = State {
+            current_bar: 50.0,
+            ..State::default()
+        };
+        st.update_display_multipliers(true, 16.0);
+        st.update_display_multipliers(true, 16.0);
+        let at_50 = st.current_mult;
+        // The scrollbar is exponential: ten more notches multiply by e^(10/3.5).
+        st.current_bar = 60.0;
+        st.update_display_multipliers(true, 16.0);
+        let ratio = st.current_mult / at_50;
+        let want = (10.0f64 / 3.5).exp();
+        assert!((ratio - want).abs() < 1e-9, "{ratio} vs {want}");
+        // Electron flow runs the dots the other way.
+        st.conventional_current = false;
+        st.update_display_multipliers(true, 16.0);
+        assert!(st.current_mult < 0.0, "{}", st.current_mult);
+    }
+
+    #[test]
+    fn a_stopped_simulation_keeps_the_current_multiplier_but_refreshes_the_power_one() {
+        let mut st = State {
+            current_bar: 50.0,
+            ..State::default()
+        };
+        st.update_display_multipliers(true, 16.0);
+        st.update_display_multipliers(true, 16.0);
+        let running = st.current_mult;
+        assert!(running > 1.0);
+        st.update_display_multipliers(false, 500.0);
+        assert_eq!(st.current_mult, running, "stopped frames must not move the dots");
+        // `powerMult = exp(powerBar/4.762 - 7)` is set whether or not the
+        // simulation runs; at the default 50 that is 33.1085.
+        assert!((st.power_mult - 33.10849858297856).abs() < 1e-9, "{}", st.power_mult);
+        st.power_bar = 100.0;
+        st.update_display_multipliers(false, 500.0);
+        assert!(st.power_mult > 1e6, "{}", st.power_mult);
+    }
+
+    #[test]
+    fn the_dot_phase_advances_by_the_current_times_the_multiplier() {
+        // `CircuitElm.updateDotCount`: every drawn frame adds `cur * currentMult`.
+        // A 2.257 mA current at 60 Hz with the default scrollbar therefore moves
+        // the dots 0.067 units per frame — about four units a second, which is
+        // what makes the LRC circuit's dots visibly travel.
+        let mut st = State {
+            current_bar: 50.0,
+            ..State::default()
+        };
+        st.update_display_multipliers(true, 16.0);
+        st.update_display_multipliers(true, 16.0);
+        let settings = st.draw_settings(true);
+        let cur = 0.002257;
+        let once = crate::elm::dot_count_add(cur, 0.0, &settings);
+        let want = cur * 1.7 * 16.0 * (50.0f64 / 3.5 - 14.2).exp();
+        assert!((once - want).abs() < 1e-12, "{once} vs {want}");
+        assert!(once > 0.05, "the phase must be visible per frame, got {once}");
     }
 }

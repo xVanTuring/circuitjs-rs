@@ -673,6 +673,9 @@ function drawAnnotations(
       ctx.fillText(`f=${unitText(freq, 'Hz')}`, rect.x + 6, textY);
     }
   }
+  // Paired with the `save()` at the top. Left unbalanced it keeps the scope
+  // strip's clip live for every later frame, which freezes the whole canvas.
+  ctx.restore();
 }
 
 /**

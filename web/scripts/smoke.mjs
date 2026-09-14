@@ -231,6 +231,39 @@ async function main() {
   await page.screenshot({ path: scopeShot });
   process.stdout.write(`scope screenshot: ${scopeShot}\n`);
 
+  // The strip clips its own drawing, and a `save()` left unbalanced inside that
+  // clip used to keep the clip live for every later frame: the canvas froze on
+  // the frame the strip first appeared while the simulator kept running, so the
+  // current dots never moved and clicks landed on a picture that no longer
+  // matched the view. Assert the pixels follow a view change.
+  const canvasHash = () =>
+    page.evaluate(() => {
+      // The circuit area only: under the leaked clip the strip still repainted,
+      // so hashing the whole canvas would not have caught this.
+      const c = document.querySelector('canvas');
+      const w = c.width;
+      const h = Math.floor(c.height * 0.6);
+      const d = c.getContext('2d').getImageData(0, 0, w, h).data;
+      let count = 0;
+      let h2 = 2166136261;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] | d[i + 1] | d[i + 2]) count++;
+        h2 = Math.imul(h2 ^ (d[i] + 3 * d[i + 1] + 7 * d[i + 2]), 16777619) >>> 0;
+      }
+      return { h2, count };
+    });
+  const pixelsBefore = await canvasHash();
+  await page.evaluate(() => {
+    window.__sim.sim.pan(0, 96);
+    window.__sim.step(0); // run + draw in this task, so no RAF timing is involved
+  });
+  const pixelsAfter = await canvasHash();
+  check(
+    'the canvas repaints when the view moves',
+    pixelsBefore.h2 !== pixelsAfter.h2,
+    `hash ${pixelsBefore.h2} -> ${pixelsAfter.h2}, lit ${pixelsBefore.count} -> ${pixelsAfter.count}`,
+  );
+
   // The settings wheel opens the properties panel, and its checkboxes must
   // reach the core as `Scope.FLAG_*` bits.
   const gear = await page.evaluate(() => {

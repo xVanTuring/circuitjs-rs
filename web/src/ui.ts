@@ -225,7 +225,10 @@ export class CircuitApp {
     // The strip appears/disappears with the scope count, which changes as the
     // user loads circuits and probes elements.
     this.refreshScopes();
-    if (this.sim.running()) this.sim.run(elapsed);
+    // Every frame, not just while running: the core refreshes the current-dot
+    // and power multipliers from the frame time here, and those follow the
+    // sliders even when the simulation is stopped.
+    this.sim.run(elapsed);
     this.draw();
     if (this.pendingText) {
       this.lastGoodText = this.pendingText.text;
@@ -298,6 +301,13 @@ export class CircuitApp {
       this.lastScopeCount = count;
       this.stripFraction = fraction;
       this.resize();
+      // The circuit is framed into the area the strip leaves, the way the
+      // original fitted it into its always-reserved `circuitArea`. Without
+      // this, a circuit that is loaded before its scopes are counted — the
+      // default LRC circuit at start-up — stays fitted to the full canvas and
+      // is drawn down into the strip, where the press belongs to a scope and
+      // not to the element underneath it.
+      this.sim.zoomToFit();
     }
   }
 

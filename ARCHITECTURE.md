@@ -132,7 +132,10 @@ Nothing new in the core. A Swift front-end supplies:
 2. **Text measurement** via `NSAttributedString.size().width`, handed to `render`.
 3. **A frame loop** that calls `analyze_circuit` when `analyze_flag` is set, then
    `run_circuit(iterations)` with a budget derived from elapsed time
-   (`160 × iter_count` per second, as the original did).
+   (`160 × iter_count` per second, as the original did), and
+   `State::update_display_multipliers(sim_running, elapsed_ms)` — the current-dot
+   and power multipliers are a function of how long the frame took (the original
+   read the wall clock here), so a loop that skips them leaves the dots frozen.
 4. **Menus and dialogs**, which are thin because everything they need is a query:
    `edit_info`/`set_edit_value` generate an edit dialog for any element, `info_lines`
    fills the info panel, `get_info` and `pin_info` describe a hovered part.
