@@ -516,6 +516,42 @@ async function main() {
     charts.tracePixels > 30 && charts.legend === 2,
     `${charts.legend} plots, ${charts.tracePixels} trace pixels in ${charts.size[0]}x${charts.size[1]}`,
   );
+
+  // The trace has to read as one continuous line. Each ring column is a min/max
+  // pair, and a column can hold a single sample — which draws nothing at all if
+  // the drawing is "one vertical stroke per column" without connecting them. Count
+  // runs of plot pixels that have no trace colour in them.
+  const continuity = await page.evaluate(() => {
+    const canvas = document.querySelector('.dock .chart canvas');
+    const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let gapRuns = 0;
+    let run = 0;
+    let worst = 0;
+    for (let x = 0; x < canvas.width; x++) {
+      let lit = 0;
+      for (let y = 0; y < canvas.height; y++) {
+        const i = (y * canvas.width + x) * 4;
+        const r = img[i];
+        const g = img[i + 1];
+        const b = img[i + 2];
+        if ((r > 90 && r > g + 40 && r > b + 40) || (g > 90 && g > r + 40 && g > b + 40)) lit++;
+      }
+      if (lit === 0) run++;
+      else {
+        if (run >= 2) {
+          gapRuns++;
+          worst = Math.max(worst, run);
+        }
+        run = 0;
+      }
+    }
+    return { gapRuns, worst };
+  });
+  check(
+    'the trace is drawn as a continuous line, not a dashed one',
+    continuity.gapRuns === 0,
+    `${continuity.gapRuns} gaps, widest ${continuity.worst}px`,
+  );
   fs.mkdirSync(shotDir, { recursive: true });
   await page.screenshot({ path: path.join(shotDir, 'smoke-charts.png') });
 
@@ -655,6 +691,33 @@ async function main() {
   );
   await page.screenshot({ path: path.join(shotDir, 'smoke-xy.png') });
   await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'time'));
+
+  // The caption is a read-out: one line, scrolling when it does not fit, and the
+  // settings button stays out of the scroller and stays legible.
+  // One line (~32px with the button padding) that scrolls rather than reflowing:
+  // a wrapped caption is ~50px and makes the whole dock row jump as values change.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.waitForTimeout(150);
+  const caption = await page.evaluate(() => {
+    const figure = document.querySelector('.dock .chart');
+    const head = figure.querySelector('.headline');
+    const style = getComputedStyle(head);
+    const gear = figure.querySelector('.gear svg');
+    return {
+      height: Math.round(figure.querySelector('figcaption').getBoundingClientRect().height),
+      wrap: style.flexWrap,
+      overflow: style.overflowX,
+      gearWidth: Math.round(gear.getBoundingClientRect().width),
+    };
+  });
+  check(
+    'the read-out stays on one line and scrolls instead of wrapping',
+    caption.height < 40 && caption.wrap === 'nowrap' && caption.overflow === 'auto',
+    `caption ${caption.height}px, wrap ${caption.wrap}, overflow-x ${caption.overflow}`,
+  );
+  check('the settings icon is legible', caption.gearWidth >= 12, `${caption.gearWidth}px`);
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.waitForTimeout(150);
 
   // Collapsing gives the circuit its height back.
   const heightOpen = await page.evaluate(() => document.querySelector('.canvas-wrap canvas').clientHeight);

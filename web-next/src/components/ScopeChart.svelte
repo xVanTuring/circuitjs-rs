@@ -185,22 +185,40 @@
       g.stroke();
     }
 
-    // One min/max stroke per pixel column, which is what the ring holds.
+    // The ring holds one min/max pair per column, so a column is a vertical stroke.
+    // Two things make that read as a continuous trace, and both are needed:
+    //
+    //   * each column is joined to the next, because a fast signal's columns do not
+    //     overlap vertically — without the join the trace is dashed exactly where it
+    //     is steepest;
+    //   * the stroke is as wide as the column, because the ring can be coarser than
+    //     the canvas (right after a resize, or while the dock is being dragged).
     for (const trace of list) {
       const pairs = Math.floor(trace.data.length / 2);
       if (pairs < 1) continue;
       const stepX = w / pairs;
       g.strokeStyle = trace.plot.color;
-      g.lineWidth = 1;
+      g.lineWidth = Math.max(1, stepX);
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
       g.beginPath();
+      let penDown = false;
       for (let k = 0; k < pairs; k++) {
         const lo = trace.data[k * 2];
         const hi = trace.data[k * 2 + 1];
         if (lo === undefined || hi === undefined) continue;
-        if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
-        const x = k * stepX;
-        g.moveTo(x, valueToY(lo, trace.scale, midY, halfH));
-        g.lineTo(x, valueToY(hi, trace.scale, midY, halfH));
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+          penDown = false;
+          continue;
+        }
+        const x = (k + 0.5) * stepX;
+        const top = valueToY(hi, trace.scale, midY, halfH);
+        const bottom = valueToY(lo, trace.scale, midY, halfH);
+        // Continue the previous column's stroke into this one, then cover it.
+        if (penDown) g.lineTo(x, top);
+        else g.moveTo(x, top);
+        g.lineTo(x, bottom);
+        penDown = true;
       }
       g.stroke();
     }
@@ -480,22 +498,26 @@
 
 <figure class="chart" class:selected class:stacked>
   <figcaption>
-    <button class="name" onclick={select}>{title}</button>
-    {#if info?.plot2d}
-      <span class="axes">
-        x {traces[0]?.plot.label ?? ''} · y {traces[1]?.plot.label ?? ''}
-      </span>
-    {/if}
-    <span class="legend">
-      {#each traces as trace, i (i)}
-        <span class="entry">
-          <span class="swatch" style:background={trace.plot.color}></span>
-          <span class="qty">{quantityLabel(trace.plot.value)}</span>
-          {trace.plot.label}
-          <b>{formatValue(newestValue(trace), trace.plot.units)}</b>
+    <!-- One line, never wrapped: the values are a read-out, and a legend that
+         reflows makes the whole dock row jump. It scrolls instead. -->
+    <div class="headline">
+      <button class="name" onclick={select}>{title}</button>
+      {#if info?.plot2d}
+        <span class="axes">
+          x {traces[0]?.plot.label ?? ''} · y {traces[1]?.plot.label ?? ''}
         </span>
-      {/each}
-    </span>
+      {/if}
+      <span class="legend">
+        {#each traces as trace, i (i)}
+          <span class="entry">
+            <span class="swatch" style:background={trace.plot.color}></span>
+            <span class="qty">{quantityLabel(trace.plot.value)}</span>
+            {trace.plot.label}
+            <b>{formatValue(newestValue(trace), trace.plot.units)}</b>
+          </span>
+        {/each}
+      </span>
+    </div>
     <button
       class="gear"
       title={t('Scope Properties')}
@@ -503,8 +525,17 @@
       onclick={(e) => {
         e.stopPropagation();
         onsettings(index);
-      }}>⚙</button
+      }}
     >
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+        <g stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none">
+          <line x1="1.5" y1="4.5" x2="14.5" y2="4.5" />
+          <line x1="1.5" y1="11.5" x2="14.5" y2="11.5" />
+          <circle cx="10.5" cy="4.5" r="1.9" fill="var(--bg-elevated)" />
+          <circle cx="5.5" cy="11.5" r="1.9" fill="var(--bg-elevated)" />
+        </g>
+      </svg>
+    </button>
   </figcaption>
 
   <div class="plot">
@@ -567,18 +598,39 @@
   figcaption {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 4px 6px 4px 8px;
     border-bottom: 1px solid var(--border);
     font-size: 11.5px;
   }
 
+  /* The read-out stays on one line and scrolls; the settings button does not
+     scroll away with it. */
+  .headline {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+  }
+
   .name {
+    flex: none;
     color: var(--text);
     font-weight: 600;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    background: none;
+    border-color: transparent;
+    padding: 1px 4px;
+  }
+
+  .name:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+    border-color: var(--border);
   }
 
   .axes {
@@ -589,17 +641,18 @@
 
   .legend {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 10px;
-    flex: 1;
-    min-width: 0;
+    flex: none;
   }
 
   .entry {
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    flex: none;
     color: var(--text-dim);
+    white-space: nowrap;
   }
 
   .entry b {
@@ -620,7 +673,11 @@
   }
 
   .gear {
-    padding: 1px 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    padding: 3px 5px;
     background: none;
     border-color: transparent;
     color: var(--text-dim);
