@@ -9,6 +9,18 @@
   the call the core documents (`mouseDown`/`mouseDrag`/`mouseUp`, `wheel`, `key`), so
   this front-end cannot disagree with the reference one about what a click does.
 -->
+<script module lang="ts">
+  /** Where a right-click landed: canvas pixels for the core, viewport for the menu. */
+  export interface ContextPoint {
+    x: number;
+    y: number;
+    clientX: number;
+    clientY: number;
+    /** The element under the pointer, or -1 for empty space. */
+    index: number;
+  }
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { TextMeasurer, replay, viewTransform } from '../lib/renderer';
@@ -25,7 +37,7 @@
     session: Session;
     commands?: KeyCommands;
     onEditElement?: (index: number) => void;
-    onContextMenu?: (x: number, y: number, index: number) => void;
+    onContextMenu?: (at: ContextPoint) => void;
   } = $props();
 
   let wrap = $state<HTMLDivElement | null>(null);
@@ -159,8 +171,9 @@
     e.preventDefault();
     const sim = session.sim;
     const [x, y] = point(e);
+    // `mouseMove` first: the core decides which element the menu is about.
     const index = sim === null ? -1 : (sim.mouseMove(x, y), sim.mouseElm());
-    onContextMenu?.(x, y, index);
+    onContextMenu?.({ x, y, clientX: e.clientX, clientY: e.clientY, index });
   }
 
   onMount(() => {

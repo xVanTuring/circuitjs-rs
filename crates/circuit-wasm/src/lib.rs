@@ -411,6 +411,16 @@ impl Sim {
         self.s.clear_selection();
     }
 
+    /// Select one element by index; `additive` keeps the existing selection.
+    ///
+    /// A context menu needs this: its commands act on the selection *and* the
+    /// element under the pointer, and selecting is also how a panel points at the
+    /// element it is describing without inventing a second highlight.
+    #[wasm_bindgen(js_name = selectElement)]
+    pub fn select_element(&mut self, index: usize, additive: bool) {
+        self.s.select_element(index, additive);
+    }
+
     #[wasm_bindgen(js_name = deleteSelection)]
     pub fn delete_selection(&mut self) {
         self.s.delete_selection();

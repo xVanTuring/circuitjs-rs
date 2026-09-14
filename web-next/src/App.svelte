@@ -8,11 +8,15 @@
   dispatched here, so there is exactly one answer to "what does this menu item do".
 -->
 <script lang="ts">
-  import CircuitCanvas from './components/CircuitCanvas.svelte';
+  import CircuitCanvas, { type ContextPoint } from './components/CircuitCanvas.svelte';
+  import CommandPalette from './components/CommandPalette.svelte';
+  import ContextMenu from './components/ContextMenu.svelte';
   import EditDialog from './components/EditDialog.svelte';
+  import ElementPalette from './components/ElementPalette.svelte';
   import Inspector from './components/Inspector.svelte';
   import MenuBar from './components/MenuBar.svelte';
   import MessageDialog from './components/MessageDialog.svelte';
+  import ShortcutsSheet from './components/ShortcutsSheet.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TextDialog from './components/TextDialog.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -35,9 +39,14 @@
   let editingIndex = $state<number | null>(null);
   let notice = $state<{ title: string; body: string } | null>(null);
   let textRequest = $state<TextRequest | null>(null);
+  let contextAt = $state<ContextPoint | null>(null);
+  let paletteOpen = $state(false);
+  let commandsOpen = $state(false);
+  let shortcutsOpen = $state(false);
 
   const keyCommands: KeyCommands = {
     exportAsText: () => exportAsText(),
+    commandPalette: () => (commandsOpen = true),
   };
 
   function exportAsText(): void {
@@ -102,6 +111,9 @@
       case 'select-all':
         session.selectAll();
         break;
+      case 'delete-selection':
+        session.deleteSelection();
+        break;
       case 'zoom-fit':
         session.zoomToFit();
         break;
@@ -140,12 +152,45 @@
       case 'load-circuit':
         void session.loadCircuitFile(command.file, command.label);
         break;
+      case 'edit-element':
+        contextAt = null;
+        editingIndex = command.index;
+        break;
+      case 'element-command': {
+        // Fold the element the menu was opened on into the selection first, then
+        // run the ordinary command: that is the original's `willDelete` /
+        // `copyOfSelectedElms` rule, and it needs no per-element command in the core.
+        session.selectElement(command.index, true);
+        if (command.action === 'delete') session.deleteSelection();
+        else if (command.action === 'cut') session.cut();
+        else if (command.action === 'copy') session.copy();
+        else session.duplicate();
+        break;
+      }
+      case 'add-at':
+        session.addAt(command.className, command.x, command.y);
+        break;
     }
   }
 
   function reload(): void {
     location.reload();
   }
+
+  // `?` opens the cheat sheet. It is not a core key, so it is handled here rather
+  // than in the session's table, which forwards everything it does not know to the
+  // core as an element shortcut.
+  $effect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== '?' || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      event.preventDefault();
+      shortcutsOpen = !shortcutsOpen;
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 </script>
 
 <div class="app">
@@ -153,13 +198,25 @@
     <MenuBar {session} oncommand={dispatch} />
   {/if}
 
-  <TopBar {session} />
+  <TopBar
+    {session}
+    onpalette={() => (paletteOpen = !paletteOpen)}
+    oncommands={() => (commandsOpen = true)}
+    onshortcuts={() => (shortcutsOpen = true)}
+  />
 
   <div class="body">
+    <ElementPalette
+      {session}
+      open={paletteOpen}
+      onpick={(className) => session.startAdd(className)}
+      onclose={() => (paletteOpen = false)}
+    />
     <CircuitCanvas
       {session}
       commands={keyCommands}
       onEditElement={(index) => (editingIndex = index)}
+      onContextMenu={(at) => (contextAt = at)}
     />
     {#if urlConfig.showSidebar}
       <Inspector {session} />
@@ -167,6 +224,23 @@
   </div>
 
   <StatusBar {session} />
+
+  {#if contextAt !== null}
+    <ContextMenu
+      at={contextAt}
+      oncommand={(command) => dispatch(command)}
+      onclose={() => (contextAt = null)}
+    />
+  {/if}
+
+  <CommandPalette
+    {session}
+    open={commandsOpen}
+    oncommand={(command) => dispatch(command)}
+    onclose={() => (commandsOpen = false)}
+  />
+
+  <ShortcutsSheet open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
 
   {#if editingIndex !== null}
     <EditDialog {session} index={editingIndex} onclose={() => (editingIndex = null)} />

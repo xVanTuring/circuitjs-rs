@@ -57,6 +57,7 @@ export interface SimLike {
   startAdd(className: string): boolean;
   selectAll(): void;
   clearSelection(): void;
+  selectElement(index: number, additive: boolean): void;
   deleteSelection(): void;
   copy(): void;
   cut(): void;

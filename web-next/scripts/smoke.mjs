@@ -82,6 +82,13 @@ async function main() {
   const { server, port } = await serve(dist);
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  // A thrown selector timeout must still close these: the point of the harness is
+  // to report a failure, and a live server plus a live browser keep node running
+  // long past the failure, so the run hangs instead of ending.
+  cleanup = async () => {
+    await browser.close();
+    server.close();
+  };
 
   const consoleErrors = [];
   page.on('console', (msg) => {
@@ -99,6 +106,19 @@ async function main() {
   };
 
   await open();
+
+  /** A circuit coordinate as a viewport point, using the core's own view transform. */
+  const screenOf = (cx, cy) =>
+    page.evaluate(
+      ([x, y]) => {
+        const v = Array.from(window.__sim.sim.view());
+        const r = document.querySelector('.canvas-wrap canvas').getBoundingClientRect();
+        return { x: r.left + x * v[0] + v[4], y: r.top + y * v[3] + v[5] };
+      },
+      [cx, cy],
+    );
+
+  const countElements = () => page.evaluate(() => window.__sim.elementCount());
 
   const kind = await page.evaluate(() => window.__sim.kind);
   const note = await page.evaluate(() => window.__sim.note);
@@ -293,16 +313,181 @@ async function main() {
   });
   const circuitRows = await page.locator('.panel button.row').count();
   check('the Circuits menu lists the example circuits', circuitRows > 100, `${circuitRows} rows`);
+  // Loading a circuit is an async fetch, and the previous one is still on screen
+  // while it runs — waiting for "more than zero elements" is satisfied immediately
+  // by that one and then races the load that replaces it.
+  const beforeMenuPick = await countElements();
   await page.locator('.panel button.row').first().click();
-  await page.waitForFunction(() => window.__sim.elementCount() > 0, null, { timeout: 10000 });
+  await page.waitForFunction((before) => window.__sim.elementCount() !== before, beforeMenuPick, {
+    timeout: 10000,
+  });
   await page.evaluate(() => window.__sim.step(120));
-  const fromMenu = await page.evaluate(() => window.__sim.elementCount());
-  check('a circuit picked from the menu loads', fromMenu > 0, `${fromMenu} elements`);
+  const fromMenu = await page.evaluate(() => ({ n: window.__sim.elementCount(), name: window.__sim.title() }));
+  check(
+    'a circuit picked from the menu loads',
+    fromMenu.n > 0 && fromMenu.n !== beforeMenuPick,
+    `${beforeMenuPick} -> ${fromMenu.n} elements (${fromMenu.name})`,
+  );
+
+  // ---- context menu --------------------------------------------------------
+  // Back to a circuit whose coordinates are known: the Circuits menu above loaded
+  // whatever came first in setuplist.txt.
+  await page.evaluate((text) => window.__sim.loadText(text, 'smoke divider'), divider);
+  await page.evaluate(() => window.__sim.step(120));
+
+  // On an element: the menu must be about that element, and Delete must reach the core.
+  const onResistor = await screenOf(48, 16);
+  await page.mouse.click(onResistor.x, onResistor.y, { button: 'right' });
+  await page.waitForSelector('.context', { timeout: 5000 });
+  await page.locator('.context .row', { hasText: 'Delete' }).click();
+  await page.evaluate(() => window.__sim.step(0));
+  const afterDelete = await countElements();
+  check('the context menu deletes the element it opened on', afterDelete === 6, `${afterDelete} elements`);
+
+  // On empty space: placing an element *here* is what the point of the click is for.
+  const emptySpot = await screenOf(20, 60);
+  await page.mouse.click(emptySpot.x, emptySpot.y, { button: 'right' });
+  await page.waitForSelector('.context', { timeout: 5000 });
+  await page.locator('.context .row', { hasText: 'Add Resistor Here' }).click();
+  await page.evaluate(() => window.__sim.step(0));
+  const afterAdd = await countElements();
+  const placedNear = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    for (let i = 0; i < sim.elementCount(); i++) {
+      const info = JSON.parse(sim.elementInfo(i));
+      // Circuit coordinates: the menu's "here" was (20, 60), snapped to the grid.
+      if (info.kind === 'Resistor' && Math.abs(info.x - 20) < 24 && Math.abs(info.y - 60) < 24) return true;
+    }
+    return false;
+  });
+  check('the context menu places an element at the click point', afterAdd === 7 && placedNear, `${afterAdd} elements`);
+
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.evaluate(() => window.__sim.step(0));
+  const afterUndo = await countElements();
+  check('undo restores what the context menu changed', afterUndo === 6, `${afterUndo} elements`);
+
+  // ---- command palette -----------------------------------------------------
+  // `.palette-overlay` is the command palette; the element drawer is `.palette`.
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.waitForSelector('.palette-overlay', { timeout: 5000 });
+  await page.fill('.palette-overlay input', 'voltdivide');
+  await page.screenshot({ path: path.join(shotDir, 'smoke-command-palette.png') });
+  await page.locator('.palette-overlay .row').first().click();
+  await page.waitForFunction(() => window.__sim.elementCount() === 15, null, { timeout: 10000 });
+  const fromPalette = await page.evaluate(() => ({ n: window.__sim.elementCount(), name: window.__sim.title() }));
+  check(
+    'the command palette loads a circuit by name',
+    fromPalette.n === 15,
+    `${fromPalette.n} elements (${fromPalette.name})`,
+  );
+
+  // ---- shortcuts sheet -----------------------------------------------------
+  await page.keyboard.press('?');
+  await page.waitForSelector('.sheet', { timeout: 5000 });
+  const sheetVisible = await page.locator('.sheet').isVisible();
+  await page.screenshot({ path: path.join(shotDir, 'smoke-shortcuts.png') });
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.sheet', { state: 'detached', timeout: 5000 });
+  check('? opens the shortcut sheet and Escape closes it', sheetVisible);
+
+  // ---- marquee selection and batch move ------------------------------------
+  // Back to a circuit whose coordinates are known: the palette loaded voltdivide.
+  await page.evaluate((text) => window.__sim.loadText(text, 'smoke divider'), divider);
+  await page.evaluate(() => window.__sim.step(120));
+  await page.evaluate(() => window.__sim.sim.setMouseMode('Select'));
+  const marqueeFrom = await screenOf(30, -20);
+  const marqueeTo = await screenOf(70, 40);
+  await page.mouse.move(marqueeFrom.x, marqueeFrom.y);
+  await page.mouse.down();
+  await page.mouse.move(marqueeTo.x, marqueeTo.y, { steps: 6 });
+  await page.mouse.up();
+  await page.evaluate(() => window.__sim.step(0));
+  const selected = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    const out = [];
+    for (let i = 0; i < sim.elementCount(); i++) {
+      if (JSON.parse(sim.elementInfo(i)).selected) out.push(i);
+    }
+    return out;
+  });
+  check('dragging a marquee selects the elements inside it', selected.length >= 2, `${selected.length} selected`);
+
+  const beforeMove = await page.evaluate(
+    (indexes) => indexes.map((i) => JSON.parse(window.__sim.sim.elementInfo(i)).bbox),
+    selected,
+  );
+  // A drag that starts on an element that is already selected moves the group,
+  // not just the one under the pointer.
+  const grab = await screenOf(48, 16);
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 16 * (await page.evaluate(() => window.__sim.sim.view()[0])), grab.y, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await page.evaluate(() => window.__sim.step(0));
+  const afterMove = await page.evaluate(
+    (indexes) => indexes.map((i) => JSON.parse(window.__sim.sim.elementInfo(i)).bbox),
+    selected,
+  );
+  const allMoved = beforeMove.every((box, i) => afterMove[i][0] === box[0] + 16);
+  check(
+    'dragging a selected element moves the whole selection one grid step',
+    beforeMove.length >= 2 && allMoved,
+    `${JSON.stringify(beforeMove)} -> ${JSON.stringify(afterMove)}`,
+  );
+  await page.evaluate(() => window.__sim.sim.setMouseMode('DragAll'));
+
+  // ---- element palette -----------------------------------------------------
+  await page.locator('.topbar button', { hasText: 'Elements' }).click();
+  await page.waitForSelector('.palette .list', { timeout: 5000 });
+  await page.fill('.palette .search input', 'volt');
+  const paletteHits = await page.locator('.palette .row').count();
+  await page.screenshot({ path: path.join(shotDir, 'smoke-element-palette.png') });
+  check('the element palette searches the catalogue', paletteHits > 0 && paletteHits < 20, `${paletteHits} rows`);
+
+  // Picking arms placement; creating an element is a drag, as in the original —
+  // a release on the spot it was pressed leaves a zero-sized element, which the
+  // core discards (`creation_failed`).
+  await page.fill('.palette .search input', 'resistor');
+  await page.locator('.palette .row').first().click();
+  const armed = await page.evaluate(() => window.__sim.sim.mouseMode());
+  const beforePlace = await countElements();
+  const placeAt = await screenOf(120, 60);
+  const oneGrid = await page.evaluate(() => (window.__sim.sim.option('grid_size') || 16) * window.__sim.sim.view()[0]);
+  await page.mouse.move(placeAt.x, placeAt.y);
+  await page.mouse.down();
+  await page.mouse.move(placeAt.x + oneGrid, placeAt.y, { steps: 5 });
+  await page.mouse.up();
+  await page.evaluate(() => window.__sim.step(0));
+  const afterPlace = await countElements();
+  check(
+    'the palette arms placement and a drag on the canvas places the element',
+    armed === 'AddElm' && afterPlace === beforePlace + 1,
+    `${armed}, ${beforePlace} -> ${afterPlace} elements`,
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('.topbar button', { hasText: 'Elements' }).click();
+  const paletteClosed = await page.locator('.palette').count();
+  check('the palette closes again', paletteClosed === 0);
 
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
-  await browser.close();
-  server.close();
+  await cleanup();
 }
 
-main().catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));
+/** Set once the browser and the static server exist; closes both, whatever happened. */
+let cleanup = async () => {};
+
+main()
+  .catch(async (err) => {
+    fail(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    await cleanup();
+  })
+  .finally(() => {
+    // Only force the exit on failure: on success the closed browser and server let
+    // node end on its own, with stdout already drained (a forced exit can truncate
+    // output still queued on a pipe).
+    if ((process.exitCode ?? 0) !== 0) process.exit(process.exitCode);
+  });

@@ -562,6 +562,10 @@ impl Session {
         Editor::clear_selection(&mut self.sim);
     }
 
+    pub fn select_element(&mut self, index: usize, additive: bool) {
+        Editor::select_element(&mut self.sim, index, additive);
+    }
+
     pub fn delete_selection(&mut self) {
         if Editor::selection(&self.sim).is_empty() {
             // Nothing to delete; an undo entry for a no-op edit would be a

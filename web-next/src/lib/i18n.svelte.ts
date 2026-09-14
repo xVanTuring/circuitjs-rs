@@ -43,6 +43,16 @@ const EXTRA: Record<Lang, Record<string, string>> = {
   zh: {
     Readout: '读数',
     elements: '个元件',
+    'double-click': '双击',
+    'Add Wire Here': '在此处添加导线',
+    'Add Resistor Here': '在此处添加电阻',
+    'Add Probe Here': '在此处添加探头',
+    'Elements': '元件面板',
+    'Commands': '命令',
+    'Keyboard Shortcuts': '快捷键',
+    'Search elements…': '搜索元件…',
+    'Search commands…': '搜索命令…',
+    'No match': '无匹配',
   },
 };
 

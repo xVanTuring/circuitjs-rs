@@ -45,6 +45,7 @@ export type MenuCommand =
   | { id: 'paste' }
   | { id: 'duplicate' }
   | { id: 'select-all' }
+  | { id: 'delete-selection' }
   | { id: 'zoom-fit' }
   | { id: 'zoom-100' }
   | { id: 'zoom-in' }
@@ -59,7 +60,22 @@ export type MenuCommand =
   | { id: 'option'; candidates: readonly string[]; on?: number; off?: number }
   | { id: 'edit-enabled'; enabled: boolean }
   | { id: 'scopes'; action: 'stack' | 'unstack' | 'combine' | 'separate' }
-  | { id: 'load-circuit'; file: string; label: string };
+  | { id: 'load-circuit'; file: string; label: string }
+  /** Open the generated editor for one element (the context menu's "Edit…"). */
+  | { id: 'edit-element'; index: number }
+  /**
+   * Cut/copy/duplicate/delete acting on one element *and* the selection.
+   *
+   * The original's element popup set `menuElm` and then ran the ordinary command,
+   * whose test was `isSelected() || isMouseElm()` — so the element the menu was
+   * opened on is part of what gets cut, copied or deleted.
+   */
+  | { id: 'element-command'; index: number; action: 'cut' | 'copy' | 'duplicate' | 'delete' }
+  /**
+   * Place an element at a canvas point rather than where the user clicks next —
+   * the context menu's "add here" entries. `x`/`y` are canvas CSS pixels.
+   */
+  | { id: 'add-at'; className: string; x: number; y: number };
 
 export type MenuId = 'file' | 'edit' | 'draw' | 'scopes' | 'options' | 'circuits';
 

@@ -3,14 +3,25 @@
   Part of circuitjs-rs, a derivative work of CircuitJS1
   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
 
-  The always-visible controls: run/stop, reset, fit, and what the pointer is doing.
-  Everything that is set once and forgotten lives in the inspector instead.
+  The always-visible controls: run/stop, reset, fit, the element palette, the command
+  palette, and what the pointer is doing. Everything set once and forgotten lives in
+  the inspector instead.
 -->
 <script lang="ts">
   import type { Session } from '../lib/session.svelte';
   import { t } from '../lib/i18n.svelte';
 
-  let { session }: { session: Session } = $props();
+  let {
+    session,
+    onpalette,
+    oncommands,
+    onshortcuts,
+  }: {
+    session: Session;
+    onpalette: () => void;
+    oncommands: () => void;
+    onshortcuts: () => void;
+  } = $props();
 
   const isMac = navigator.platform.toLowerCase().includes('mac');
   const modKey = isMac ? '⌘' : 'Ctrl';
@@ -29,12 +40,14 @@
     </button>
     <button onclick={() => session.reset()}>{t('Reset')}</button>
     <button onclick={() => session.zoomToFit()}>{t('Centre Circuit')}</button>
+    <button class="toggle" onclick={onpalette}>{t('Elements')}</button>
   </div>
 
   <div class="spacer"></div>
 
   <div class="mode" title="pointer mode">{session.mouseMode}</div>
-  <div class="hint">{modKey}+K commands</div>
+  <button class="ghost" onclick={oncommands} title={`${modKey}+K`}>{t('Commands')}</button>
+  <button class="ghost" onclick={onshortcuts} title={t('Keyboard Shortcuts')}>?</button>
 </header>
 
 <style>
@@ -80,8 +93,16 @@
     padding: 1px 8px;
   }
 
-  .hint {
+  .ghost {
     font-size: 11px;
-    color: var(--text-faint);
+    color: var(--text-dim);
+    background: none;
+    border-color: transparent;
+  }
+
+  .ghost:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+    border-color: var(--border);
   }
 </style>

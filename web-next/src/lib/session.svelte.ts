@@ -58,6 +58,9 @@ export interface PixelSample {
   nonBackground: number;
 }
 
+/** Default length of an element created by "add here", in circuit units. */
+const DEFAULT_EXTENT = 32;
+
 export class Session {
   backend = $state<Backend | null>(null);
   status = $state('loading the simulation core…');
@@ -308,6 +311,17 @@ export class Session {
     this.sim?.selectAll();
   }
 
+  /**
+   * Select one element, optionally keeping the rest selected.
+   *
+   * The context menu folds its element into the selection before acting: the
+   * original's `willDelete` is `isSelected() || isMouseElm()`, so Delete removes
+   * the selection *and* the element the menu was opened on.
+   */
+  selectElement(index: number, additive = true): void {
+    this.sim?.selectElement(index, additive);
+  }
+
   clearSelection(): void {
     this.sim?.clearSelection();
   }
@@ -320,6 +334,29 @@ export class Session {
     if (sim.startAdd(className)) return true;
     this.message(`${t('Could not create')} ${className}`);
     return false;
+  }
+
+  /**
+   * Place an element at a canvas point, as one gesture.
+   *
+   * The core discards a zero-sized element (`creation_failed`), and a wire needs at
+   * least 32 circuit units before it is worth creating, so "here" means a default
+   * extent of two default grid cells to the right. Placement mode is restored
+   * afterwards — the caller asked for one element at one point, not for the pointer
+   * to change behaviour.
+   */
+  addAt(className: string, x: number, y: number): boolean {
+    const sim = this.sim;
+    if (sim === null) return false;
+    const previous = sim.mouseMode();
+    if (!this.startAdd(className)) return false;
+    const perUnit = sim.view()[0] || 1;
+    const right = x + DEFAULT_EXTENT * perUnit;
+    sim.mouseDown(x, y, 0);
+    sim.mouseDrag(right, y);
+    sim.mouseUp(right, y);
+    if (previous !== sim.mouseMode()) this.setMouseMode(previous);
+    return true;
   }
 
   setMouseMode(mode: string): boolean {
@@ -541,7 +578,15 @@ export class Session {
     }
 
     if (key === 'Delete' || key === 'Backspace') return run(() => this.deleteSelection());
-    if (key === 'Escape') return run(() => this.clearSelection());
+    if (key === 'Escape') {
+      return run(() => {
+        // The core's own Escape drops the element being placed and the rubber
+        // band (and leaves Select mode); the reference front-end adds clearing
+        // the selection on top, so do both.
+        this.sim?.key('Escape', 0);
+        this.clearSelection();
+      });
+    }
     if (key === '+' || key === '=') return run(() => this.zoomBy(1.2));
     if (key === '-' || key === '_') return run(() => this.zoomBy(1 / 1.2));
     if (key === '0') return run(() => this.zoom100());
@@ -551,7 +596,6 @@ export class Session {
     if (sim !== null && sim.key(key, modsOf(e))) run(() => undefined);
   }
 
-  /** `Cmd/Ctrl-S`: the App fills this in with its export dialog. */
   message(text: string): void {
     this.status = text;
   }

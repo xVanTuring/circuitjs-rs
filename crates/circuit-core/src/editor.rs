@@ -332,6 +332,22 @@ impl Editor {
         }
     }
 
+    /// Select one element, optionally keeping the current selection.
+    ///
+    /// This is what a context menu needs: the original's element popup acts on the
+    /// selection *plus* the element under the pointer, and everything else that
+    /// wants to point at one element (a measurement panel jumping to a probe) can
+    /// use the selection instead of inventing a second highlight.
+    pub fn select_element(sim: &mut Simulator, index: usize, additive: bool) {
+        if index >= sim.elms.len() {
+            return;
+        }
+        if !additive {
+            Editor::clear_selection(sim);
+        }
+        sim.elms[index].set_selected(true);
+    }
+
     /// Port of `selectArea`: every element intersecting `r` becomes selected.
     pub fn select_rect(sim: &mut Simulator, r: &Rect) {
         for e in sim.elms.iter_mut() {
@@ -906,6 +922,22 @@ w 48 48 0 48 0
         assert!(sel.len() >= 2, "expected the two resistors, got {sel:?}");
         Editor::select_all(&mut s);
         assert_eq!(Editor::selection(&s).len(), s.elms.len());
+    }
+
+    #[test]
+    fn selecting_one_element_replaces_or_extends_the_selection() {
+        let mut s = sim();
+        Editor::select_all(&mut s);
+        // Replacing: the original's context menu picks the element it was opened on.
+        Editor::select_element(&mut s, 1, false);
+        assert_eq!(Editor::selection(&s), vec![1]);
+        // Extending: `willDelete` acts on the selection *and* the element under the
+        // pointer, so the context element is folded in rather than replacing it.
+        Editor::select_element(&mut s, 3, true);
+        assert_eq!(Editor::selection(&s), vec![1, 3]);
+        // Out of range is a no-op, not a panic: indices come from the front-end.
+        Editor::select_element(&mut s, 9999, true);
+        assert_eq!(Editor::selection(&s), vec![1, 3]);
     }
 
     #[test]
