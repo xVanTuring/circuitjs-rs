@@ -872,6 +872,42 @@ async function main() {
   );
   check('clicking a probe selects that element in the circuit', probeSelected === true, `index ${probe.index}`);
 
+  // ---- switch hit areas ----------------------------------------------------
+  // `3way.txt`'s first switch is an SPDT: its lever swings to one of two poles, and
+  // the original's clickable rectangle spans from the lead to *both* poles. The
+  // port used the SPST rectangle, which stopped at the first pole, so the lower
+  // half of the lever's travel did nothing when clicked.
+  await page.evaluate(() => window.__sim.loadCircuit('3way.txt'));
+  await page.waitForFunction(() => window.__sim.elementCount() > 0, null, { timeout: 10000 });
+  await page.evaluate(() => window.__sim.step(120));
+  const spdt = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    for (let i = 0; i < sim.elementCount(); i++) {
+      const info = JSON.parse(sim.elementInfo(i));
+      if (info.kind === 'Switch2') return { index: i, posts: info.posts, dump: sim.dump() };
+    }
+    return null;
+  });
+  check('the example has an SPDT switch to click', spdt !== null, JSON.stringify(spdt?.posts));
+  // A point most of the way from the common post to the lower throw: on the lever's
+  // travel, and outside the rectangle the SPST formula produced.
+  const lever = {
+    x: Math.round(spdt.posts[0][0] + 0.65 * (spdt.posts[2][0] - spdt.posts[0][0])),
+    y: Math.round(spdt.posts[0][1] + 0.65 * (spdt.posts[2][1] - spdt.posts[0][1])),
+  };
+  const leverPoint = await screenOf(lever.x, lever.y);
+  await page.mouse.click(leverPoint.x, leverPoint.y);
+  await page.evaluate(() => window.__sim.step(0));
+  const flipped = await page.evaluate((i) => ({
+    dump: window.__sim.sim.dump(),
+    rect: JSON.parse(window.__sim.sim.elementInfo(i)).switchRect,
+  }), spdt.index);
+  check(
+    'clicking the lever where it swings to toggles the SPDT switch',
+    flipped.dump !== spdt.dump,
+    `clicked (${lever.x},${lever.y}) inside ${JSON.stringify(flipped.rect)}`,
+  );
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();

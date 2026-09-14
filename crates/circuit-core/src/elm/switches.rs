@@ -451,12 +451,22 @@ impl Elm for Switch2Elm {
         self.sw.momentary
     }
 
+    /// `getSwitchRect`: the lever sweeps to a *pole*, not along the axis, so the
+    /// clickable area is the first lead plus the first and last pole — the band the
+    /// lever travels through. With the SPST formula (lead1..lead2) the swung-to
+    /// pole fell outside the rect, so clicking the lever where it actually is did
+    /// nothing.
     fn switch_rect(&self) -> crate::geom::Rect {
-        let b = &self.sw.base;
-        let p = crate::geom::interp_point_offset(b.lead1, b.lead2, 0.0, OPENHS as f64);
-        crate::geom::Rect::new(b.lead1.x, b.lead1.y, 0, 0)
-            .union(&crate::geom::Rect::new(b.lead2.x, b.lead2.y, 0, 0))
-            .union(&crate::geom::Rect::new(p.x, p.y, 0, 0))
+        let lead1 = self.sw.base.lead1;
+        let mut r = crate::geom::Rect::new(lead1.x, lead1.y, 0, 0);
+        if let Some(first) = self.swpoles.first() {
+            r = r.union(&crate::geom::Rect::new(first.x, first.y, 0, 0));
+        }
+        let last = (self.throw_count - 1).max(0) as usize;
+        if let Some(p) = self.swpoles.get(last) {
+            r = r.union(&crate::geom::Rect::new(p.x, p.y, 0, 0));
+        }
+        r
     }
 
     fn display_name(&self) -> String {
@@ -1021,12 +1031,12 @@ impl Elm for LogicInputElm {
         self.sw.momentary
     }
 
+    /// `getSwitchRect`: a 20x20 box around the lever, which this element draws at
+    /// its second point (the "L"/"H"/digit label). The SPST formula covered the
+    /// axis instead, so clicking the digit did nothing.
     fn switch_rect(&self) -> crate::geom::Rect {
         let b = &self.sw.base;
-        let p = crate::geom::interp_point_offset(b.lead1, b.lead2, 0.0, OPENHS as f64);
-        crate::geom::Rect::new(b.lead1.x, b.lead1.y, 0, 0)
-            .union(&crate::geom::Rect::new(b.lead2.x, b.lead2.y, 0, 0))
-            .union(&crate::geom::Rect::new(p.x, p.y, 0, 0))
+        crate::geom::Rect::new(b.x2 - 10, b.y2 - 10, 20, 20)
     }
 
     fn display_name(&self) -> String {
@@ -1231,6 +1241,7 @@ impl Elm for LogicOutputElm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Editor;
     use crate::elm::{is_a, EditWidget, ElmKind};
     use crate::parse::{dump_circuit, read_circuit};
     use crate::sim::Simulator;
@@ -1272,6 +1283,83 @@ mod tests {
         e.set_points();
         e.alloc_nodes();
         e
+    }
+
+    /// An SPDT switch with the geometry of `3way.txt`'s first one: common at
+    /// (112,208), throws at (192,192) and (192,224).
+    fn spdt(x1: i32, y1: i32, x2: i32, y2: i32) -> Switch2Elm {
+        let mut e = Switch2Elm::new(x1, y1);
+        e.sw.base.x2 = x2;
+        e.sw.base.y2 = y2;
+        e.set_points();
+        e.alloc_nodes();
+        e
+    }
+
+    /// The SPDT lever swings *to a pole*, so the clickable area has to reach where
+    /// the lever ends up, not just span the axis between its leads.
+    #[test]
+    fn spdt_switch_rect_reaches_the_pole_the_lever_swings_to() {
+        // `calcLeads(32)` puts the leads 24 units in from each post, so lead1 is
+        // (136,208) and lead2 (168,208). The poles sit at lead2 ± openhs, i.e.
+        // (168,192) and (168,224) — the integer division in the original's
+        // `-openhs*(i-(throwCount-1)/2)` makes the offset a full 16 both ways.
+        let e = spdt(112, 208, 192, 208);
+        let r = e.switch_rect();
+        assert_eq!((r.x, r.y, r.width, r.height), (136, 192, 32, 32), "rect bounds");
+        assert!(r.contains(137, 208), "lead1 is not clickable: {r:?}");
+        assert!(r.contains(167, 193), "lever swung up is not clickable: {r:?}");
+        assert!(
+            r.contains(167, 223),
+            "lever swung down is not clickable — the SPST rectangle stopped at y=208: {r:?}"
+        );
+        assert!(
+            r.contains(137, 210),
+            "the band between the two poles is not clickable: {r:?}"
+        );
+    }
+
+    /// The same thing through the path the GUI takes: a press where the lever is
+    /// toggles, and it does so again after the lever has moved.
+    #[test]
+    fn clicking_the_spdt_where_the_lever_is_toggles_it() {
+        let mut sim = Simulator::new();
+        sim.add_elm(Box::new(spdt(112, 208, 192, 208)));
+        assert!(
+            dump_circuit(&sim).contains("S 112 208 192 208 0 0 false"),
+            "position starts at 0: {}",
+            dump_circuit(&sim)
+        );
+
+        // Position 0: the lever points at the upper pole, near (168,192).
+        assert_eq!(Editor::switch_at(&sim, 166, 194), Some(0), "upper pole");
+        assert!(Editor::toggle_switch(&mut sim, 0));
+        assert!(
+            dump_circuit(&sim).contains("S 112 208 192 208 0 1 false"),
+            "the flip did not reach the dump: {}",
+            dump_circuit(&sim)
+        );
+
+        // Now the lever is at the lower pole. With the SPST rectangle this click
+        // found nothing at all and the switch looked stuck.
+        assert_eq!(Editor::switch_at(&sim, 166, 222), Some(0), "lower pole");
+        assert!(Editor::toggle_switch(&mut sim, 0));
+        assert!(dump_circuit(&sim).contains("S 112 208 192 208 0 0 false"));
+    }
+
+    /// The logic input's lever is the digit it draws at its second point, so that
+    /// is what has to be clickable (`LogicInputElm.getSwitchRect`).
+    #[test]
+    fn logic_input_switch_rect_is_the_digit_box() {
+        let mut e = LogicInputElm::new(0, 0);
+        e.base_mut().x2 = 64;
+        e.base_mut().y2 = 0;
+        e.set_points();
+        e.alloc_nodes();
+        let r = e.switch_rect();
+        assert_eq!((r.x, r.y, r.width, r.height), (54, -10, 20, 20), "digit box");
+        assert!(r.contains(64, 0), "the digit itself is not clickable: {r:?}");
+        assert!(!r.contains(0, 0), "the wire end should not toggle it: {r:?}");
     }
 
     #[test]
