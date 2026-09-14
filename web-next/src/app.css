@@ -25,6 +25,9 @@
 
   --radius: 6px;
   --radius-lg: 10px;
+  /* Chart surface: the plot is drawn on the canvas, so these are read back in JS. */
+  --chart-grid: #24334a;
+  --chart-axis: #405873;
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
 }

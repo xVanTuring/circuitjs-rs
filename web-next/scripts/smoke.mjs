@@ -472,6 +472,214 @@ async function main() {
   const paletteClosed = await page.locator('.palette').count();
   check('the palette closes again', paletteClosed === 0);
 
+  // ---- chart panel ---------------------------------------------------------
+  // `capac.txt` is a 40 Hz RC circuit with two `o` scope lines, so the dock must
+  // appear with one chart carrying two plots and a real waveform.
+  await page.evaluate(() => window.__sim.loadCircuit('capac.txt'));
+  await page.waitForSelector('.dock .chart', { timeout: 10000 });
+  // Run long enough that the ring is full: with only a fraction of a window of
+  // simulation the left of the plot is the unwritten part of the buffer, which
+  // reads as zero — and a crosshair there would be measuring nothing. The core is
+  // driven directly here because a frame budget advances the simulation by only a
+  // millisecond or so, and this needs a second of it.
+  await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 1.0 && guard++ < 200) sim.run(500);
+    window.__sim.step(0);
+  });
+
+  const charts = await page.evaluate(() => {
+    const chart = document.querySelector('.dock .chart');
+    const canvas = chart.querySelector('canvas');
+    const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let traces = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      // The plot colours: the ring's red and green traces, by hue rather than
+      // exact match, because a one-pixel stroke is antialiased.
+      if ((r > 120 && r > g + 60 && r > b + 60) || (g > 120 && g > r + 60 && g > b + 60)) traces++;
+    }
+    return {
+      count: document.querySelectorAll('.dock .chart').length,
+      legend: chart.querySelectorAll('.legend .entry').length,
+      size: [canvas.width, canvas.height],
+      tracePixels: traces,
+      labels: Array.from(chart.querySelectorAll('.legend .entry')).map((e) => e.textContent.trim()),
+    };
+  });
+  check('a circuit with scopes fills the chart dock', charts.count === 1, `${charts.count} charts`);
+  check(
+    'the chart draws its traces',
+    charts.tracePixels > 30 && charts.legend === 2,
+    `${charts.legend} plots, ${charts.tracePixels} trace pixels in ${charts.size[0]}x${charts.size[1]}`,
+  );
+  fs.mkdirSync(shotDir, { recursive: true });
+  await page.screenshot({ path: path.join(shotDir, 'smoke-charts.png') });
+
+  // The crosshair read-out: the time and the value at the cursor.
+  const legendValues = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.dock .chart .legend .entry b')).map((e) => e.textContent.trim()),
+  );
+  check(
+    'the chart header reads live values, not the buffer’s zeroes',
+    legendValues.length === 2 && legendValues.every((v) => !/^0\.000/.test(v)),
+    JSON.stringify(legendValues),
+  );
+
+  const box = await page.locator('.dock .chart canvas').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+  await page.waitForTimeout(120);
+  const readout = (await page.locator('.dock .chart .cursor').textContent()) ?? '';
+  const readTime = /t = ([-\d.]+) (µs|ms|s)/.exec(readout);
+  const seconds = readTime === null ? NaN : Number(readTime[1]) * (readTime[2] === 'ms' ? 1e-3 : readTime[2] === 'µs' ? 1e-6 : 1);
+  const simTime = await page.evaluate(() => window.__sim.sim.time());
+  // The right edge of the plot is "now", and the ring covers a fraction of a second
+  // at this timebase, so the cursor must land just behind the current time — not in
+  // some other decade, which is what reading the adaptive timestep produced.
+  check(
+    'the crosshair reports a time just behind the current one, and a value',
+    seconds > 0 && seconds <= simTime + 1e-9 && seconds > simTime - 0.5 && /[-\d.]+ [VmA]/.test(readout),
+    `${readout.trim()} (sim at ${simTime.toFixed(4)}s)`,
+  );
+
+  // The wheel changes the timebase, which is the original's only time-axis zoom.
+  const speedBefore = await page.evaluate(() => JSON.parse(window.__sim.sim.scopeInfo(0)).speed);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -120);
+  await page.waitForTimeout(80);
+  const speedAfter = await page.evaluate(() => JSON.parse(window.__sim.sim.scopeInfo(0)).speed);
+  check(
+    'the wheel doubles the scope timebase',
+    speedAfter === speedBefore * 2,
+    `speed ${speedBefore} -> ${speedAfter}`,
+  );
+
+  // ---- spectrum ------------------------------------------------------------
+  // Switch the view through the settings panel, then check the numbers the core
+  // hands back: `capac.txt` is a 40 Hz source, so its capacitor voltage's spectrum
+  // must peak at 40 Hz, give or take one bin.
+  await page.evaluate(() => window.__sim.sim.setScopeSpeed(0, 64));
+  await page.locator('.dock .chart .gear').click();
+  await page.waitForSelector('.modal', { timeout: 5000 });
+  // Anchored: "Log Spectrum" would match a substring search too.
+  await page.locator('.modal label.edit-row', { hasText: /^\s*Spectrum\s*$/ }).locator('input').check();
+  await page.locator('.modal .dialog-button').click();
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+  await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 1.6 && guard++ < 200) sim.run(500);
+    window.__sim.step(0);
+  });
+
+  const spectrum = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    const info = JSON.parse(sim.scopeSpectrumInfo(0, 0));
+    const magnitudes = Array.from(sim.scopeSpectrum(0, 0));
+    let peak = 0;
+    for (let i = 1; i < magnitudes.length; i++) {
+      if ((magnitudes[i] ?? 0) > (magnitudes[peak] ?? 0)) peak = i;
+    }
+    return {
+      info,
+      bins: magnitudes.length,
+      peakHz: peak * (info?.binHz ?? 0),
+      showFft: JSON.parse(sim.scopeInfo(0)).showFft,
+      visible: JSON.parse(sim.scopeVisiblePlots(0)),
+    };
+  });
+  check(
+    'the spectrum view reports a frequency axis',
+    spectrum.showFft === true && spectrum.bins > 8 && spectrum.info !== null,
+    `${spectrum.bins} bins, binHz ${spectrum.info?.binHz?.toFixed(3)}, nyquist ${spectrum.info?.nyquistHz?.toFixed(0)} Hz`,
+  );
+  check(
+    'the spectrum peaks at the source frequency',
+    Math.abs(spectrum.peakHz - 40) < 5,
+    `peak at ${spectrum.peakHz.toFixed(1)} Hz (source is 40 Hz)`,
+  );
+  check(
+    'the core reports which plots are visible',
+    Array.isArray(spectrum.visible) && spectrum.visible.length === 2,
+    JSON.stringify(spectrum.visible),
+  );
+  await page.screenshot({ path: path.join(shotDir, 'smoke-spectrum.png') });
+
+  // ---- X-Y -----------------------------------------------------------------
+  const grid = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    const geo = JSON.parse(sim.scopeGridInfo(0));
+    const picked = sim.scopePickPlot(0, 100, 20);
+    return { geo, picked };
+  });
+  check(
+    'the grid geometry and plot picking come from the core',
+    typeof grid.geo?.max === 'number' && grid.picked >= 0,
+    JSON.stringify(grid),
+  );
+
+  await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'xy'));
+  await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    let guard = 0;
+    while (sim.time() < 2.0 && guard++ < 200) sim.run(500);
+    window.__sim.step(0);
+  });
+  const xy = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    const info = JSON.parse(sim.scopeXyInfo(0));
+    const points = Array.from(sim.scopeXyData(0));
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let finite = true;
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      const x = points[i];
+      const y = points[i + 1];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) finite = false;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    return { info, pairs: points.length / 2, spanX: maxX - minX, spanY: maxY - minY, finite };
+  });
+  check(
+    'the X-Y view accumulates a locus on both axes',
+    xy.pairs > 100 && xy.finite && xy.spanX > 0 && xy.spanY > 0,
+    `${xy.pairs} pairs, span ${xy.spanX.toFixed(3)} x ${xy.spanY.toFixed(3)}, scales ${xy.info?.scaleX} x ${xy.info?.scaleY}`,
+  );
+  await page.screenshot({ path: path.join(shotDir, 'smoke-xy.png') });
+  await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'time'));
+
+  // Collapsing gives the circuit its height back.
+  const heightOpen = await page.evaluate(() => document.querySelector('.canvas-wrap canvas').clientHeight);
+  await page.locator('.dock .twist').click();
+  await page.waitForTimeout(120);
+  const heightClosed = await page.evaluate(() => document.querySelector('.canvas-wrap canvas').clientHeight);
+  check(
+    'collapsing the dock gives the circuit the space back',
+    heightClosed > heightOpen,
+    `${heightOpen} -> ${heightClosed} px`,
+  );
+  await page.locator('.dock .twist').click();
+
+  // The gear opens the scope's properties, and a checkbox still reaches the core.
+  await page.locator('.dock .chart .gear').click();
+  await page.waitForSelector('.modal', { timeout: 5000 });
+  const settingsTitle = await page.textContent('.modal-title');
+  check('the gear opens Scope Properties', /Scope Properties/.test(settingsTitle ?? ''), settingsTitle ?? '');
+  const dutyRow = page.locator('.modal label.edit-row', { hasText: 'Show Duty Cycle' }).locator('input');
+  await dutyRow.check();
+  const flagged = await page.evaluate(() => JSON.parse(window.__sim.sim.scopeInfo(0)));
+  check('a settings checkbox reaches the core as a flag bit', (flagged.flags & 32768) !== 0, `flags=${flagged.flags}`);
+  await page.locator('.modal .dialog-button').click();
+  await page.waitForSelector('.modal', { state: 'detached', timeout: 5000 });
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();

@@ -73,6 +73,50 @@ export interface SimLike {
   editRows(i: number): string;
   setEditValue(i: number, row: number, value: number): boolean;
   infoLines(): string;
+
+  // ---- oscilloscope read-outs the chart panel uses -------------------------
+  // All optional: the module is shared with the reference front-end, and an older
+  // `pkg/` that predates these still loads (the chart then draws the time domain
+  // and says what it cannot show).
+
+  /** Advance the scope's auto range for the frame about to be drawn. */
+  scopeAdvanceScale?(i: number): void;
+  scopePlotData(i: number, plot: number): Float64Array;
+  scopePlotStats(i: number, plot: number): string;
+  scopeCount(): number;
+  scopeInfo(i: number): string;
+  setScopeLayout(i: number, x: number, y: number, w: number, h: number): void;
+  setScopeFlag(i: number, flag: number, on: boolean): void;
+  setScopeSpeed(i: number, speed: number): void;
+  setScopePosition(i: number, position: number): void;
+  setScopeSelected(i: number, selected: boolean): void;
+  scopeSelected(): number;
+  /** Bins `0..spc/2` of the current window's spectrum; `scopeSpectrumInfo` has the axes. */
+  scopeSpectrum?(i: number, plot: number): Float64Array;
+  scopeSpectrumInfo?(i: number, plot: number): string;
+  /** Interleaved x,y pairs, oldest first. */
+  scopeXyData?(i: number): Float64Array;
+  scopeXyInfo?(i: number): string;
+  scopeSampleInterval?(i: number): number;
+  scopeTimeAt?(i: number, xPx: number): number;
+  scopeGridInfo?(i: number): string;
+  /** Visible plot index under a plot-local point, or -1. */
+  scopePickPlot?(i: number, xPx: number, yPx: number): number;
+  scopeVisiblePlots?(i: number): string;
+  setScopePlotScale?(i: number, plot: number, perDiv: number): void;
+  setScopePlotPosition?(i: number, plot: number, v: number): void;
+  setScopePlotAc?(i: number, plot: number, on: boolean): void;
+  setScopeText?(i: number, text: string): void;
+  setScopeDisplay?(i: number, mode: string): void;
+
+  // ---- measurement elements ------------------------------------------------
+  /**
+   * One element's live reading, or the string `"null"` for an element that does
+   * not measure anything. Optional: an older `pkg/` simply has no probe panel.
+   */
+  measurementInfo?(i: number): string;
+  /** A data recorder's samples as the text the original downloaded. */
+  dataRecorderText?(i: number): string;
 }
 
 /** Modifier bits accepted by `mouseDown` and `key`. */

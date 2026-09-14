@@ -104,6 +104,32 @@ export class Session {
     return (this.options?.value(OPTION_CANDIDATES.whiteBackground) ?? 0) !== 0;
   });
 
+  /** Simulation time in seconds, and the current (adaptive) timestep. */
+  time(): number {
+    return this.sim?.time() ?? 0;
+  }
+
+  timeStep(): number {
+    return this.sim?.timeStep() ?? 0;
+  }
+
+  /**
+   * The step the scope ring advances by, in seconds.
+   *
+   * This is `max_time_step`, **not** `timeStep()`: the adaptive step shrinks and
+   * grows with the circuit, while the ring advanced with the maximum (see
+   * `Simulator::scopes_time_step`). Reading the wrong one puts every time label,
+   * every grid line and the crosshair in the wrong place.
+   */
+  maxTimeStep(): number {
+    const sim = this.sim;
+    if (sim === null) return 5e-6;
+    const value = sim.option('max_time_step');
+    if (Number.isFinite(value) && value > 0) return value;
+    const adaptive = sim.timeStep();
+    return Number.isFinite(adaptive) && adaptive > 0 ? adaptive : 5e-6;
+  }
+
   // --------------------------------------------------------------------- boot
 
   /** Load the wasm core and start the frame loop. */

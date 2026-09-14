@@ -11,6 +11,7 @@
 -->
 <script lang="ts">
   import { OPTION_CANDIDATES } from '../lib/sim-api';
+  import ProbePanel from './ProbePanel.svelte';
   import type { Session } from '../lib/session.svelte';
   import { t } from '../lib/i18n.svelte';
 
@@ -86,11 +87,13 @@
       <div class="stopped">{session.stopMessage}</div>
     {/if}
   </section>
+
+  <ProbePanel {session} />
 </aside>
 
 <style>
   .inspector {
-    width: 208px;
+    width: 232px;
     flex: none;
     display: flex;
     flex-direction: column;

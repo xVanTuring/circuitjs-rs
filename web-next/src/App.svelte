@@ -8,6 +8,7 @@
   dispatched here, so there is exactly one answer to "what does this menu item do".
 -->
 <script lang="ts">
+  import ChartDock from './components/ChartDock.svelte';
   import CircuitCanvas, { type ContextPoint } from './components/CircuitCanvas.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
@@ -17,6 +18,7 @@
   import MenuBar from './components/MenuBar.svelte';
   import MessageDialog from './components/MessageDialog.svelte';
   import ShortcutsSheet from './components/ShortcutsSheet.svelte';
+  import ScopeSettings from './components/ScopeSettings.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TextDialog from './components/TextDialog.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -43,6 +45,7 @@
   let paletteOpen = $state(false);
   let commandsOpen = $state(false);
   let shortcutsOpen = $state(false);
+  let chartSettings = $state<number | null>(null);
 
   const keyCommands: KeyCommands = {
     exportAsText: () => exportAsText(),
@@ -224,6 +227,14 @@
   </div>
 
   <StatusBar {session} />
+
+  {#if urlConfig.showChartDock}
+    <ChartDock {session} onsettings={(index) => (chartSettings = index)} />
+  {/if}
+
+  {#if chartSettings !== null}
+    <ScopeSettings {session} index={chartSettings} onclose={() => (chartSettings = null)} />
+  {/if}
 
   {#if contextAt !== null}
     <ContextMenu
