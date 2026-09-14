@@ -14,6 +14,13 @@ circuitjs-rs/
 └── web/                   the browser front-end (Vite + TypeScript + Canvas2D)
 ```
 
+`web/` is the **reference front-end**: it is where the core's behaviour is verified
+end to end (`node scripts/smoke.mjs` is the acceptance command) and the base the
+next UI is migrated from — the interaction model and the drawing are to be carried
+across, not reinvented. Keep it working and complete; a capability the core is
+missing should be added to the core (or `crates/circuit-wasm`) so this front-end
+can use it, rather than worked around or duplicated in a new one.
+
 The original Java, kept alongside as the reference, lives in `../circuitjs1/`.
 
 ## Quick start

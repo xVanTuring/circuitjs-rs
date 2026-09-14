@@ -47,6 +47,7 @@ node scripts/smoke.mjs                # 无头浏览器验收（Playwright）
 7. **新增文件必须带 GPL 头**（`// SPDX-License-Identifier: GPL-2.0-or-later` 加一行注明源自 CircuitJS1）。许可必须是 GPL-2.0-or-later，因为这是派生作品。
 8. **不要提交生成物**：`target/`、`web/pkg/`、`web/dist/`、`web/node_modules/`、`web/public/`（从原项目同步）、`web/screenshots/`。见根目录与 `web/.gitignore`。
 9. **改了行为或设计，同步更新** `README.md` / `ARCHITECTURE.md`。
+10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是下一版 UI 的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。
 
 ## 核心设计（改代码前必须理解）
 

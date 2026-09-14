@@ -142,3 +142,9 @@ Nothing new in the core. A Swift front-end supplies:
 
 `crates/circuit-wasm` is the worked example of that marshalling layer — it is only
 marshalling, with no simulation logic of its own.
+
+`web/` (the Canvas2D front-end) is the **reference front-end** for both of these:
+it is the functional verification of the core (`node scripts/smoke.mjs` drives the
+real wasm build in a real browser) and the migration base for the next UI, so a new
+front-end should first match its behaviour, element by element, rather than invent
+its own interaction model.
