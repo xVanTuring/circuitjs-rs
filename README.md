@@ -11,15 +11,23 @@ circuitjs-rs/
 ├── crates/circuit-core/   the simulation, document format and view/editor model.
 │                          No platform dependencies — compiles for native and wasm.
 ├── crates/circuit-wasm/   a wasm-bindgen wrapper exposing the core to JavaScript
-└── web/                   the browser front-end (Vite + TypeScript + Canvas2D)
+├── web/                   the reference front-end (Vite + TypeScript + Canvas2D)
+├── web-next/              the modern front-end (Svelte 5 + Vite + TypeScript)
+└── scripts/               the shared asset sync both front-ends call
 ```
 
 `web/` is the **reference front-end**: it is where the core's behaviour is verified
 end to end (`node scripts/smoke.mjs` is the acceptance command) and the base the
-next UI is migrated from — the interaction model and the drawing are to be carried
+modern UI is migrated from — the interaction model and the drawing are carried
 across, not reinvented. Keep it working and complete; a capability the core is
 missing should be added to the core (or `crates/circuit-wasm`) so this front-end
-can use it, rather than worked around or duplicated in a new one.
+can use it, rather than worked around or duplicated in the other one.
+
+`web-next/` is that migration in progress: a docked chart panel with per-scope
+oscilloscopes (time domain, spectrum and X-Y), a measurement panel, a searchable
+element palette, a command palette and a shortcut sheet, over the same core and the
+same gesture protocol. It is *not* a replacement yet — the two are held to the same
+behaviour, and only `web/`'s smoke test is the contract.
 
 The original Java, kept alongside as the reference, lives in `../circuitjs1/`.
 
@@ -36,18 +44,30 @@ cargo run --release -p circuit-core --example corpus_report
 cargo test -p circuit-wasm
 wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
-# The browser front-end.
+# The browser front-ends.
 cd web
 npm install
 npm run dev                      # http://localhost:5173
 npm run typecheck && npm run build
 node scripts/smoke.mjs           # headless Playwright checks against dist/
+
+cd web-next
+npm install
+npm run dev                      # http://localhost:5174
+npm run typecheck && npm run build
+node scripts/smoke.mjs           # the same kind of checks, for this front-end
 ```
 
-`web/scripts/sync-assets.mjs` copies `setuplist.txt` and the 330 example circuits
-out of `../circuitjs1/src/com/lushprojects/circuitjs1/public/` into `web/public/`;
-it runs automatically before `dev` and `build` and is a no-op when they are already
-current. Point `CIRCUITJS1_DIR` at a different checkout if yours is elsewhere.
+`scripts/sync-assets.mjs` copies `setuplist.txt` and the 330 example circuits out of
+`../circuitjs1/src/com/lushprojects/circuitjs1/public/` into a front-end's
+`public/`; it runs automatically before `dev` and `build` (both front-ends call it
+with `--root`, and it is a no-op when they are already current). Point
+`CIRCUITJS1_DIR` at a different checkout if yours is elsewhere. The wasm module is
+built once, into `web/pkg/`, and both front-ends read it from there:
+
+```bash
+wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
+```
 
 ## Status
 
@@ -56,20 +76,26 @@ current. Point `CIRCUITJS1_DIR` at a different checkout if yours is elsewhere.
 | Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 303 unit + ~360 integration/composition, covering physics with hand-derived expectations, invariants, and per-element round-trips |
-| Browser front-end | loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
+| Tests | 599 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips) and 65 in `circuit-wasm` |
+| Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
+| Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
 
 ### Verified end to end
 
-The front-end's smoke test drives the real wasm build in a real browser and asserts
-behaviour rather than pixels: an example circuit loads from the served directory,
-the divider in `voltdivide.txt` reads 5 V / 7.5 V / 2.5 V at its taps, editing a
-resistor to `2k2` moves a node to 3.125 V, a `?ctz=` deep link round-trips through
-LZString, a circuit with an `o` line reports a scope whose plot buffer holds 635
-distinct sample values against the 2-3 Hz sine it is watching, and the scope
-settings panel's checkbox reaches the core as a flag bit. Run `node
-scripts/smoke.mjs` for the current list.
+Both front-ends' smoke tests drive the real wasm build in a real browser and assert
+behaviour rather than pixels. `web/`'s: an example circuit loads from the served
+directory, the divider in `voltdivide.txt` reads 5 V / 7.5 V / 2.5 V at its taps,
+editing a resistor to `2k2` moves a node to 3.125 V, a `?ctz=` deep link round-trips
+through LZString, a circuit with an `o` line reports a scope whose plot buffer holds
+635 distinct sample values against the 2-3 Hz sine it is watching, and the scope
+settings panel's checkbox reaches the core as a flag bit.
+
+`web-next/`'s adds what that panel made possible: the spectrum drawn for a 40 Hz
+source peaks at 39.7 Hz (one bin of the ring's resolution), the X-Y view accumulates
+a locus on both axes, the crosshair's time agrees with the simulation clock, and the
+measurement panel's row is the core's own text character for character. Run either
+`node scripts/smoke.mjs` for the current list.
 
 ## Fidelity to the original
 
@@ -138,9 +164,14 @@ Where the port *diverges*, it is deliberate and documented at the site:
 | `web/src/ui.ts` | menus, sidebar, gestures, status |
 | `web/src/dialogs.ts` | edit dialogs generated from the core's `editRows()` |
 | `web/src/scopes.ts` | scope-strip layout and trace drawing |
+| `web-next/src/lib/session.svelte.ts` | the modern front-end's state: the core handle, the frame loop, read-outs |
+| `web-next/src/components/ChartDock.svelte` | the docked chart panel, one card per strip column |
+| `web-next/src/components/ScopeChart.svelte` | one scope: time domain, spectrum, X-Y, crosshair |
+| `web-next/src/components/ProbePanel.svelte` | every measuring element with its live reading |
+| `web-next/src/lib/scopes.ts` | scope read-outs and the drawing maths (no framework) |
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for why it is shaped this way, and for
-what a macOS front-end needs.
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for why it is shaped this way, what the
+second front-end reuses and adds, and what a macOS front-end needs.
 
 ## License
 

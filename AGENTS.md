@@ -8,7 +8,9 @@ CircuitJS1（Paul Falstad / Iain Sharp 的电路仿真器）的 Rust 移植版�
 |---|---|
 | `crates/circuit-core/` | 仿真、文件格式、视图与编辑模型。无平台依赖，可编译到原生和 `wasm32-unknown-unknown` |
 | `crates/circuit-wasm/` | wasm-bindgen 绑定，把核心导出给 JavaScript |
-| `web/` | 网页界面（Vite + TypeScript + Canvas2D） |
+| `web/` | **参考前端**（Vite + TypeScript + Canvas2D）：核心行为在这里被端到端验证，也是新前端的迁移蓝本 |
+| `web-next/` | 新前端（Svelte 5 + Vite + TypeScript）：图表面板、测量面板、命令面板等 |
+| `scripts/` | 两个前端共用的资产同步脚本（`sync-assets.mjs --root <前端目录>`） |
 
 原 Java 项目在 **`../circuitjs1/`，是只读参考，不要修改它**（它有自己的 git 仓库）。
 
@@ -27,12 +29,20 @@ cargo run --release -p circuit-core --example corpus_report
 # wasm
 wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
-# 网页端
+# 网页端（参考前端）
 cd web && npm install
 npm run typecheck && npm run build
 npm run dev                           # http://localhost:5173
 node scripts/smoke.mjs                # 无头浏览器验收（Playwright）
+
+# 新前端
+cd web-next && npm install
+npm run typecheck                     # svelte-check
+npm run dev                           # http://localhost:5174
+node scripts/smoke.mjs                # 同一套做法的行为验收
 ```
+
+**两个前端共用 `web/pkg` 里的那一份 wasm 产物**（`web-next/vite.config.ts` 在 dev 时用中间件把 `/pkg/` 指过去，构建时复制）。改完 `crates/` 必须 `wasm-pack build` 一次，否则两个前端跑的还是旧核心。两个前端的 smoke 都必须绿：`web/` 的是契约，`web-next/` 的是新能力的验收。
 
 参考项目不在默认位置时，用 `CIRCUITJS1_DIR=<路径>` 指定。
 
@@ -47,7 +57,8 @@ node scripts/smoke.mjs                # 无头浏览器验收（Playwright）
 7. **新增文件必须带 GPL 头**（`// SPDX-License-Identifier: GPL-2.0-or-later` 加一行注明源自 CircuitJS1）。许可必须是 GPL-2.0-or-later，因为这是派生作品。
 8. **不要提交生成物**：`target/`、`web/pkg/`、`web/dist/`、`web/node_modules/`、`web/public/`（从原项目同步）、`web/screenshots/`。见根目录与 `web/.gitignore`。
 9. **改了行为或设计，同步更新** `README.md` / `ARCHITECTURE.md`。
-10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是下一版 UI 的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。
+10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是新前端的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。
+11. **`web-next/` 复用核心语义，不另起一套。** 命中测试、视图变换、选择、撤销、显示列表都在核心：新前端只做"回放显示列表 + 组织界面"，手势一律转成 `mouseDown`/`mouseDrag`/`mouseUp`/`wheel`/`key`。它需要的能力（频谱、游标、X-Y、测量读数、`selectElement`）都补在核心，两个前端共用；改核心接口时**两个前端的 smoke 都要跑**。
 
 ## 核心设计（改代码前必须理解）
 
@@ -148,6 +159,13 @@ assert_close(c.v(48, 32), 5.0, 1e-4, "divider midpoint");
 - **读画布像素要在应用自己的帧里读。** 在 `draw()` 末尾用 `this.ctx.getImageData` 记录，看到的是同一帧的真实内容；在帧外用 `getImageData`/截图会受合成时机影响，容易得出"环境问题"的错误结论。整屏填洋红再读回是最快的裁剪探针（`getImageData` 不受裁剪影响，因此"填了却读不到"就等于被裁掉了）。
 - **自动化浏览器能复现真 bug，别急着把不顺眼的观察归类成"环境噪音"。** 这次"画布不重绘"在 headless chromium、真实 Chrome、WebKit 上都能复现，是真 bug；正确反应是立刻去查上下文状态，而不是换环境继续试。
 - **示波器的自动量程要每帧推进，否则小信号只剩一条直线。** 原版在 `Scope.draw` 里每画一帧就把每个单位的 `scale` 减半、再按 2 的幂翻倍到刚好盖住窗口峰值（`calcPlotScale` + `draw()` 末尾的 `reduceRange` 循环）；移植里这一步是核心的 `Scope::advance_auto_scale()`，前端画条时必须每帧调 `scopeAdvanceScale(i)`，且要在读 `scopeInfo` **之前**。漏掉它就只会"只增不减"：信号比文件里的 scale 小、或者信号衰减之后，曲线就贴在面板中线（原版靠这个衰减自动跟随）。`o` 行里的 scale 写的就是当前自动量程，所以保存时会带上它——原版也如此。
+- **示波器的采样间隔是 `max_time_step`，不是 `timeStep()`。** 环形缓冲按 `max_time_step * speed` 推进（`Simulator::scopes_time_step`），而 `timeStep()` 是自适应步长，两者能差一个量级。`web-next` 的图表一开始用了后者，于是时间轴、网格和游标读数全都落在错的量级上。新接口 `scopeSampleInterval(i)` 就是为此存在的：优先用它。
+- **读示波器数据必须遵守帧序：`setScopeLayout` → `setScopeSpeed` → `scopeAdvanceScale` → 读。** `setScopeLayout` 在宽度变化时会重建并清空环形缓冲，`scopeAdvanceScale` 决定这一帧的比例尺；顺序错了就会用到上一帧的量程或过期数据。另外 `scopePlotData` 只给最近的 `min(rect.width, 点数)` 列，不是整个环。
+- **放置元件必须拖拽。** 原版（和移植）在 `mouseUp` 时用 `creation_failed()` 丢弃零尺寸元件（`x == x2 && y == y2`），导线还要求至少 32 单位。所以"点一下放一个"是不成立的，右键菜单的"在此处添加"必须自己给一个默认长度（`Session.addAt` 用 32 单位）。
+- **右键菜单的删除/剪切/复制作用在"选中的元素 **加上** 鼠标下那个元素"上**（原版 `willDelete = ce.isSelected() || ce.isMouseElm()`）。核心为此加了 `Editor::select_element(sim, i, additive)`，前端把上下文元素并进选区再跑普通命令，不必给每个元素做一套专用命令。
+- **`vite build` 只在构建时把 `web/pkg` 复制进 `dist/`。** 所以改完核心、只重建 `web/pkg` 就跑 `node web/scripts/smoke.mjs`（复用旧 `dist/`）测的仍是旧模块——必须走 `npm run smoke`（它会先 build）。这个坑真的骗过一次：读数"没变化"被当成"改动无害"。
+- **smoke 脚本的失败路径要关掉浏览器和静态服务器。** 断言失败只是设个错误码，但 selector 超时是抛异常：早先的 `main().catch(fail)` 不清理，于是 node 进程因为还开着 server 和 chromium 永远不退出，CI 里表现为"卡死"而不是"失败"。
+- **等异步载入要等"内容变了"，不能等 `count > 0`。** 点 Circuits 菜单载入电路是异步 fetch，旧文档仍然在屏上，"元素数 > 0"立刻成立；测试随后就在旧文档上跑，而新电路几毫秒后把它换掉。修法是先记下当前元素数，再等它变化。
 
 ## 与 Java 的已知偏离
 
