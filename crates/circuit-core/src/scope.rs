@@ -540,42 +540,102 @@ impl Scope {
         w.min(self.scope_point_count)
     }
 
-    /// Peak-to-peak statistics over the currently visible window.
-    pub fn stats(&self, plot_index: usize) -> Option<PlotStats> {
+    /// The columns the visible window covers, as `(first_column, width)`.
+    ///
+    /// The original's `ScopePlot.startIndex(w)` returns `ptr + scopePointCount
+    /// - w` and every one of its statistics walks `w = rect.width` columns from
+    /// there, i.e. the columns *before* the write pointer: `ptr` itself holds
+    /// the sample interval that is still being accumulated. Column `i` of the
+    /// window is `(first + i) & (scope_point_count - 1)`.
+    ///
+    /// The width is capped at the ring by [`Scope::visible_sample_count`], and
+    /// a scope whose GUI has not reported a layout at all reports the whole
+    /// ring — the same convention `plot_window` and the front ends use.
+    fn window_columns(&self, p: &ScopePlot) -> (usize, usize) {
+        let w = self.visible_sample_count().min(p.scope_point_count);
+        (p.ptr + p.scope_point_count - w, w)
+    }
+
+    /// The visible window's bounds for one plot — the window walk shared by the
+    /// original's `calcMaxAndMin` (for the `Max=`/`Min=` overlay and as the
+    /// mid-point the waveform statistics switch around) and `calcPlotScale`
+    /// (the auto range).
+    ///
+    /// The original aggregated over every visible plot of the same unit class;
+    /// `stats` is per plot, so this reads the one plot's own window. For the
+    /// single-plot scope both are the same numbers.
+    fn window_bounds(&self, plot_index: usize) -> Option<(f64, f64)> {
         let p = self.plots.get(plot_index)?;
-        if p.scope_point_count == 0 || p.min_values.len() != p.scope_point_count {
+        if p.scope_point_count == 0
+            || p.min_values.len() != p.scope_point_count
+            || p.max_values.len() != p.scope_point_count
+        {
             return None;
         }
-        let mut min = f64::INFINITY;
+        let mask = p.scope_point_count - 1;
+        let (first, w) = self.window_columns(p);
         let mut max = f64::NEG_INFINITY;
-        let mut sum = 0.0;
-        let mut sumsq = 0.0;
-        let mut n = 0usize;
-        let mut high = 0usize;
-        for i in 0..p.scope_point_count {
-            let t = (p.ptr + i) & (p.scope_point_count - 1);
-            let lo = p.min_values[t];
-            let hi = p.max_values[t];
-            min = min.min(lo);
-            max = max.max(hi);
-            let mean = (lo + hi) / 2.0;
-            sum += mean;
-            sumsq += mean * mean;
-            if mean > 0.0 {
-                high += 1;
+        let mut min = f64::INFINITY;
+        for i in 0..w {
+            let t = (first + i) & mask;
+            if p.max_values[t] > max {
+                max = p.max_values[t];
             }
-            n += 1;
+            if p.min_values[t] < min {
+                min = p.min_values[t];
+            }
         }
-        if n == 0 {
+        if w == 0 {
             return None;
         }
-        let mean = sum / n as f64;
+        Some((max, min))
+    }
+
+    /// Statistics over the scope's **visible window**, ported from the
+    /// original's `calcMaxAndMin`, `drawAverage`, `drawRMS`, `drawDutyCycle`
+    /// and `drawFrequency`.
+    ///
+    /// The window is the `rect.width` columns ending one before the write
+    /// pointer (see [`Scope::window_columns`]), not the whole ring. That is not
+    /// cosmetic: columns outside the window are samples the user cannot see,
+    /// and a slot that has never been written holds `0.0`, indistinguishable
+    /// from a real 0 V sample. Averaging the whole ring dragged every statistic
+    /// toward zero on a scope that had just been reset, and let stale samples
+    /// dictate the auto range.
+    ///
+    /// `max`/`min` are the window's bounds (`calcMaxAndMin`). `average`, `rms`
+    /// and `duty_cycle` come from the original's polarity state machine
+    /// (`drawAverage`/`drawRMS`/`drawDutyCycle`): leading zero columns are
+    /// skipped, the first half cycle is discarded, and the quantity is measured
+    /// over the last complete cycle the window holds. `frequency` is
+    /// `1/(period * max_time_step * speed)` from `drawFrequency`, with its
+    /// gates: periods of at least 12 columns, the first period discarded, one
+    /// period at least, and a period standard deviation of at most 2 columns.
+    ///
+    /// A quantity the original could not compute in the current window — no
+    /// complete cycle for the average/RMS/duty cycle, no measurable period for
+    /// the frequency — is returned as `0.0`. The original drew nothing in that
+    /// case, and a guess would be worse than a blank.
+    pub fn stats(&self, plot_index: usize, max_time_step: f64) -> Option<PlotStats> {
+        let (max, min) = self.window_bounds(plot_index)?;
+        let p = self.plots.get(plot_index)?;
+        let (first, w) = self.window_columns(p);
+        // `drawRMS`, `drawAverage` and `drawDutyCycle` all switch polarity
+        // around the mid-point of the window's bounds.
+        let mid = (max + min) / 2.0;
+        // `drawAverage` accumulates `m`; `drawRMS` the same loop accumulating
+        // `m*m` and taking the square root of the result.
+        let average = cycle_mean(p, first, w, mid, false).unwrap_or(0.0);
+        let rms = cycle_mean(p, first, w, mid, true)
+            .map(|m| m.sqrt())
+            .unwrap_or(0.0);
         Some(PlotStats {
             max,
             min,
-            average: mean,
-            rms: (sumsq / n as f64).sqrt(),
-            duty_cycle: high as f64 / n as f64,
+            average,
+            rms,
+            duty_cycle: cycle_duty(p, first, w, mid).unwrap_or(0.0),
+            frequency: window_frequency(p, first, w, max_time_step).unwrap_or(0.0),
         })
     }
 
@@ -593,6 +653,11 @@ impl Scope {
     /// window's peak that fits) while guaranteeing the scale is never left
     /// below that peak, so a rising trace cannot be clipped. `maxScale` pins
     /// the scale to the peak instead, and manual scale is left alone.
+    ///
+    /// The peak comes from the *visible window* (`calcPlotScale` walks the same
+    /// columns as the rest of the overlay), so samples the user cannot see —
+    /// including the never-written slots of a scope that was just added —
+    /// cannot dictate the range.
     pub fn advance_auto_scale(&mut self) {
         if self.manual_scale() || self.plots.is_empty() {
             return;
@@ -619,8 +684,19 @@ impl Scope {
             if u >= UNITS_COUNT {
                 continue;
             }
-            let Some(stats) = self.stats(i) else {
+            let Some((max, min)) = self.window_bounds(i) else {
                 continue;
+            };
+            // `calcPlotScale` reads only the window's bounds, so the
+            // cycle-gated quantities — which need a timestep this call does not
+            // have — are left at the "not available" value.
+            let stats = PlotStats {
+                max,
+                min,
+                average: 0.0,
+                rms: 0.0,
+                duty_cycle: 0.0,
+                frequency: 0.0,
             };
             calc_plot_scale(&stats, &mut self.scale[u], max_scale);
         }
@@ -842,9 +918,216 @@ impl Default for Scope {
 pub struct PlotStats {
     pub max: f64,
     pub min: f64,
+    /// Mean over the last complete cycle, or 0.0 when the visible window does
+    /// not hold one.
     pub average: f64,
     pub rms: f64,
+    /// Fraction of the period the signal spends high, or 0.0 when the visible
+    /// window does not hold a cycle.
     pub duty_cycle: f64,
+    /// Hz, or 0.0 when the visible window does not hold a measurable period.
+    pub frequency: f64,
+}
+
+/// The head of the original's `drawRMS`, `drawAverage` and `drawDutyCycle`:
+/// skip the leading zero columns and report the polarity of the first column
+/// that is not zero, together with the index the analysis starts at.
+///
+/// Those zeros are slots the scope has not written yet (a freshly added or
+/// reset scope), and skipping them is what keeps them out of the statistics.
+/// When the window is all zeros the index ends up at `w`, so the walk that
+/// follows does nothing at all.
+fn skip_leading_zeros(p: &ScopePlot, first: usize, w: usize, mid: f64) -> (i32, usize) {
+    let mask = p.scope_point_count - 1;
+    let mut state = -1;
+    let mut i = 0;
+    while i < w {
+        let v = p.max_values[(first + i) & mask];
+        if v != 0.0 {
+            if v > mid {
+                state = 1;
+            }
+            break;
+        }
+        i += 1;
+    }
+    (state, i)
+}
+
+/// The cycle walk `drawAverage` and `drawRMS` share — the two differ only in
+/// what they accumulate (`m` against `m*m`).
+///
+/// `state` is the signal's polarity, `first_state` the polarity the first
+/// complete cycle starts from, and `wave_count` the number of completed cycles.
+/// The mean is reset when the first cycle completes, so the returned value
+/// covers exactly the last whole cycle in the window. `None` means the window
+/// held fewer than two completed cycles: the original drew nothing then.
+fn cycle_mean(p: &ScopePlot, first: usize, w: usize, mid: f64, square: bool) -> Option<f64> {
+    let mask = p.scope_point_count - 1;
+    let (mut state, mut i) = skip_leading_zeros(p, first, w, mid);
+    // The original also re-assigns `firstState = state` when the first cycle
+    // completes, which cannot change it: that branch is only reached when the
+    // two are already equal.
+    let first_state = -state;
+    let mut start = i;
+    let mut end = 0;
+    let mut wave_count = 0;
+    let mut total = 0.0;
+    let mut cycle_total = 0.0;
+    while i < w {
+        let t = (first + i) & mask;
+        let (lo, hi) = (p.min_values[t], p.max_values[t]);
+        // Switching polarity: a column counts only once it lies entirely on the
+        // other side of the mid-point.
+        let switched = if state == 1 { hi < mid } else { lo > mid };
+        if switched {
+            state = -state;
+            if first_state == state {
+                if wave_count == 0 {
+                    start = i;
+                    total = 0.0;
+                }
+                wave_count += 1;
+                end = i;
+                cycle_total = total;
+            }
+        }
+        if wave_count > 0 {
+            let m = (lo + hi) / 2.0;
+            total += if square { m * m } else { m };
+        }
+        i += 1;
+    }
+    if wave_count > 1 && end > start {
+        Some(cycle_total / (end - start) as f64)
+    } else {
+        None
+    }
+}
+
+/// `drawDutyCycle`: the high time of the last complete cycle, as a fraction of
+/// that cycle (`0.25` for a 25% square wave).
+///
+/// The original's `firstState` is pinned to 1 rather than taken from the
+/// signal, and the duty length is measured from the falling edge of the
+/// previous cycle to the rising edge before it — which is why the two lengths
+/// it divides are recorded a cycle apart. `None` when the window held fewer
+/// than two completed cycles.
+fn cycle_duty(p: &ScopePlot, first: usize, w: usize, mid: f64) -> Option<f64> {
+    let mask = p.scope_point_count - 1;
+    let (mut state, mut i) = skip_leading_zeros(p, first, w, mid);
+    let first_state = 1;
+    let mut start = i;
+    let mut end = 0usize;
+    let mut wave_count = 0;
+    let mut duty_len = 0i64;
+    let mut middle = 0i64;
+    while i < w {
+        let t = (first + i) & mask;
+        let switched = if state == 1 {
+            p.max_values[t] < mid
+        } else {
+            p.min_values[t] > mid
+        };
+        if switched {
+            state = -state;
+            if first_state == state {
+                if wave_count == 0 {
+                    start = i;
+                    end = i;
+                } else {
+                    end = start;
+                    start = i;
+                    duty_len = end as i64 - middle;
+                }
+                wave_count += 1;
+            } else {
+                middle = i as i64;
+            }
+        }
+        i += 1;
+    }
+    // Both differences are negative for a signal that is high first, so their
+    // ratio is the high time over the period, as in the original.
+    if wave_count > 1 && end != start {
+        Some(duty_len as f64 / (end as i64 - start as i64) as f64)
+    } else {
+        None
+    }
+}
+
+/// `drawFrequency` over the visible window: how often the signal rises through
+/// a threshold derived from the window's mean, in Hz.
+///
+/// `None` when the original would not have shown a frequency at all: fewer than
+/// two detected periods (the first one is discarded because it may be cut short
+/// by the edge of the window), a period shorter than 12 columns (which cannot
+/// be resolved), or period lengths that vary by more than 2 columns — a noisier
+/// waveform has no single frequency to report.
+///
+/// The sampling interval is `max_time_step * scope_plot_speed`, so the period
+/// in columns converts to seconds through those two numbers. (The original read
+/// the scope's `speed`; the plot copies it, and a per-plot rate is what the
+/// sampling loop actually used.)
+fn window_frequency(p: &ScopePlot, first: usize, w: usize, max_time_step: f64) -> Option<f64> {
+    let mask = p.scope_point_count - 1;
+    // The baseline is the mean of the whole window — zeros included, as in the
+    // original, which does not skip them here.
+    let mut avg = 0.0;
+    for i in 0..w {
+        let t = (first + i) & mask;
+        avg += p.min_values[t] + p.max_values[t];
+    }
+    avg /= w as f64 * 2.0;
+    let thresh = avg * 0.05;
+    let mut state = 0;
+    let mut last_rise = 0;
+    let mut period_sum = 0.0;
+    let mut period_sq_sum = 0.0;
+    // -1 until a period has been recorded: the first one is skipped.
+    let mut period_count: i32 = -1;
+    for i in 0..w {
+        let t = (first + i) & mask;
+        let q = p.max_values[t] - avg;
+        let was = state;
+        if q < thresh {
+            state = 1;
+        } else if q > -thresh {
+            state = 2;
+        }
+        if state == 2 && was == 1 {
+            let period = (i - last_rise) as f64;
+            last_rise = i;
+            // Short periods cannot be counted properly.
+            if period < 12.0 {
+                continue;
+            }
+            if period_count >= 0 {
+                period_sum += period;
+                period_sq_sum += period * period;
+            }
+            period_count += 1;
+        }
+    }
+    if period_count < 1 {
+        return None;
+    }
+    let period = period_sum / period_count as f64;
+    let period_sq = period_sq_sum / period_count as f64;
+    // Rounding can leave the variance a hair below zero, which `sqrt` would
+    // turn into NaN; clamping only changes that case, where the original's
+    // comparison against the gate is false anyway.
+    let std_dev = (period_sq - period * period).max(0.0).sqrt();
+    if std_dev > 2.0 {
+        return None;
+    }
+    let hz = 1.0 / (period * max_time_step * p.scope_plot_speed as f64);
+    // A zero timestep or timebase leaves no frequency to report.
+    if hz.is_finite() {
+        Some(hz)
+    } else {
+        None
+    }
 }
 
 /// The original writes flags in decimal unless the flag value reaches the
@@ -1184,23 +1467,23 @@ mod tests {
     fn auto_scale_grows_in_powers_of_two_to_cover_the_peak() {
         // A window spanning -1..3 has a peak of 3, so 0.5 reaches 4:
         // 0.5 -> 1 -> 2 -> 4, and 4 >= 3.
-        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 4.0);
         // The peak is the largest absolute value, not the peak-to-peak range:
         // a window from -5 to 0.1 needs 8, not 0.64*4.
-        let stats = PlotStats { max: 0.1, min: -5.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let stats = PlotStats { max: 0.1, min: -5.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 8.0);
         // "Max scale" pins the scale to the peak instead of doubling past it.
-        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, true);
         assert_eq!(scale, 3.0);
         // A flat window leaves the scale alone (and never divides by zero).
-        let stats = PlotStats { max: 0.0, min: 0.0, average: 0.0, rms: 0.0, duty_cycle: 0.0 };
+        let stats = PlotStats { max: 0.0, min: 0.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
         let mut scale = 5.0;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 5.0);
@@ -1274,5 +1557,199 @@ mod tests {
         s.scale[UNITS_V as usize] = 5.0;
         s.advance_auto_scale();
         assert_eq!(s.scale[UNITS_V as usize], 5.0);
+    }
+
+    // ---- statistics over the visible window ----------------------------
+
+    /// Relative comparison with a clear failure message (the integration tests
+    /// have this in the harness; the unit tests carry their own copy).
+    #[track_caller]
+    fn assert_close(actual: f64, expected: f64, rel_tol: f64, what: &str) {
+        let denom = expected.abs().max(1e-30);
+        let err = (actual - expected).abs() / denom;
+        assert!(
+            err <= rel_tol,
+            "{what}: expected {expected} (rel tol {rel_tol}), got {actual} \
+             (relative error {err:e})"
+        );
+    }
+
+    /// Write `values` into a plot's ring one per column from `start_column` on,
+    /// with min and max equal — what `ScopePlot::time_step` leaves for a column
+    /// that saw a single sample.
+    fn fill_columns(p: &mut ScopePlot, start_column: usize, values: &[f64]) {
+        let mask = p.scope_point_count - 1;
+        for (k, v) in values.iter().enumerate() {
+            let t = (start_column + k) & mask;
+            p.min_values[t] = *v;
+            p.max_values[t] = *v;
+        }
+    }
+
+    /// A scope with one 256-column ring, 200 of them visible: the window is
+    /// columns `ptr - 200 .. ptr - 1`, so the 56 columns from `ptr` on are
+    /// behind it. That gap is the whole point — it is where stale samples and
+    /// never-written slots live.
+    fn windowed_scope(speed: i32) -> Scope {
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 200, 40, 0.0);
+        assert_eq!(s.scope_point_count, 256);
+        s.set_speed(speed, 0.0);
+        s
+    }
+
+    #[test]
+    fn a_sine_reports_rms_over_root_two_and_its_frequency() {
+        // 60 columns per period at 4 timesteps of 5 µs per column is
+        // 60 × 20 µs = 1.2 ms, i.e. 833⅓ Hz. The 200-column window holds 3⅓
+        // periods: one whole cycle for the RMS and average, and the frequency
+        // needs two measured periods (the first crossing only starts the
+        // count).
+        const MAX_TS: f64 = 5e-6;
+        const PERIOD: usize = 60;
+        let mut s = windowed_scope(4);
+        s.plots[0].ptr = 100;
+        // The window of a scope at ptr 100 is columns 156 .. 355 (mod 256), so
+        // writing from column 156 puts the oldest sample at window index 0.
+        let values: Vec<f64> = (0..200)
+            .map(|k| (2.0 * std::f64::consts::PI * k as f64 / PERIOD as f64).sin())
+            .collect();
+        fill_columns(&mut s.plots[0], 156, &values);
+
+        let st = s.stats(0, MAX_TS).expect("statistics");
+        assert_close(st.max, 1.0, 1e-9, "peak");
+        assert_close(st.min, -1.0, 1e-9, "trough");
+        // A sine of amplitude 1 has an RMS of 1/√2 = 0.7071 and a mean of 0,
+        // both over the last complete cycle (60 columns here).
+        assert_close(st.rms, 1.0 / 2.0f64.sqrt(), 1e-3, "sine RMS");
+        assert!(st.average.abs() < 1e-9, "sine average {}", st.average);
+        assert_close(st.frequency, 1.0 / (PERIOD as f64 * MAX_TS * 4.0), 0.02, "sine frequency");
+    }
+
+    #[test]
+    fn a_quarter_duty_square_wave_reports_a_quarter() {
+        const MAX_TS: f64 = 5e-6;
+        const PERIOD: usize = 80;
+        let mut s = windowed_scope(4);
+        s.plots[0].ptr = 100;
+        // High for 20 of every 80 columns — 25%.
+        let values: Vec<f64> = (0..200)
+            .map(|k| if k % PERIOD < 20 { 1.0 } else { -1.0 })
+            .collect();
+        fill_columns(&mut s.plots[0], 156, &values);
+
+        let st = s.stats(0, MAX_TS).expect("statistics");
+        assert_close(st.duty_cycle, 0.25, 1e-9, "duty cycle");
+        // The last whole cycle is 25% of 1 V and 75% of −1 V, so its mean is
+        // 0.25 − 0.75 = −0.5; every sample has magnitude 1, so the RMS is 1.
+        assert_close(st.average, -0.5, 1e-9, "average of a 25% square wave");
+        assert_close(st.rms, 1.0, 1e-9, "rms of a ±1 square wave");
+        // 80 columns of 20 µs is 1.6 ms, i.e. 625 Hz.
+        assert_close(st.frequency, 1.0 / (PERIOD as f64 * MAX_TS * 4.0), 1e-9, "frequency");
+    }
+
+    #[test]
+    fn statistics_ignore_columns_outside_the_visible_window() {
+        // The ring is 256 columns but only 200 are visible. A scope keeps
+        // whatever was written into the rest before the timebase moved, so it
+        // must not reach the statistics — the whole-ring walk did include it.
+        const MAX_TS: f64 = 5e-6;
+        let mut s = windowed_scope(4);
+        s.plots[0].ptr = 100;
+        // Stale samples in columns 100..155, which the window does not cover.
+        for i in 100..156 {
+            s.plots[0].min_values[i] = -1000.0;
+            s.plots[0].max_values[i] = 1000.0;
+        }
+        let values: Vec<f64> = (0..200)
+            .map(|k| (2.0 * std::f64::consts::PI * k as f64 / 60.0).sin())
+            .collect();
+        fill_columns(&mut s.plots[0], 156, &values);
+        // The stale columns really are populated; the assertions below would
+        // hold vacuously otherwise.
+        assert_eq!(s.plots[0].max_values[100], 1000.0);
+        assert_eq!(s.plots[0].min_values[155], -1000.0);
+
+        let st = s.stats(0, MAX_TS).expect("statistics");
+        assert_close(st.max, 1.0, 1e-9, "max ignores the stale ring");
+        assert_close(st.min, -1.0, 1e-9, "min ignores the stale ring");
+        assert_close(st.rms, 1.0 / 2.0f64.sqrt(), 1e-3, "rms ignores the stale ring");
+    }
+
+    #[test]
+    fn auto_scale_fits_the_visible_window_peak() {
+        let mut s = windowed_scope(1);
+        s.plots[0].ptr = 100;
+        for i in 100..156 {
+            s.plots[0].min_values[i] = -1000.0;
+            s.plots[0].max_values[i] = 1000.0;
+        }
+        fill_columns(&mut s.plots[0], 156, &[1.0; 200]);
+        s.scale[UNITS_V as usize] = 0.5;
+        s.advance_auto_scale();
+        // 0.5 decays to 0.25 and doubles back to 1 V — the window's peak.
+        // Counting the stale ±1000 V in would have asked for 1024.
+        assert_eq!(s.scale[UNITS_V as usize], 1.0);
+    }
+
+    #[test]
+    fn a_freshly_reset_scope_ignores_never_written_columns() {
+        // Part of the window is unwritten slots (they read 0.0, which cannot be
+        // told apart from a real 0 V sample) and the rest is a 2 V-offset sine:
+        // 2 + sin, 150 columns of a 62-column period, so 2.4 periods. The
+        // period avoids the sample grid on purpose: were the threshold to fall
+        // exactly on a sample (as it does for a 60-column period), a rounding
+        // difference would drop one column from the measured cycle.
+        const MAX_TS: f64 = 5e-6;
+        const PERIOD: usize = 62;
+        let mut s = windowed_scope(4);
+        s.plots[0].ptr = 150;
+        // The window is columns 206..255 (never written) and 0..149 (the
+        // signal), oldest first, so the zeros are the leading ones that the
+        // statistics skip.
+        let values: Vec<f64> = (0..150)
+            .map(|k| 2.0 + (2.0 * std::f64::consts::PI * k as f64 / PERIOD as f64).sin())
+            .collect();
+        fill_columns(&mut s.plots[0], 0, &values);
+        assert_eq!(
+            s.plots[0].max_values.iter().filter(|v| **v == 0.0).count(),
+            106,
+            "the rest of the ring is untouched"
+        );
+
+        let st = s.stats(0, MAX_TS).expect("statistics");
+        // One whole cycle of 2 + sin averages 2 exactly (the sine cancels over
+        // any whole period). Averaging the ring instead — the whole-ring walk —
+        // mixes in the 106 unwritten slots and gives ≈1.24.
+        assert_close(st.average, 2.0, 1e-6, "average over one cycle");
+        // Its RMS is √(2² + 1²/2) = √4.5: the DC term plus the sine's variance.
+        // Over the whole ring it would be √(150 × 4.5 / 256) ≈ 1.62.
+        assert_close(st.rms, 4.5f64.sqrt(), 1e-6, "rms over one cycle");
+        // The window's leading zeros also feed the frequency baseline, and the
+        // step from a zero into the first signal column counts as a rising
+        // crossing — so the period lengths here are skewed and the estimate is
+        // a few percent low. The dedicated tests pin the value; this pins that
+        // a partly-written window still yields one at all.
+        assert!(st.frequency > 0.0, "frequency {}", st.frequency);
+    }
+
+    #[test]
+    fn a_quantity_the_window_cannot_supply_comes_back_as_zero() {
+        // A DC level never crosses the mid-point, so the original's state
+        // machine never completes a cycle and its frequency finder never sees
+        // a rise. The original drew nothing for these; this returns 0.0 rather
+        // than a guess. Max and min need no cycle and stay real.
+        const MAX_TS: f64 = 5e-6;
+        let mut s = windowed_scope(4);
+        s.plots[0].ptr = 100;
+        fill_columns(&mut s.plots[0], 156, &[5.0; 200]);
+
+        let st = s.stats(0, MAX_TS).expect("statistics");
+        assert_close(st.max, 5.0, 1e-9, "max");
+        assert_close(st.min, 5.0, 1e-9, "min");
+        assert_eq!(st.average, 0.0, "no complete cycle to average");
+        assert_eq!(st.rms, 0.0, "no complete cycle to take an RMS of");
+        assert_eq!(st.duty_cycle, 0.0, "no complete cycle to measure a duty of");
+        assert_eq!(st.frequency, 0.0, "no measurable period");
     }
 }

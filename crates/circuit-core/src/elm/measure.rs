@@ -1910,7 +1910,7 @@ mod tests {
             let v = (i as f64 * 2.0 * std::f64::consts::PI / 128.0).sin();
             e.scope_apply_samples(&[v], t, max_ts);
         }
-        let stats = e.scope.stats(0).expect("stats");
+        let stats = e.scope.stats(0, max_ts).expect("stats");
         assert!(stats.max > 0.99, "max {}", stats.max);
         assert!(stats.min < -0.99, "min {}", stats.min);
     }

@@ -184,8 +184,9 @@ g 0 0 0 -16 0
 ///
 /// The plot buffer covers 128 pixels × 4 timesteps × 5 µs = 2.56 ms, which is
 /// exactly two periods at 781.25 Hz — so besides reaching ±1 V the mean of the
-/// window is zero. (Running a non-integral number of periods would leave the
-/// mean at `(1-cos(2*pi*n_periods))/(2*pi*n_periods)`, which is not a defect.)
+/// last complete cycle is zero. (Running a non-integral number of periods would
+/// leave the mean at `(1-cos(2*pi*n_periods))/(2*pi*n_periods)`, which is not a
+/// defect.)
 #[test]
 fn scope_element_captures_a_sine() {
     let mut c = Circuit::new("\
@@ -197,13 +198,44 @@ g 0 0 0 -16 0
     c.assert_clean();
     let sc = c.elm(ElmKind::Scope);
     let scope = c.sim.elms[sc].scope().expect("scope element");
-    let stats = scope.stats(0).expect("plot statistics");
+    let stats = scope
+        .stats(0, c.sim.st.max_time_step)
+        .expect("plot statistics");
     assert!(stats.max > 0.99, "max {}", stats.max);
     assert!(stats.min < -0.99, "min {}", stats.min);
-    // Two whole periods, so the mean of the window is ~0.
+    // Two whole periods, so the mean of the cycle is ~0.
     assert!(stats.average.abs() < 0.05, "average {}", stats.average);
     // The RMS of the sampled window is close to 1/√2 for a full period.
     assert_between(stats.rms, 0.60, 0.72, "scope RMS");
+    // The window holds only two rising crossings — one short of the two
+    // measured periods `drawFrequency` needs — so there is no frequency to
+    // report, and none is invented.
+    assert_eq!(stats.frequency, 0.0, "frequency from two crossings only");
+}
+
+/// A 1562.5 Hz sine watched by an undocked scope must report that frequency.
+///
+/// 1562.5 Hz has a 640 µs period, which at 4 timesteps of 5 µs per scope column
+/// is exactly 32 columns: the 128-column window holds four whole periods, so
+/// three period lengths are measured once the first crossing has started the
+/// count. `1/(32 × 20 µs)` = 1562.5 Hz, the source's own frequency.
+#[test]
+fn scope_element_reports_the_source_frequency() {
+    let mut c = Circuit::new("\
+v 0 0 0 32 0 1 1562.5 1 0 0 0.5
+g 0 0 0 -16 0
+403 64 64 192 128 0 0_4_0_4096_0.5_1_1_1
+");
+    c.run_for(0.005);
+    c.assert_clean();
+    let sc = c.elm(ElmKind::Scope);
+    let scope = c.sim.elms[sc].scope().expect("scope element");
+    let stats = scope
+        .stats(0, c.sim.st.max_time_step)
+        .expect("plot statistics");
+    assert_close(stats.frequency, 1562.5, 0.02, "scope frequency");
+    // Four whole periods of a sine: the RMS is 1/√2 whatever the frequency.
+    assert_between(stats.rms, 0.68, 0.72, "scope RMS");
 }
 
 #[test]

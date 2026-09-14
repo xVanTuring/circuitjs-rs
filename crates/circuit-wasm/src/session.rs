@@ -727,8 +727,17 @@ impl Session {
     }
 
     /// JSON for one plot's overlay statistics, or `null`.
+    ///
+    /// The statistics come from the scope's visible window, and the frequency
+    /// estimate needs the simulator's timestep to turn a period measured in
+    /// columns into seconds.
     pub fn scope_plot_stats(&self, i: usize, plot: usize) -> String {
-        let stats = self.sim.scopes.get(i).and_then(|s| s.stats(plot));
+        let max_time_step = self.sim.st.max_time_step;
+        let stats = self
+            .sim
+            .scopes
+            .get(i)
+            .and_then(|s| s.stats(plot, max_time_step));
         json::plot_stats(stats)
     }
 

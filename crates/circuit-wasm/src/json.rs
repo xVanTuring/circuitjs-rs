@@ -272,6 +272,7 @@ pub fn plot_stats(stats: Option<circuit_core::scope::PlotStats>) -> String {
             ("average", num(st.average)),
             ("rms", num(st.rms)),
             ("dutyCycle", num(st.duty_cycle)),
+            ("frequency", num(st.frequency)),
         ]),
     }
 }
@@ -377,13 +378,20 @@ mod tests {
     fn plot_stats_encode_or_are_null() {
         let sim = sim_with_scope();
         assert_eq!(plot_stats(None), "null");
-        let stats = sim.scopes[0].stats(0);
+        let stats = sim.scopes[0].stats(0, sim.st.max_time_step);
         let json = plot_stats(stats);
-        for key in ["\"max\"", "\"min\"", "\"average\"", "\"rms\"", "\"dutyCycle\""] {
+        for key in [
+            "\"max\"",
+            "\"min\"",
+            "\"average\"",
+            "\"rms\"",
+            "\"dutyCycle\"",
+            "\"frequency\"",
+        ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }
         // The plot index is honoured: there is no second plot.
-        assert!(sim.scopes[0].stats(1).is_none());
-        assert_eq!(plot_stats(sim.scopes[0].stats(1)), "null");
+        assert!(sim.scopes[0].stats(1, sim.st.max_time_step).is_none());
+        assert_eq!(plot_stats(sim.scopes[0].stats(1, sim.st.max_time_step)), "null");
     }
 }
