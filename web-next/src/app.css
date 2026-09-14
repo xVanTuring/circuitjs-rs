@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+   Part of circuitjs-rs, a derivative work of CircuitJS1
+   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp). */
+
+/* The dark instrument theme: one set of tokens, no framework. */
+:root {
+  color-scheme: dark;
+
+  --bg: #0a0e13;
+  --bg-panel: #111823;
+  --bg-elevated: #17202d;
+  --bg-hover: #1e2a3a;
+  --border: #223044;
+  --border-strong: #33455c;
+
+  --text: #e8eef6;
+  --text-dim: #94a6bb;
+  --text-faint: #64778d;
+
+  --accent: #58a6ff;
+  --accent-dim: #2b6cb0;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --bad: #f85149;
+
+  --radius: 6px;
+  --radius-lg: 10px;
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

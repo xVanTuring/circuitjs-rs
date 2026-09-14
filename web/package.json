@@ -6,15 +6,15 @@
   "description": "Browser front-end for the circuit-core Rust/WebAssembly port of CircuitJS1",
   "type": "module",
   "scripts": {
-    "assets": "node scripts/sync-assets.mjs",
-    "predev": "node scripts/sync-assets.mjs",
+    "assets": "node ../scripts/sync-assets.mjs --root web",
+    "predev": "node ../scripts/sync-assets.mjs --root web",
     "dev": "vite",
-    "prebuild": "node scripts/sync-assets.mjs",
+    "prebuild": "node ../scripts/sync-assets.mjs --root web",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.mjs",
-    "presmoke": "node scripts/sync-assets.mjs && vite build"
+    "presmoke": "node ../scripts/sync-assets.mjs --root web && vite build"
   },
   "devDependencies": {
     "@types/node": "^26.5.1",

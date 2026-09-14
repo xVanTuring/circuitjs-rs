@@ -1,0 +1,12 @@
+# Outputs and generated copies. `public/circuits/` and `public/setuplist.txt` are
+# copied out of the Java reference checkout by ../scripts/sync-assets.mjs (shared
+# with the other front-end) on every dev/build; `pkg/` is the wasm-pack output and
+# is normally left absent here because this front-end serves the module built into
+# `../web/pkg` (see vite.config.ts). All of them are reproducible.
+node_modules/
+dist/
+pkg/
+screenshots/
+public/circuits/
+public/setuplist.txt
+public/.sync-stamp.json
