@@ -389,6 +389,76 @@ async function main() {
   const fromText = await page.evaluate(() => window.__sim.sim.elementCount());
   check('?cct= loads an inline circuit', fromText === 7, `${fromText} elements`);
 
+  // ---- Arduino serial console ----------------------------------------------
+  // This front-end had no window into a sketch at all: a board's USART output
+  // went nowhere. The examples under `assets/arduino/` are the project's own
+  // (synced in beside the reference's circuits), and they are the shortest way
+  // to exercise the whole path — menu entry, circuit, firmware, console.
+  //
+  // The mock back-end re-implements the core's API subset and has no Arduino
+  // in it, so the panel has nothing to attach to there; `SerialConsole` checks
+  // for the same methods and stays out of the way.
+  const hasArduino = await page.evaluate(() => typeof window.__sim.sim.takeArduinoSerial === 'function');
+  if (!hasArduino) {
+    process.stdout.write('skip  Arduino console: this back-end has no Arduino API\n');
+  } else {
+    await open('startCircuit=arduino-serial-echo.txt');
+    await page.waitForSelector('[data-testid="serial-out"]', { timeout: 15000 });
+    const consolePanel = await page.evaluate(() => {
+      const out = document.querySelector('[data-testid="serial-out"]');
+      return {
+        boards: document.querySelectorAll('.console-board').length,
+        firmware: document.querySelector('.console-firmware')?.textContent ?? '',
+        out: out?.textContent ?? '',
+      };
+    });
+    check(
+      'the example loads with a console panel for its board',
+      consolePanel.boards === 1 && /\d+ bytes/.test(consolePanel.firmware),
+      `${consolePanel.boards} board(s), firmware "${consolePanel.firmware}"`,
+    );
+
+    // `Serial.begin(9600)` is 16_640 cycles a frame, so the 53-character
+    // greeting is ~110 timesteps of firmware and half a second here. Wait for
+    // the closing newline rather than the words: the panel drains a frame at a
+    // time, so the last character of a line is its own frame and arrives one
+    // frame later.
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="serial-out"]')?.textContent ?? '').endsWith('press Enter.\n'),
+      null,
+      { timeout: 20000 },
+    );
+    const greeting = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+    check(
+      'the console shows what the sketch printed',
+      greeting === 'Hello from the circuit!\nType a line and press Enter.\n',
+      JSON.stringify(greeting),
+    );
+
+    // Typing a line hands it to the sketch, which echoes it back and answers
+    // the newline. This is the other half of the console: the input box.
+    await page.fill('[data-testid="serial-input"]', 'ping');
+    await page.press('[data-testid="serial-input"]', 'Enter');
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="serial-out"]')?.textContent ?? '').endsWith('came back\n'),
+      null,
+      { timeout: 20000 },
+    );
+    const echoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+    check(
+      'the sketch echoes a line typed into the console',
+      echoed.endsWith('ping  <- your line came back\n'),
+      JSON.stringify(echoed.slice(-40)),
+    );
+
+    // The panel belongs to the boards in the document, so a circuit without
+    // one must not keep the height it was taking.
+    await open('startCircuit=555int.txt');
+    await page.waitForTimeout(600);
+    const withoutBoard = await page.evaluate(() => document.querySelectorAll('.console-board').length);
+    check('a circuit without a board has no console', withoutBoard === 0, `${withoutBoard} board(s)`);
+  }
+
   // Back to a known state for the screenshot.
   await open('startCircuit=555int.txt');
 

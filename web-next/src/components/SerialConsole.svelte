@@ -35,6 +35,17 @@
   /** Characters of log kept per board: a sketch may print without bound. */
   const LOG_LIMIT = 8000;
 
+  /**
+   * What to show for what the sketch sent. The Arduino core's `println` ends a
+   * line with CRLF and a console shows one line break for the two, as a
+   * terminal does; a lone CR (a line overwriting itself) has nothing to
+   * overwrite here, because this log only ever appends. `web/`'s console does
+   * the same, so the two front-ends show a sketch the same way.
+   */
+  function printable(text: string): string {
+    return text.replace(/\r/g, '');
+  }
+
   let boards = $state<Board[]>([]);
   let drafts = $state<Record<number, string>>({});
   let frame = 0;
@@ -71,7 +82,7 @@
     if (sim?.takeArduinoSerial === undefined) return;
     let changed = false;
     const next = boards.map((b) => {
-      const chunk = sim.takeArduinoSerial?.(b.index) ?? '';
+      const chunk = printable(sim.takeArduinoSerial?.(b.index) ?? '');
       const firmware = sim.arduinoFirmware?.(b.index) ?? '';
       if (chunk.length === 0 && firmware === b.firmware) return b;
       changed = true;

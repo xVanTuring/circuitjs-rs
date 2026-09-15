@@ -90,6 +90,23 @@ export interface SimLike {
   setScopePosition(i: number, position: number): void;
   setScopeSelected(i: number, selected: boolean): void;
   scopeSelected(): number;
+  /**
+   * The Arduino element's host API (`crates/circuit-wasm`). Optional, like the
+   * scope block above: an older `pkg/` without them still loads, and the
+   * serial console then has nothing to talk to and stays out of the way.
+   *
+   * The core captures USART0, so a sketch's console is a drain-and-feed pair —
+   * `takeArduinoSerial` hands out what it printed since the last call, and
+   * `arduinoSerialInput` is what the keyboard typed. `uploadArduinoHex` takes
+   * Intel HEX (what the Arduino IDE produces) and returns an error message,
+   * empty when the upload was accepted.
+   */
+  takeArduinoSerial?(index: number): string;
+  arduinoFirmware?(index: number): string;
+  arduinoSerialInput?(index: number, text: string): void;
+  uploadArduinoHex?(index: number, hex: string): string;
+  /** Put an element in the selection, as clicking it does. */
+  selectElement?(index: number, additive: boolean): void;
 }
 
 /** Modifier bits accepted by `mouseDown` and `key`. */

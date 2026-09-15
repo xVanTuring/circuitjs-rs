@@ -19,6 +19,7 @@ import { t } from './i18n';
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from './lzstring';
 import { TextMeasurer, replay, viewTransform } from './renderer';
 import { drawScopeStrip, openScopeSettings, probeScopes, scopeAt, settingsWheelAt, type ScopeAdapter } from './scopes';
+import { SerialConsole } from './serial-console';
 import {
   MOD_ALT,
   MOD_CTRL,
@@ -103,6 +104,7 @@ export class CircuitApp {
   private lastScopeCount = -1;
   private scopeProbeAge = 1000;
   private stripFraction = 0;
+  private console: SerialConsole;
   private setupItems: CircuitEntry[] | null = null;
   private messages: string[] = [];
   private readyFlag = false;
@@ -142,16 +144,26 @@ export class CircuitApp {
     body.className = 'app-body';
     root.appendChild(body);
 
+    // The canvas column: the serial console sits under the canvas rather than
+    // beside it, because a sketch's output needs the width the 166 px sidebar
+    // does not have. It takes no height at all until a board is in the circuit.
+    const main = document.createElement('div');
+    main.className = 'app-main';
+    body.appendChild(main);
+
     this.wrap = document.createElement('div');
     this.wrap.className = 'canvas-wrap';
     this.canvas = document.createElement('canvas');
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', 'circuit');
     this.wrap.appendChild(this.canvas);
-    body.appendChild(this.wrap);
+    main.appendChild(this.wrap);
     const ctx = this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas2D is unavailable in this browser');
     this.ctx = ctx;
+
+    this.console = new SerialConsole(cfg.sim);
+    if (this.console.element) main.appendChild(this.console.element);
 
     this.sidebar = document.createElement('div');
     this.sidebar.className = 'sidebar';
@@ -229,6 +241,15 @@ export class CircuitApp {
     // and power multipliers from the frame time here, and those follow the
     // sliders even when the simulation is stopped.
     this.sim.run(elapsed);
+    // After the run, so a sketch's output for this frame is already in the
+    // core's buffer; before the draw, so the panel and the canvas agree. A
+    // console that just appeared has taken canvas height away, exactly like
+    // the scope strip does: the viewport has to follow before the circuit is
+    // re-framed, or it is fitted into a canvas that is about to shrink.
+    if (this.console.refresh()) {
+      this.resize();
+      this.sim.zoomToFit();
+    }
     this.draw();
     if (this.pendingText) {
       this.lastGoodText = this.pendingText.text;
@@ -1002,6 +1023,9 @@ export class CircuitApp {
     // Held until a frame draws successfully, so a circuit that crashes the
     // renderer is never the one recovery restores.
     this.pendingText = { text, label: name };
+    // Element indices are positions in the new list, so any console attached
+    // to the old boards belongs to elements that no longer exist.
+    this.console.reset();
     this.syncSidebar();
     this.setStatus(
       skipped === 0 ? `${name || 'circuit'} loaded` : `${name || 'circuit'}: ${skipped} element line(s) skipped`,
