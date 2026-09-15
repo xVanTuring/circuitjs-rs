@@ -91,6 +91,18 @@ pub const VEC_TIMER1_OVF: u32 = 13;
 pub const VEC_TIMER0_COMPA: u32 = 14;
 pub const VEC_TIMER0_COMPB: u32 = 15;
 pub const VEC_TIMER0_OVF: u32 = 16;
+pub const VEC_SPI_STC: u32 = 17;
+pub const VEC_USART_RX: u32 = 18;
+pub const VEC_USART_UDRE: u32 = 19;
+pub const VEC_USART_TX: u32 = 20;
+pub const VEC_ADC: u32 = 21;
+pub const VEC_EE_READY: u32 = 22;
+pub const VEC_ANALOG_COMP: u32 = 23;
+pub const VEC_TWI: u32 = 24;
+pub const VEC_SPM_READY: u32 = 25;
+pub const VEC_PCINT0: u32 = 3;
+pub const VEC_PCINT1: u32 = 4;
+pub const VEC_PCINT2: u32 = 5;
 
 /// Power-on stack pointer: the top of SRAM.
 pub const SP_RESET: usize = DATA_END - 1;
@@ -121,6 +133,14 @@ pub struct Avr {
     t0: TimerState,
     t1: TimerState,
     t2: TimerState,
+    /// The analog-to-digital conversion in flight, if any.
+    adc: AdcState,
+    /// Voltages the host presents to the ADC: AVcc, the AREF pin, and the
+    /// eight single-ended channels. The element refreshes them every
+    /// timestep, the same way `sync_pins` refreshes the digital inputs.
+    adc_vcc: f64,
+    adc_aref: f64,
+    adc_pins: [f64; 8],
 }
 
 impl Default for Avr {
@@ -140,6 +160,10 @@ impl Avr {
             t0: TimerState::initial(),
             t1: TimerState::initial(),
             t2: TimerState::initial(),
+            adc: AdcState::default(),
+            adc_vcc: DEFAULT_AVCC,
+            adc_aref: DEFAULT_AVCC,
+            adc_pins: [0.0; 8],
         }
     }
 
@@ -154,6 +178,7 @@ impl Avr {
         self.t0 = TimerState::initial();
         self.t1 = TimerState::initial();
         self.t2 = TimerState::initial();
+        self.adc = AdcState::default();
     }
 
     pub fn flash(&self) -> &[u16] {
@@ -186,6 +211,50 @@ impl Avr {
     /// voltages; `IN`/`LDS`/bit-tests then observe them.
     pub fn sync_pins(&mut self, port: usize, bits: u8) {
         self.data[DATA_PIN[port & 3]] = bits;
+    }
+
+    /// Record the voltages the outside world presents to the ADC: AVcc, the
+    /// AREF pin, and channels 0..7 (A0..A5 on the Uno; 6 and 7 are not
+    /// bonded). The element calls this once per timestep alongside
+    /// [`Avr::sync_pins`].
+    pub fn set_adc_inputs(&mut self, vcc: f64, aref: f64, pins: [f64; 8]) {
+        self.adc_vcc = vcc;
+        self.adc_aref = aref;
+        self.adc_pins = pins;
+    }
+
+    /// The reference voltage `ADMUX` selects: the AREF pin, AVcc, or the
+    /// internal 1.1 V bandgap.
+    fn adc_reference(&self, admux: u8) -> f64 {
+        match admux & REFS_MASK {
+            0x00 => self.adc_aref,
+            0x40 => self.adc_vcc,
+            _ => BANDGAP_V, // 0b11 is the bandgap; 0b10 is reserved on this part
+        }
+    }
+
+    /// The voltage on the channel `ADMUX` selects. The temperature sensor
+    /// and the reserved channels are not sampled and read as ground.
+    fn adc_channel_volts(&self, admux: u8) -> f64 {
+        match admux & MUX_MASK {
+            0..=7 => self.adc_pins[(admux & MUX_MASK) as usize],
+            0x0E => BANDGAP_V, // the 1.1 V bandgap can measure itself
+            _ => 0.0,          // GND, and the channels this model does not sample
+        }
+    }
+
+    /// Latch everything a conversion needs when it starts: the cycle it
+    /// began, the voltage the sample-and-hold takes, and the reference and
+    /// result format the firmware had selected — the hardware fixes all of
+    /// those at the start, not at the end.
+    fn latched_conversion(&self) -> AdcState {
+        let admux = self.read_data(ADMUX);
+        AdcState {
+            conv_start: Some(self.cycles),
+            sample: self.adc_channel_volts(admux),
+            vref: self.adc_reference(admux),
+            adlar: admux & ADLAR != 0,
+        }
     }
 
     pub fn flag(&self, bit: u8) -> bool {
@@ -235,6 +304,25 @@ impl Avr {
         // Timer interrupt flags are write-one-to-clear.
         if addr == TIMER0.tifr || addr == TIMER1.tifr || addr == TIMER2.tifr {
             self.data[addr] &= !value;
+            return;
+        }
+        // ADCSRA mixes plain bits, a write-one-to-clear flag and the ADSC
+        // start request, which stays set until the conversion finishes.
+        if addr == ADCSRA {
+            let plain = ADEN | ADATE | ADIE | ADPS_MASK;
+            let mut cur = (self.data[ADCSRA] & !plain) | (value & plain);
+            if value & ADIF != 0 {
+                cur &= !ADIF;
+            }
+            if self.adc.conv_start.is_some() {
+                cur |= ADSC; // a start request while busy is ignored
+            } else if value & ADSC != 0 && cur & ADEN != 0 {
+                self.adc = self.latched_conversion();
+                cur |= ADSC;
+            } else {
+                cur &= !ADSC;
+            }
+            self.data[ADCSRA] = cur;
             return;
         }
         // The 16-bit timer's registers are written high byte first; the value
@@ -1059,7 +1147,7 @@ impl Avr {
 
         self.pc = pc as u16;
         self.cycles += cycles as u64;
-        self.tick_timers();
+        self.tick_peripherals();
         cycles
     }
 
@@ -1095,7 +1183,15 @@ impl Avr {
     /// a timer's flag stays set until something clears it — so this re-reads
     /// the flags rather than latching anything.
     fn interrupt_vector(&self) -> Option<u32> {
-        (1..=N_VECTORS).find(|&v| self.pending & (1 << v) != 0 || self.timer_irq(v))
+        (1..=N_VECTORS).find(|&v| self.pending & (1 << v) != 0 || self.peripheral_irq(v))
+    }
+
+    /// Is the peripheral watching vector `v` asserting (flag set and
+    /// enabled)? Peripherals are level-based: a flag stays set until
+    /// something clears it, so this re-reads the registers instead of
+    /// latching anything.
+    fn peripheral_irq(&self, v: u32) -> bool {
+        self.timer_irq(v) || self.adc_irq(v)
     }
 
     /// Is the timer line watching vector `v` asserting (flag set and enabled)?
@@ -1106,21 +1202,74 @@ impl Avr {
         self.read_data(tifr) & mask != 0 && self.read_data(timsk) & mask != 0
     }
 
+    /// The ADC requests service when its conversion-complete flag is set and
+    /// the firmware enabled the interrupt.
+    fn adc_irq(&self, v: u32) -> bool {
+        v == VEC_ADC && {
+            let sra = self.read_data(ADCSRA);
+            sra & ADIF != 0 && sra & ADIE != 0
+        }
+    }
+
     /// Entering a peripheral vector clears the flag that raised it, as the
     /// hardware does; an externally raised line comes out of the mask.
     fn clear_irq_source(&mut self, v: u32) {
         if let Some((tifr, _, mask)) = timer_irq_flag(v) {
             self.write_data(tifr, mask);
         }
+        // ADIF is write-one-to-clear; entering the vector clears it for us.
+        if v == VEC_ADC {
+            self.data[ADCSRA] &= !ADIF;
+        }
         self.pending &= !(1u32 << v);
     }
 
-    /// Advance every timer over the cycles the last instruction consumed.
-    fn tick_timers(&mut self) {
+    /// Advance every peripheral that runs off the CPU clock over the cycles
+    /// the last instruction consumed.
+    fn tick_peripherals(&mut self) {
         let now = self.cycles;
         tick8(&mut self.data, &mut self.t0, &TIMER0, now);
         tick16(&mut self.data, &mut self.t1, &TIMER1, now);
         tick8(&mut self.data, &mut self.t2, &TIMER2, now);
+        self.tick_adc();
+    }
+
+    /// Finish an ADC conversion whose thirteen ADC clocks have elapsed.
+    fn tick_adc(&mut self) {
+        let Some(start) = self.adc.conv_start else {
+            return;
+        };
+        // ADPS selects the ADC clock: the datasheet's table is 2, 2, 4, 8,
+        // 16, 32, 64, 128 for values 0..7. Thirteen clocks per conversion.
+        let div = match self.read_data(ADCSRA) & ADPS_MASK {
+            0 | 1 => 2,
+            2 => 4,
+            3 => 8,
+            4 => 16,
+            5 => 32,
+            6 => 64,
+            _ => 128,
+        };
+        if self.cycles.wrapping_sub(start) < ADC_CLOCKS * div {
+            return;
+        }
+        // The datasheet's transfer function: Vin = (code + 0.5) / 1024 *
+        // Vref, so code = floor(Vin / Vref * 1024), saturating at full
+        // scale. An absent reference cannot convert anything.
+        let code = if self.adc.vref < MIN_VREF {
+            0
+        } else {
+            ((self.adc.sample / self.adc.vref) * 1024.0).clamp(0.0, 1023.0) as u16
+        };
+        if self.adc.adlar {
+            self.data[ADCL] = (code << 6) as u8; // left adjusted: bits 9:2 in ADCH
+            self.data[ADCH] = (code >> 2) as u8;
+        } else {
+            self.data[ADCL] = code as u8;
+            self.data[ADCH] = (code >> 8) as u8;
+        }
+        self.data[ADCSRA] = (self.data[ADCSRA] & !ADSC) | ADIF;
+        self.adc.conv_start = None;
     }
 
     /// The level a pin is actually driven to, port latch or timer compare
@@ -1572,6 +1721,57 @@ fn tick16(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs16, now: 
 }
 
 // ---------------------------------------------------------------------------
+// Analog-to-digital converter
+// ---------------------------------------------------------------------------
+
+/// ADC registers, data addresses (ATmega328P).
+pub const ADCL: usize = 0x78;
+pub const ADCH: usize = 0x79;
+pub const ADCSRA: usize = 0x7A;
+pub const ADMUX: usize = 0x7C;
+
+/// `ADCSRA` bits.
+const ADEN: u8 = 1 << 7;
+const ADSC: u8 = 1 << 6;
+const ADATE: u8 = 1 << 5;
+const ADIF: u8 = 1 << 4;
+const ADIE: u8 = 1 << 3;
+const ADPS_MASK: u8 = 0x07;
+
+/// `ADMUX` bits.
+const REFS_MASK: u8 = 0xC0;
+const ADLAR: u8 = 1 << 5;
+const MUX_MASK: u8 = 0x0F;
+
+/// One conversion takes thirteen ADC clocks; `ADPS` divides the CPU clock
+/// down to the ADC clock. (The first conversion after ADEN takes 25, which
+/// no sketch measures; the model always uses 13.)
+const ADC_CLOCKS: u64 = 13;
+
+/// Below this a reference is treated as unpowered: dividing by it would be
+/// meaningless and a real converter would produce garbage.
+const MIN_VREF: f64 = 0.05;
+
+/// Default AVcc/AREF when no host has spoken: the board's logic level.
+const DEFAULT_AVCC: f64 = 5.0;
+
+/// The internal reference and bandgap channel, 1.1 V on the 328P.
+const BANDGAP_V: f64 = 1.1;
+
+/// The conversion in flight and the state the hardware latched at its start.
+#[derive(Clone, Copy, Default)]
+struct AdcState {
+    /// CPU cycle the running conversion began, if one is in flight.
+    conv_start: Option<u64>,
+    /// Voltage held by the sample-and-hold.
+    sample: f64,
+    /// Reference selected at the start.
+    vref: f64,
+    /// Whether the result is left adjusted (`ADLAR`).
+    adlar: bool,
+}
+
+// ---------------------------------------------------------------------------
 // Intel HEX
 // ---------------------------------------------------------------------------
 
@@ -1819,10 +2019,6 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     }
     Some(out)
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -2531,6 +2727,129 @@ mod tests {
         avr.write_data(TIMER0.ocr_b, 0);
         avr.run(10);
         assert!(avr.pin_level(2, 5), "the port latch still drives the pin");
+    }
+
+    // ---- ADC ---------------------------------------------------------------
+
+    /// Set up a conversion on `admux` and start it; `nops()` burns the cycles.
+    fn start_conversion(avr: &mut Avr, admux: u8, adps: u8) {
+        avr.write_data(ADMUX, admux);
+        avr.write_data(ADCSRA, ADEN | adps);
+        avr.write_data(ADCSRA, ADEN | adps | ADSC);
+    }
+
+    #[test]
+    fn adc_converts_a_quarter_scale_input_to_256() {
+        // AVcc as the reference (REFS = 01), channel 0, prescaler /128: one
+        // conversion is 13 ADC clocks of 128 CPU cycles = 1664 cycles.
+        // 1.25 V / 5 V * 1024 = 256 = 0x0100.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [1.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0x40, 7);
+        avr.run(1663);
+        assert_eq!(avr.read_data(ADCSRA) & ADSC, ADSC, "still converting at 1663 cycles");
+        assert_eq!(avr.read_data(ADCSRA) & ADIF, 0, "no result yet");
+        avr.run(1);
+        assert_eq!(avr.read_data(ADCL), 0x00, "low byte of 256");
+        assert_eq!(avr.read_data(ADCH), 0x01, "high byte of 256");
+        assert_eq!(avr.read_data(ADCSRA) & ADSC, 0, "ADSC clears when the result lands");
+        assert_eq!(avr.read_data(ADCSRA) & ADIF, ADIF, "completion raises the flag");
+    }
+
+    #[test]
+    fn adc_saturates_at_both_ends_of_the_range() {
+        // The datasheet's transfer function, code = floor(Vin / Vref * 1024),
+        // saturates at 1023; a floating channel sits at 0.
+        for (volts, code) in [(0.0, 0x0000u16), (5.0, 0x03FF), (6.0, 0x03FF)] {
+            let mut avr = nops();
+            avr.set_adc_inputs(5.0, 5.0, [volts, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            start_conversion(&mut avr, 0x40, 7);
+            avr.run(1664);
+            let got = u16::from(avr.read_data(ADCL)) | (u16::from(avr.read_data(ADCH)) << 8);
+            assert_eq!(got, code, "{volts} V against a 5 V reference");
+        }
+    }
+
+    #[test]
+    fn adc_reference_and_channel_are_both_selectable() {
+        // REFS = 11 is the internal 1.1 V bandgap: 0.55 V is half scale, and
+        // channel 14 (the bandgap itself) measures full scale against it.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0xC0, 7);
+        avr.run(1664);
+        assert_eq!(u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)), 512);
+
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [0.0; 8]);
+        start_conversion(&mut avr, 0xCE, 7); // MUX 14 = the 1.1 V bandgap
+        avr.run(1664);
+        assert_eq!(u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)), 1023);
+
+        // The AREF pin is the third reference source (REFS = 00); with
+        // nothing wired to it there is no reference and no conversion.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 0.0, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0x00, 7);
+        avr.run(1664);
+        assert_eq!(avr.read_data(ADCH), 0, "an unpowered AREF cannot convert");
+    }
+
+    #[test]
+    fn adc_left_adjust_moves_the_high_bits_into_adch() {
+        // ADLAR: ADCH holds result bits 9:2 and ADCL holds bits 1:0 in its
+        // top two bits. 0.5 V / 5 V * 1024 = 102 = 0b0001100110, so ADCH =
+        // 102 >> 2 = 25 and ADCL = (102 & 3) << 6 = 128.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0x40 | ADLAR, 7);
+        avr.run(1664);
+        assert_eq!(avr.read_data(ADCH), 25);
+        assert_eq!(avr.read_data(ADCL), 128);
+    }
+
+    #[test]
+    fn the_adc_prescaler_divides_the_conversion_time() {
+        // ADPS = 3 is /8, so 13 clocks are 104 CPU cycles.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0x40, 3);
+        avr.run(103);
+        assert_eq!(avr.read_data(ADCSRA) & ADSC, ADSC, "busy at 103 cycles");
+        avr.run(1);
+        assert_eq!(avr.read_data(ADCH), 0x02, "512 at 104 cycles");
+    }
+
+    #[test]
+    fn adc_completion_raises_its_interrupt() {
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        avr.write_data(ADMUX, 0x40);
+        avr.write_data(ADCSRA, ADEN | ADIE | 7);
+        avr.write_data(SREG, F_I);
+        avr.write_data(ADCSRA, ADEN | ADIE | ADSC | 7);
+        avr.run(1664);
+        assert_eq!(avr.read_data(ADCSRA) & ADIF, ADIF, "the conversion finished");
+        avr.run(4);
+        // _VECTOR(21) is the ADC: word 2 * 21 = 42.
+        assert_eq!(avr.pc, 42, "the ADC vector was taken");
+        assert!(!avr.flag(F_I), "taking the interrupt cleared I");
+        assert_eq!(avr.read_data(ADCSRA) & ADIF, 0, "entering the vector cleared the flag");
+    }
+
+    #[test]
+    fn a_start_request_during_a_conversion_is_ignored() {
+        // The hardware does not restart a conversion that is already
+        // running, so the result still lands 1664 cycles after the first
+        // request even if the firmware writes ADSC again.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        start_conversion(&mut avr, 0x40, 7);
+        avr.run(100);
+        avr.write_data(ADCSRA, ADEN | 7 | ADSC);
+        avr.run(1564);
+        assert_eq!(avr.read_data(ADCSRA) & ADSC, 0, "done at 1664, not at 1764");
+        assert_eq!(avr.read_data(ADCH), 0x02);
     }
 
     // ---- HEX + base64 ------------------------------------------------------

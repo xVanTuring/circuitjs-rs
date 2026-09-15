@@ -1,0 +1,7 @@
+void setup() {
+  DDRB = 0x3F;   // D8..D13 as outputs
+}
+
+void loop() {
+  PORTB = analogRead(A0) & 0x3F;
+}

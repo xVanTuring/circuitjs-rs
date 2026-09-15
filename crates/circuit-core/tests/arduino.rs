@@ -216,3 +216,61 @@ fn real_blink_sketch_toggles_pin_13_at_half_second_intervals() {
         "half periods are not symmetric: {delays:?}"
     );
 }
+
+/// `adc.ino` compiled by the same toolchain: `setup()` makes D8..D13
+/// outputs, `loop()` writes the low six bits of `analogRead(A0)` onto port B.
+/// Reading those six pins back reconstructs the conversion result, so an
+/// off-by-one anywhere in the ADC shows up as a wrong bit pattern.
+const ADC_UNO_HEX: &str = include_str!("fixtures/adc_uno.hex");
+
+/// A 10 kΩ load to ground on each of D8..D13 (posts 8..13, left column rows
+/// 8..13) so every port B bit can be read as a node voltage.
+fn port_b_loads() -> String {
+    let mut s = String::new();
+    for row in 8..=13 {
+        let y = 16 + row * 16;
+        s.push_str(&format!(
+            "r 0 {y} 32 {y} 0 10000\nw 32 {y} 64 {y} 0\ng 64 {y} 64 {} 0\n",
+            y - 16
+        ));
+    }
+    s
+}
+
+/// Read D8..D13 back as the low six bits of port B.
+fn read_port_b(c: &Circuit) -> u16 {
+    let mut bits = 0u16;
+    for row in 8..=13u32 {
+        if c.v(0, (16 + row * 16) as i32) > 2.5 {
+            bits |= 1 << (row - 8);
+        }
+    }
+    bits
+}
+
+#[test]
+fn a_real_sketch_reads_the_analog_pin_onto_the_port() {
+    // `analogRead` selects AVcc and ADPS = 7 (/128), so a conversion takes
+    // 13 * 128 = 1664 cycles — about 21 timesteps at the default 80 cycles.
+    // A0 is post 15 at (176, 32), fed through 1 kΩ.
+    //
+    // 3.3 V samples as 3.3 * 1e8/(1e8 + 1e3) = 3.299967 V (the released pin
+    // is a 1e8 resistor to ground), so code = floor(3.299967 / 5 * 1024) =
+    // 675 = 0b1010100011; the low six bits are 0b100011 = 35.
+    // 5 V samples as 4.99995 V -> floor(1023.99) = 1023 -> low six all ones.
+    for (volts, expected) in [(3.3, 35u16), (5.0, 63)] {
+        let body = format!(
+            "{}\nv 112 32 144 32 0 0 40 {volts} 0 0 0.5\ng 112 32 112 48 0\nr 144 32 176 32 0 1000\n{}",
+            uno_line(ADC_UNO_HEX),
+            port_b_loads()
+        );
+        let mut c = Circuit::new(&body);
+        c.run(60); // several conversions: 60 steps * 80 cycles = 4800 cycles
+        c.assert_clean();
+        assert_eq!(
+            read_port_b(&c),
+            expected,
+            "A0 = {volts} V should put 0b{expected:06b} on D8..D13"
+        );
+    }
+}

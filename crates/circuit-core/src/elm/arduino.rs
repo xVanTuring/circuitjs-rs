@@ -396,6 +396,14 @@ impl Elm for ArduinoElm {
                 self.avr.sync_pins(port, cur & !(1 << bit));
             }
         }
+        // The ADC sees the same header pins as analog inputs: A0..A5 are
+        // the first six right-hand pins (drive 14..19), and AREF is the
+        // passive post 14. AVcc is the board's logic level.
+        let mut adc = [0.0; 8];
+        for (ch, i) in (14..N_DRIVE - 1).enumerate() {
+            adc[ch] = self.post_volts(DRIVE_POST[i]);
+        }
+        self.avr.set_adc_inputs(HIGH_V, self.post_volts(14), adc);
         // The reset line: hold the core while it is driven below 1 V, and
         // re-arm it on the falling edge exactly as the chip's RESET does.
         let held = self.post_volts(DRIVE_POST[N_DRIVE - 1]) < 1.0;
