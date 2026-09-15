@@ -1,0 +1,37 @@
+// Timer1 input capture, with D5 jumpered to D8 (ICP1) so the sketch can time
+// its own pulse edges. Timer1 runs at /1 and captures on the rising edge.
+volatile uint16_t edge[2];
+volatile uint8_t edges = 0;
+
+ISR(TIMER1_CAPT_vect) {
+  if (edges < 2) {
+    edge[edges] = ICR1;
+  }
+  edges++;
+}
+
+void setup() {
+  Serial.begin(9600);
+  TCCR1A = 0;
+  TCCR1B = _BV(ICES1) | _BV(CS10); // rising edge, no prescaler
+  TIMSK1 = _BV(ICIE1);
+  pinMode(8, INPUT);
+  pinMode(5, OUTPUT);
+  digitalWrite(5, LOW);
+
+  edges = 0;
+  sei();
+  digitalWrite(5, HIGH); // first rising edge
+  delay(1);
+  digitalWrite(5, LOW);
+  delay(1);
+  digitalWrite(5, HIGH); // second rising edge, one delay(1) later
+  delay(1); // let the capture land before reading the counters back
+
+  Serial.print(edges);
+  Serial.print(' ');
+  Serial.print(edge[1] - edge[0]);
+  Serial.println();
+}
+
+void loop() {}

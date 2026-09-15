@@ -352,6 +352,45 @@ fn a_real_sketch_prints_and_echoes_over_serial() {
 }
 
 
+/// `capture.ino` compiled by the same toolchain: `setup()` arms Timer1's
+/// input capture on ICP1 (D8, rising edge, no prescaler), drives two pulses
+/// 1 ms wide and 2 ms apart out of D5, and prints how many edges were
+/// captured and how many cycles apart the two were. The circuit has to
+/// jumper D5 to D8.
+const CAPTURE_UNO_HEX: &str = include_str!("fixtures/capture_uno.hex");
+
+#[test]
+fn a_real_sketch_times_its_own_pulses_through_input_capture() {
+    // D5 is post 5 at (0, 96) and D8 is post 8 at (0, 144); the wire between
+    // them is the jumper the sketch expects.
+    let body = format!("{}\nw 0 96 0 144 0", uno_line(CAPTURE_UNO_HEX));
+    let mut c = Circuit::new(&body);
+    let i = c.elm(ElmKind::ArduinoUno);
+
+    // The sketch drives HIGH, waits, LOW, waits, HIGH: two rising edges two
+    // delay(1)s — 32_000 cycles — apart. The pulses are 1 ms wide against a
+    // 5 µs timestep, so no edge is lost to pin sampling, and the two falling
+    // edges in between must not be captured, which would show up as four
+    // edges here.
+    c.run(3000);
+    c.assert_clean();
+    let text = String::from_utf8(c.sim.elms[i].take_serial().unwrap()).unwrap();
+    let mut fields = text.split_whitespace();
+    let edges: u32 = fields.next().expect("a count").parse().unwrap();
+    let apart: i32 = fields.next().expect("a cycle difference").parse().unwrap();
+
+    assert_eq!(edges, 2, "two rising edges on ICP1, and no falling ones");
+    // The captures are exactly Timer1 at /1, which counts CPU cycles, so the
+    // two of them are two `delay(1)`s plus the handful of instructions the
+    // sketch runs between the edges (the ISR frame, two `digitalWrite`s and
+    // the two calls into `delay`).
+    assert!(
+        (32_000..32_600).contains(&apart),
+        "the edges should be 32_000 cycles apart plus a few instructions, got {apart}"
+    );
+}
+
+
 /// `spi.ino` compiled by the same toolchain: `setup()` opens the SPI in
 /// master mode, prints `SPCR`, transfers four bytes through `SPI.transfer`,
 /// switches to the double-speed divider, transfers one more, and shuts the

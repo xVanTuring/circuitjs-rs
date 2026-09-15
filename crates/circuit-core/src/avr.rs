@@ -253,8 +253,31 @@ impl Avr {
                 self.note_int_edge(0, changed, bits);
                 self.note_int_edge(1, changed, bits);
             }
+            // Timer1's input capture watches port B, bit 0 (ICP1 = D8).
+            if group == 0 {
+                self.note_capture_edge(changed, bits);
+            }
         }
         self.data[addr] = bits;
+    }
+
+    /// Capture the counter into `ICR1` when ICP1 moves the way `ICES1`
+    /// selects. The noise canceller (`ICNC1`) is not modelled: this core sees
+    /// one pin sample per timestep, orders of magnitude coarser than the four
+    /// samples it filters over, so there is nothing left for it to reject.
+    fn note_capture_edge(&mut self, changed: u8, bits: u8) {
+        const ICP1: u8 = 1 << 0;
+        if changed & ICP1 == 0 {
+            return;
+        }
+        let rising = bits & ICP1 != 0;
+        let wants_rising = self.read_data(TIMER1.tccr_b) & ICES1 != 0;
+        if rising != wants_rising {
+            return; // the edge went the other way
+        }
+        let tcnt = rd16(&self.data, TIMER1.tcnt_l);
+        wr16(&mut self.data, TIMER1.icr_l, tcnt);
+        self.data[TIMER1.tifr] |= TIFR_ICF;
     }
 
     /// Raise `INTFn` when PD2/PD3 moves the way `ISCn` selects. Low-level
@@ -1794,6 +1817,11 @@ const TIFR_OCF_A: u8 = 1 << 1;
 const TIFR_OCF_B: u8 = 1 << 2;
 const TIFR_ICF: u8 = 1 << 5;
 
+/// `TCCR1B`'s capture-edge select: zero captures on a falling edge, one on a
+/// rising edge. (Bit 7, `ICNC1`, enables the noise canceller; the model has
+/// none to enable, and sampling coarse enough that it would not matter.)
+const ICES1: u8 = 1 << 6;
+
 /// Per-timer state that is not a plain SFR byte.
 #[derive(Clone, Copy, Default)]
 struct TimerState {
@@ -1827,6 +1855,7 @@ fn timer_irq_flag(v: u32) -> Option<(usize, usize, u8)> {
         VEC_TIMER1_COMPA => (TIMER1.tifr, TIMER1.timsk, TIFR_OCF_A),
         VEC_TIMER1_COMPB => (TIMER1.tifr, TIMER1.timsk, TIFR_OCF_B),
         VEC_TIMER1_OVF => (TIMER1.tifr, TIMER1.timsk, TIFR_TOV),
+        VEC_TIMER1_CAPT => (TIMER1.tifr, TIMER1.timsk, TIFR_ICF),
         VEC_TIMER0_COMPA => (TIMER0.tifr, TIMER0.timsk, TIFR_OCF_A),
         VEC_TIMER0_COMPB => (TIMER0.tifr, TIMER0.timsk, TIFR_OCF_B),
         VEC_TIMER0_OVF => (TIMER0.tifr, TIMER0.timsk, TIFR_TOV),
@@ -3400,6 +3429,66 @@ mod tests {
         avr.write_data(TIMER0.ocr_b, 0);
         avr.run(10);
         assert!(avr.pin_level(2, 5), "the port latch still drives the pin");
+    }
+
+    // ---- input capture ------------------------------------------------------
+
+    /// `ICR1` as the sixteen bits the hardware captures in one go.
+    fn icr1(avr: &Avr) -> u16 {
+        u16::from(avr.read_data(TIMER1.icr_l)) | (u16::from(avr.read_data(TIMER1.icr_h)) << 8)
+    }
+
+    #[test]
+    fn a_capture_edge_copies_the_counter_into_icr1() {
+        // Timer1 free-running at /1 — a tick per CPU cycle — with the rising
+        // edge selected. ICP1 is PB0, the Uno's D8.
+        let mut avr = nops();
+        avr.write_data(TIMER1.tccr_b, ICES1 | 1); // ICES1 (rising), CS = 1
+        avr.run(1000);
+        avr.sync_pins(0, 0b1); // PB0 goes high: the selected edge
+        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, TIFR_ICF, "ICF1 is raised");
+        assert_eq!(icr1(&avr), 1000, "ICR1 holds the counter at that moment");
+    }
+
+    #[test]
+    fn the_capture_edge_follows_ices1() {
+        let mut avr = nops();
+        avr.write_data(TIMER1.tccr_b, 1); // ICES1 clear: falling edge
+        avr.sync_pins(0, 0b1); // a rising edge is not the one selected
+        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, 0, "nothing captured yet");
+        avr.run(250);
+        avr.sync_pins(0, 0b0); // falling, at cycle 250
+        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, TIFR_ICF);
+        assert_eq!(icr1(&avr), 250);
+    }
+
+    #[test]
+    fn a_pin_that_does_not_move_captures_nothing() {
+        // The element calls `sync_pins` for every pin on every timestep, so a
+        // level that stays put must not overwrite a capture.
+        let mut avr = nops();
+        avr.write_data(TIMER1.tccr_b, ICES1 | 1);
+        avr.sync_pins(0, 0b1);
+        let first = icr1(&avr);
+        avr.run(500);
+        avr.sync_pins(0, 0b1); // still high: no edge
+        assert_eq!(icr1(&avr), first, "ICR1 kept its captured value");
+    }
+
+    #[test]
+    fn the_capture_interrupt_is_taken_at_its_vector() {
+        let mut avr = nops();
+        avr.write_data(TIMER1.tccr_b, ICES1 | 1);
+        avr.write_data(TIMER1.timsk, TIFR_ICF); // ICIE1
+        avr.write_data(SREG, F_I);
+        avr.run(100);
+        avr.sync_pins(0, 0b1);
+        assert!(avr.peripheral_irq(VEC_TIMER1_CAPT));
+        avr.run(4);
+        // _VECTOR(10) is TIMER1_CAPT: word 2 * 10 = 20.
+        assert_eq!(avr.pc, 20, "the capture vector was taken");
+        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, 0, "entering it cleared ICF1");
+        assert_eq!(icr1(&avr), 100, "the capture itself survives");
     }
 
     // ---- ADC ---------------------------------------------------------------
