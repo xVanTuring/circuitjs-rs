@@ -318,3 +318,35 @@ fn a_real_sketch_writes_and_reads_back_the_eeprom() {
     c.run(200);
     assert_eq!(read_port_b(&c), 1, "and stay put");
 }
+
+
+/// `ser.ino` compiled by the same toolchain: `setup()` greets the console
+/// over 9600 baud serial, `loop()` echoes whatever arrives. This is the
+/// whole Arduino `HardwareSerial` path — its transmit ring buffer, the
+/// UDRE interrupt that drains it, and the receive interrupt that fills it.
+const SERIAL_UNO_HEX: &str = include_str!("fixtures/serial_uno.hex");
+
+#[test]
+fn a_real_sketch_prints_and_echoes_over_serial() {
+    let mut c = Circuit::new(&uno_line(SERIAL_UNO_HEX));
+    let i = c.elm(ElmKind::ArduinoUno);
+
+    // `Serial.begin(9600)` on a 16 MHz Uno picks double speed with UBRR =
+    // 208, so a bit is 8 * 209 = 1672 cycles and a 10-bit frame is 16_720:
+    // the seventeen bytes of "Hello, circuit!\r\n" take 284_240 cycles,
+    // about 3553 timesteps at the default 80 cycles each.
+    c.run(4500);
+    c.assert_clean();
+    let banner = c.sim.elms[i].take_serial().expect("the Uno has a console");
+    assert_eq!(String::from_utf8(banner).unwrap(), "Hello, circuit!\r\n");
+
+    // Draining is what a console front-end does; it must not lose the echo.
+    c.run(200);
+    assert!(c.sim.elms[i].take_serial().unwrap().is_empty(), "nothing new yet");
+
+    c.sim.elms[i].serial_input(b"hi");
+    c.run(1000); // two echo frames are 33_440 cycles: 418 timesteps
+    c.assert_clean();
+    let echo = c.sim.elms[i].take_serial().unwrap();
+    assert_eq!(String::from_utf8(echo).unwrap(), "hi", "the sketch echoed its input");
+}

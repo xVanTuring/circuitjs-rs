@@ -229,6 +229,21 @@ impl ArduinoElm {
         out
     }
 
+    /// Text the sketch has printed since the last call, for a host console.
+    pub fn serial_output(&self) -> &[u8] {
+        self.avr.serial_output()
+    }
+
+    /// Collect the sketch's serial output, emptying the buffer.
+    pub fn take_serial(&mut self) -> Vec<u8> {
+        self.avr.take_serial()
+    }
+
+    /// Feed bytes to the sketch as serial input.
+    pub fn serial_write_in(&mut self, bytes: &[u8]) {
+        self.avr.serial_write_in(bytes);
+    }
+
     /// The solver voltage currently applied to header post `p` (for tests).
     fn post_volts(&self, p: usize) -> f64 {
         self.base.volts.get(p).copied().unwrap_or(0.0)
@@ -501,6 +516,18 @@ impl Elm for ArduinoElm {
 
     fn load_firmware_hex(&mut self, hex: &str) -> Result<(), String> {
         self.set_firmware_hex(hex)
+    }
+
+    fn take_serial(&mut self) -> Option<Vec<u8>> {
+        Some(self.avr.take_serial())
+    }
+
+    fn serial_input(&mut self, bytes: &[u8]) {
+        self.avr.serial_write_in(bytes);
+    }
+
+    fn eeprom(&self) -> Option<&[u8]> {
+        Some(self.avr.eeprom())
     }
 
     fn firmware_info(&self) -> Option<String> {

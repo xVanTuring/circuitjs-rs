@@ -938,6 +938,25 @@ pub trait Elm {
         None
     }
 
+    /// Text the element's firmware has printed since the last call, for a
+    /// host console. Only a microcontroller with a serial port has one.
+    ///
+    /// This *drains*: a front-end calls it once a frame and appends what it
+    /// gets, so output is delivered once and the buffer stays bounded.
+    fn take_serial(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Send bytes to the element's firmware as if they had arrived on its
+    /// serial port.
+    fn serial_input(&mut self, _bytes: &[u8]) {}
+
+    /// The element's non-volatile memory, for a panel that shows it. Only
+    /// elements with firmware have one.
+    fn eeprom(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// Hook used by `LabeledNodeElm` to see the whole element list.
     fn set_parent_list(&mut self, _elms: &[Box<dyn Elm>]) {}
 

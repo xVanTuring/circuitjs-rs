@@ -1,0 +1,10 @@
+void setup() {
+  Serial.begin(9600);
+  Serial.println("Hello, circuit!");
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    Serial.write(Serial.read());
+  }
+}
