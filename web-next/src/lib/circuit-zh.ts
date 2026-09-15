@@ -395,6 +395,28 @@ const PART8: Record<string, CircuitZh> = {
   'blank.txt': { en: 'Blank Circuit', name: '空白电路', desc: '一张空画布，从这里开始自己搭电路。' },
 };
 
+// ---- Arduino 单片机 ----
+// 本项目自己的示例（不在原版电路里）：电路文本由 `scripts/build-arduino-examples.mjs`
+// 把 `assets/arduino/*.ino` 编译后拼进 `board.txt` 生成，`sync-assets.mjs` 把它们
+// 以 `arduino-` 前缀放进 `public/circuits/` 并追加为一个菜单分组。
+const PART9: Record<string, CircuitZh> = {
+  'arduino-led-chase.txt': {
+    en: 'LED Chaser',
+    name: '流水灯',
+    desc: '六个 LED 接在 D2、D4…D12 上依次点亮，串口同时打印当前是第几个，可对照下方串口面板。',
+  },
+  'arduino-button-led.txt': {
+    en: 'Button and LEDs',
+    name: '按钮点灯',
+    desc: 'A0 上的按钮接地（片内上拉），按住时六个 LED 全亮；点击电路里的开关相当于按下按钮。',
+  },
+  'arduino-serial-echo.txt': {
+    en: 'Serial Echo',
+    name: '串口回显',
+    desc: 'Arduino 先向串口打招呼，随后把你输入的字符原样打回；在串口面板的输入框里打字即可。',
+  },
+};
+
 /** 分组标题的中文译名（键为 `setuplist.txt` 里的 `+` 行原文）。 */
 export const GROUPS_ZH: Record<string, string> = {
   Basics: '基础',
@@ -447,6 +469,7 @@ export const GROUPS_ZH: Record<string, string> = {
   'Operational Transconductance Amplifier (OTA)': '跨导放大器（OTA）',
   'Light Bulb': '白炽灯泡',
   Varactor: '变容二极管',
+  Arduino: 'Arduino 单片机',
 };
 
 /** 全部电路条目。分段只为让文件可读，合并后按文件键入。 */
@@ -459,4 +482,5 @@ export const CIRCUITS_ZH: Record<string, CircuitZh> = {
   ...PART6,
   ...PART7,
   ...PART8,
+  ...PART9,
 };

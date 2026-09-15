@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The shipped Arduino examples (`assets/arduino/`) still do what they claim.
+//!
+//! These circuits are what a reader opens from the front-end's menu, so they
+//! are part of the deliverable, not just documentation: each one is loaded,
+//! run, and checked against what its sketch is supposed to do. The circuits
+//! carry the compiled firmware, so this also pins the whole chain the examples
+//! travel — sketch → `arduino-cli` → Intel HEX → base64 in the circuit file →
+//! the element's flash → the pins the board is wired to.
+//!
+//! Regenerating them is `node scripts/build-arduino-examples.mjs` (see its
+//! header); the board file's `cycles_per_step` is 8_000, so every timestep is
+//! 8_000 cycles of firmware — about what 16 MHz does in real time here, which
+//! is what makes a `delay(150)` a 150 ms flash on the screen.
+
+mod harness;
+
+use circuit_core::editor::Editor;
+use circuit_core::elm::ElmKind;
+use harness::*;
+
+const LED_CHASE: &str = include_str!("../../../assets/arduino/led-chase.txt");
+const BUTTON_LED: &str = include_str!("../../../assets/arduino/button-led.txt");
+const SERIAL_ECHO: &str = include_str!("../../../assets/arduino/serial-echo.txt");
+
+/// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
+/// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
+/// 2.1 V); an unlit one is pulled to 0 V by the pin driving low, so 1 V
+/// separates them cleanly.
+const LED_ANODES: [(i32, i32); 6] = [
+    (96, 48),
+    (96, 80),
+    (96, 112),
+    (96, 144),
+    (96, 176),
+    (96, 208),
+];
+const LIT_V: f64 = 1.0;
+
+/// A hand-written circuit must not leave a post in the middle of a wire: the
+/// editor splits the wire when you draw it that way, but a file that lands one
+/// there is disconnected (and drawn with a warning dot) in the original too.
+fn assert_wiring_is_clean(c: &Circuit) {
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "bad connections at {:?}",
+        c.sim.bad_connection_list
+    );
+}
+
+/// Which LEDs are lit right now, as a bitmask over [`LED_ANODES`].
+fn lit_mask(c: &Circuit) -> u8 {
+    let mut mask = 0u8;
+    for (i, (x, y)) in LED_ANODES.iter().enumerate() {
+        if c.v(*x, *y) > LIT_V {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+/// The one lit LED, or `None` when the board shows something else.
+fn one_lit(c: &Circuit) -> Option<usize> {
+    let mask = lit_mask(c);
+    (mask.count_ones() == 1).then(|| mask.trailing_zeros() as usize)
+}
+
+#[test]
+fn the_led_chase_example_advances_one_led_at_a_time() {
+    // `loop()` lights one LED, prints its index, waits `delay(150)` and turns
+    // it off. At 8_000 cycles a timestep that is 2_400_000 / 8_000 = 300
+    // timesteps per LED, and the chip never drives two at once.
+    let mut c = Circuit::new(LED_CHASE);
+    assert_wiring_is_clean(&c);
+    c.run(60); // setup(): Serial.begin, six pinMode calls, the greeting
+    c.assert_clean();
+    assert!(one_lit(&c).is_some(), "the first LED should already be lit");
+
+    // Collect the runs of "this LED is the lit one" over a bit more than one
+    // full turn of the ring.
+    let mut runs: Vec<(Option<usize>, u32)> = Vec::new();
+    let mut prev = one_lit(&c);
+    let mut len = 1u32;
+    let mut ambiguous = 0;
+    for _ in 0..1900 {
+        c.run(1);
+        let now = one_lit(&c);
+        if now.is_none() {
+            ambiguous += 1;
+        }
+        if now == prev {
+            len += 1;
+        } else {
+            runs.push((prev, len));
+            prev = now;
+            len = 1;
+        }
+    }
+    runs.push((prev, len));
+    c.assert_clean();
+
+    assert_eq!(ambiguous, 0, "some step had no single LED lit");
+    let lit: Vec<(usize, u32)> = runs.iter().filter_map(|(i, n)| i.map(|i| (i, *n))).collect();
+    assert!(lit.len() >= 7, "expected at least 7 runs, saw {}", lit.len());
+    // The first run is the tail of one already in progress, and the last is
+    // cut off by the sampling window; in between the ring must step in order,
+    // wrapping at the sixth LED, and every run must be the 300 timesteps
+    // delay(150) is worth at 8_000 cycles each.
+    for (k, (index, steps)) in lit.iter().enumerate().skip(1) {
+        assert_eq!(*index, (lit[0].0 + k) % 6, "run {k} of the chase");
+        if k + 1 < lit.len() {
+            assert!(
+                (297..=303).contains(steps),
+                "LED {index} was lit for {steps} timesteps, expected the 300 of delay(150)"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_button_example_follows_the_switch() {
+    let mut c = Circuit::new(BUTTON_LED);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    c.run(60);
+    c.assert_clean();
+    assert_eq!(lit_mask(&c), 0, "nothing is lit while the button is up");
+    let greeting = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
+    assert!(greeting.contains("press the button"), "{greeting:?}");
+
+    // Clicking the switch in the circuit is `toggle_switch`, which also marks
+    // the circuit for re-analysis: an open switch stamps nothing, a closed one
+    // stamps a 0 V source, so the matrix itself changes. `analyze_circuit`
+    // here is what a host does between frames (the wasm `Session::run` calls
+    // it through `advance_analysis` whenever that flag is up).
+    let switch = c.elms(ElmKind::Switch)[0];
+    assert!(Editor::toggle_switch(&mut c.sim, switch));
+    c.sim.analyze_circuit();
+    c.run(40);
+    c.assert_clean();
+    assert_eq!(lit_mask(&c), 0b11_1111, "all six LEDs follow the button down",);
+    let down = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
+    assert_eq!(down, "down\r\n");
+
+    assert!(Editor::toggle_switch(&mut c.sim, switch));
+    c.sim.analyze_circuit();
+    c.run(40);
+    c.assert_clean();
+    assert_eq!(lit_mask(&c), 0, "and go out when it comes back up");
+    let up = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
+    assert_eq!(up, "up\r\n");
+}
+
+#[test]
+fn the_serial_echo_example_answers_the_console() {
+    let mut c = Circuit::new(SERIAL_ECHO);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    // Fifty-three characters of greeting at 9600 baud is 53 * 16_640 cycles,
+    // about 110 timesteps of firmware — and the console only sees a byte once
+    // its frame has finished.
+    c.run(200);
+    c.assert_clean();
+    let greeting = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
+    assert_eq!(
+        greeting,
+        "Hello from the circuit!\r\nType a line and press Enter.\r\n"
+    );
+
+    // What the console's input box sends: the line plus a newline. The sketch
+    // echoes the characters and answers the newline.
+    c.sim.elms[uno].serial_input(b"hi\n");
+    c.run(200);
+    c.assert_clean();
+    let echo = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
+    assert_eq!(echo, "hi  <- your line came back\r\n");
+}

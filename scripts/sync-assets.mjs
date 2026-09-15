@@ -59,6 +59,33 @@ const source = path.join(reference, 'circuits');
 const publicDir = path.join(webRoot, 'public');
 const stampFile = path.join(publicDir, '.sync-stamp.json');
 
+/**
+ * This project's own Arduino examples, which live in the repository rather
+ * than in the reference checkout: `assets/arduino/<name>.txt` is a circuit
+ * carrying a compiled sketch, built by `scripts/build-arduino-examples.mjs`.
+ *
+ * They are copied in under an `arduino-` prefix — the menu names *are* the
+ * file names, and this way they cannot collide with a reference circuit no
+ * matter what the reference grows next — and listed as their own group at the
+ * end of `setuplist.txt`. `board.txt` is the template the generator splices
+ * firmware into, not a circuit to open, so it stays behind.
+ */
+const examples = path.join(repoRoot, 'assets', 'arduino');
+const EXAMPLE_GROUP = 'Arduino';
+const EXAMPLES = [
+  ['led-chase', 'LED Chaser'],
+  ['button-led', 'Button and LEDs'],
+  ['serial-echo', 'Serial Echo'],
+];
+
+/** The examples as `setuplist.txt` lines, in the original's menu dialect. */
+function exampleMenu() {
+  const lines = [`+${EXAMPLE_GROUP}`];
+  for (const [name, label] of EXAMPLES) lines.push(`arduino-${name}.txt ${label}`);
+  lines.push('-');
+  return `${lines.join('\n')}\n`;
+}
+
 function warn(message) {
   process.stdout.write(`sync-assets: ${message}\n`);
 }
@@ -67,6 +94,10 @@ function fingerprint(dir) {
   const hash = createHash('sha1');
   let files = 0;
   let bytes = 0;
+  if (!fs.existsSync(dir)) {
+    hash.update('missing');
+    return { hash: hash.digest('hex'), files, bytes };
+  }
   const walk = (d) => {
     const entries = fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const entry of entries) {
@@ -84,6 +115,23 @@ function fingerprint(dir) {
   walk(dir);
   hash.update(String(files));
   return { hash: hash.digest('hex'), files, bytes };
+}
+
+/** Copy the examples into `public/circuits/` under their menu names. */
+function copyExamples() {
+  const target = path.join(publicDir, 'circuits');
+  fs.mkdirSync(target, { recursive: true });
+  let copied = 0;
+  for (const [name] of EXAMPLES) {
+    const from = path.join(examples, `${name}.txt`);
+    if (!fs.existsSync(from)) {
+      warn(`assets/arduino/${name}.txt is missing; run scripts/build-arduino-examples.mjs`);
+      continue;
+    }
+    fs.copyFileSync(from, path.join(target, `arduino-${name}.txt`));
+    copied++;
+  }
+  return copied;
 }
 
 function copyTree(from, to) {
@@ -111,30 +159,54 @@ function readStamp() {
 }
 
 function main() {
-  if (!fs.existsSync(source) || !fs.existsSync(path.join(reference, 'setuplist.txt'))) {
+  fs.mkdirSync(publicDir, { recursive: true });
+
+  const haveReference =
+    fs.existsSync(source) && fs.existsSync(path.join(reference, 'setuplist.txt'));
+  if (!haveReference) {
     warn(`reference circuits not found at ${source}`);
-    warn('the app will build, but the Circuits menu will be empty');
-    fs.mkdirSync(publicDir, { recursive: true });
-    return;
+    warn("the Circuits menu will list this project's own Arduino examples only");
   }
 
+  // Both trees go into the stamp: the examples are part of what was copied, so
+  // editing one has to re-run the copy even when the reference has not moved.
   const current = fingerprint(source);
+  const own = fingerprint(examples);
+  const hash = createHash('sha1').update(`${current.hash}:${own.hash}`).digest('hex');
   const stamp = readStamp();
-  if (stamp && stamp.hash === current.hash) {
+  if (stamp && stamp.hash === hash) {
     process.stdout.write(
-      `sync-assets: up to date (${current.files} circuits, ${(current.bytes / 1024).toFixed(0)} KiB)\n`,
+      `sync-assets: up to date (${current.files} circuits, ${
+        EXAMPLES.length
+      } examples, ${(current.bytes / 1024).toFixed(0)} KiB)\n`,
     );
     return;
   }
 
-  fs.mkdirSync(publicDir, { recursive: true });
-  fs.copyFileSync(path.join(reference, 'setuplist.txt'), path.join(publicDir, 'setuplist.txt'));
-  const copied = copyTree(source, path.join(publicDir, 'circuits'));
-  fs.writeFileSync(stampFile, JSON.stringify({ ...current, copiedAt: new Date().toISOString() }, null, 2));
+  // The menu is the reference's list with this project's group appended. The
+  // group has to be its own block (`+Name` … `-`), which is why the reference
+  // file — appended to, not rewritten — must end on a complete line.
+  const referenceList = haveReference
+    ? fs.readFileSync(path.join(reference, 'setuplist.txt'), 'utf8').replace(/\n*$/, '\n')
+    : '### setuplist.txt first line must be a comment\n';
+  fs.writeFileSync(path.join(publicDir, 'setuplist.txt'), referenceList + exampleMenu());
+
+  const copied = haveReference ? copyTree(source, path.join(publicDir, 'circuits')) : 0;
+  const ownCopied = copyExamples();
+  fs.writeFileSync(
+    stampFile,
+    JSON.stringify(
+      // `hash` last: the reference's own hash is inside `current`, and this
+      // stamp's key is the pair.
+      { ...current, referenceHash: current.hash, examplesHash: own.hash, hash, copiedAt: new Date().toISOString() },
+      null,
+      2,
+    ),
+  );
   process.stdout.write(
-    `sync-assets: copied ${copied} circuits and setuplist.txt into ${path.relative(process.cwd(), publicDir) || '.'}/ (${
-      (current.bytes / 1024).toFixed(0)
-    } KiB)\n`,
+    `sync-assets: copied ${copied} circuits + ${ownCopied} examples and setuplist.txt into ${
+      path.relative(process.cwd(), publicDir) || '.'
+    }/ (${(current.bytes / 1024).toFixed(0)} KiB)\n`,
   );
 }
 
