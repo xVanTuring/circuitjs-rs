@@ -1268,15 +1268,15 @@ impl Avr {
             self.fix_s();
             2
         } else if (op & 0xfe08) == 0xfc00 {
-            /* SBRC 1111 110r rrrr 0bbb */
-            if self.reg(r) & (1 << bit) == 0 {
+            /* SBRC 1111 110d dddd 0bbb */
+            if self.reg(d) & (1 << bit) == 0 {
                 self.skip(&mut pc)
             } else {
                 1
             }
         } else if (op & 0xfe08) == 0xfe00 {
-            /* SBRS 1111 111r rrrr 0bbb */
-            if self.reg(r) & (1 << bit) != 0 {
+            /* SBRS 1111 111d dddd 0bbb */
+            if self.reg(d) & (1 << bit) != 0 {
                 self.skip(&mut pc)
             } else {
                 1
@@ -2957,6 +2957,41 @@ mod tests {
         avr.set_reg(16, 0);
         avr.run(3);
         assert_eq!(avr.reg(16), 2);
+    }
+
+    #[test]
+    fn sbrc_and_sbrs_name_the_register_in_bits_eight_to_four() {
+        // `avr-as` puts the register of `SBRC`/`SBRS` in bits [8:4] — the
+        // same field as every other single-operand instruction. The `r` of
+        // the datasheet's `1111 111r rrrr 0bbb` is a register, not the
+        // second-register nibble: `sbrs r0, 7` assembles to 0xFE07 and
+        // `sbrs r23, 7` to 0xFF77. Reading the wrong field is invisible on
+        // r16..r31 and breaks r0..r15, which is where a real sketch's
+        // `while (!(SPSR & _BV(SPIF)))` keeps its status byte.
+        for &(op, comment) in &[(0xFE07u16, "sbrs r0, 7"), (0xFF77, "sbrs r23, 7")] {
+            // bit set: the following ldi is skipped
+            let mut avr = prog(&[op, ldi(16, 1), ldi(16, 2)]);
+            avr.set_reg(0, 0x80);
+            avr.set_reg(23, 0x80);
+            avr.run(3);
+            assert_eq!(avr.reg(16), 2, "{comment} with the bit set must skip");
+            // bit clear: it is not
+            let mut avr = prog(&[op, ldi(16, 1), ldi(16, 2)]);
+            avr.run(2);
+            assert_eq!(avr.reg(16), 1, "{comment} with the bit clear must not skip");
+        }
+        for &(op, comment) in &[(0xFC07u16, "sbrc r0, 7"), (0xFD77, "sbrc r23, 7")] {
+            let mut avr = prog(&[op, ldi(16, 1), ldi(16, 2)]);
+            avr.set_reg(0, 0x00);
+            avr.set_reg(23, 0x00);
+            avr.run(3);
+            assert_eq!(avr.reg(16), 2, "{comment} with the bit clear must skip");
+            let mut avr = prog(&[op, ldi(16, 1), ldi(16, 2)]);
+            avr.set_reg(0, 0x80);
+            avr.set_reg(23, 0x80);
+            avr.run(2);
+            assert_eq!(avr.reg(16), 1, "{comment} with the bit set must not skip");
+        }
     }
 
     #[test]
