@@ -76,7 +76,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus an original Arduino Uno element (`217`, no Java counterpart) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 600+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 65 in `circuit-wasm` |
+| Tests | 730+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 68 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -174,19 +174,26 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   `analogWrite()`/`tone()`), the ADC (`analogRead()`, temperature channel
   included), the external and pin-change interrupts (`attachInterrupt()`),
   Timer1's input capture, a kilobyte of EEPROM with the chip's write timing,
-  USART0 (the `Serial` console, both directions), SPI (`SPI.transfer`, with
-  the shift register looped back to itself so the byte received is the byte
-  sent), and the TWI master (`Wire`). Eight sketches compiled by the real
-  `arduino-cli` toolchain are part of the test suite, each asserting
-  hand-derived timing or bit patterns — a blinking LED, an analog threshold,
-  an interrupt counter, an EEPROM round-trip, a serial greeting plus echo, an
-  SPI loopback, a pulse width through input capture, and a TWI probe. TWI is
-  **master only, and the model never invents a slave**: every address byte is
-  answered with a NACK, so `TWSR` reports `0x20` (SLA+W) or `0x48` (SLA+R)
-  and the Arduino core's `Wire.endTransmission()` returns its "received NACK
-  on transmit of address" status, `2`. Not modelled: TWI as a slave, and
-  EEPROM self-programming (`SPM` is a no-op). The 2.5 V logic threshold is
-  the simulator's, not the datasheet's `V_IH`/`V_IL`.
+  USART0 (the `Serial` console, both directions), SPI, and the TWI master
+  (`Wire`). Eight sketches compiled by the real `arduino-cli` toolchain are
+  part of the test suite, each asserting hand-derived timing or bit patterns —
+  a blinking LED, an analog threshold, an interrupt counter, an EEPROM
+  round-trip, a serial greeting plus echo, an SPI loopback, a pulse width
+  through input capture, and a TWI probe. The 2.5 V logic threshold is the
+  simulator's, not the datasheet's `V_IH`/`V_IL`.
+- **Both buses stop at the master, and the model says so rather than
+  inventing a far end.** SPI's shift register is looped back to itself, so
+  `SPI.transfer(x)` returns `x` — the MOSI-to-MISO jumper of a bench loopback
+  — while the divider table, the write-collision flag and the
+  read-the-status-then-the-data sequence that clears the completion flag are
+  all the chip's; nothing on the MISO pin can change what a transfer receives,
+  and at any workable timestep its level would be stale anyway (a byte at the
+  default divider is 32 cycles against a 5 µs step). TWI is master-only and
+  every address byte is answered with a NACK, so `TWSR` reports `0x20` (SLA+W)
+  or `0x48` (SLA+R) and `Wire.endTransmission()` returns its "received NACK on
+  transmit of address" status, `2` — which is what firmware sees when the chip
+  it wants is missing. `SPM` is a no-op, so a bootloader, or a sketch that
+  writes its own flash, is the one thing this element cannot run.
 
 ## Layout
 

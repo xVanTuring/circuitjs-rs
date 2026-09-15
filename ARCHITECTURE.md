@@ -183,21 +183,32 @@ behind `PORTx`.
 **The rest of the chip, and what it cost.** Around that core sit the
 peripherals a sketch reaches for: the ADC (channel and reference selection,
 the 13-clock conversion the core's `while (bit_is_set(ADCSRA, ADSC));` waits
-out, `ADLAR`, and the write-one-to-clear flag), the external and pin-change
-interrupts (edge detection happens where the element samples the pins, so a
-`sync_pins` call is what raises `INTFn`/`PCIFn`; a low-level `ISCn` request is
-a level, not a flag, and cannot be dismissed), 1 KiB of EEPROM with the
-datasheet's erase-and-write time and the `EEMPE`→`EEPE` window that guards
-it, and USART0 — a two-deep transmitter, ten bits a frame at
-`16 * (UBRR0 + 1)` cycles, and a receive queue the host fills.
+out, `ADLAR`, the write-one-to-clear flag, and the on-chip temperature
+channel), the external and pin-change interrupts (edge detection happens where
+the element samples the pins, so a `sync_pins` call is what raises
+`INTFn`/`PCIFn`; a low-level `ISCn` request is a level, not a flag, and cannot
+be dismissed), Timer1's input capture hanging off that same edge detection,
+1 KiB of EEPROM with the datasheet's erase-and-write time and the
+`EEMPE`→`EEPE` window that guards it, USART0 — a two-deep transmitter, ten
+bits a frame at `16 * (UBRR0 + 1)` cycles, and a receive queue the host
+fills — SPI, and the TWI master.
+
+Two of those sit between a CPU and a bus whose far end is a device this model
+does not have, and both resolve it the same way: by not inventing one. SPI's
+shift register is looped back to itself, so the byte `SPI.transfer()` receives
+is the byte it sent — the MOSI-to-MISO jumper of a bench loopback — while the
+divider, the collision flag and the status-sequenced completion the library
+busy-waits on are all real. A TWI address byte is answered with a NACK, which
+is exactly what `Wire.endTransmission()` reports when the chip it wants is
+missing. Both are recorded in the README's deviation list next to the rest.
 
 **What a front-end provides, and what is still missing.** Firmware arrives
 through `Elm::load_firmware_hex`, and the serial console is a drain-and-append
 pair (`take_serial`/`serial_input`) that `web-next`'s console panel uses; the
 `web/` reference front-end has no console yet, so a sketch's output is only
-visible there through a scope or a recorder. On the core side the gaps are
-SPI, TWI, the temperature sensor, input capture, and EEPROM self-programming
-(`SPM` is a no-op).
+visible there through a scope or a recorder. On the core side the only
+unmodelled peripheral a sketch can reach is EEPROM self-programming (`SPM` is
+a no-op, and only a bootloader would miss it).
 
 ## What a macOS front-end needs
 

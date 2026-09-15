@@ -332,9 +332,9 @@ fn a_real_sketch_prints_and_echoes_over_serial() {
     let i = c.elm(ElmKind::ArduinoUno);
 
     // `Serial.begin(9600)` on a 16 MHz Uno picks double speed with UBRR =
-    // 208, so a bit is 8 * 209 = 1672 cycles and a 10-bit frame is 16_720:
-    // the seventeen bytes of "Hello, circuit!\r\n" take 284_240 cycles,
-    // about 3553 timesteps at the default 80 cycles each.
+    // (F_CPU / 4 / baud - 1) / 2 = 207, so a bit is 8 * 208 = 1664 cycles and
+    // a 10-bit frame is 16_640: the seventeen bytes of "Hello, circuit!\r\n"
+    // take 282_880 cycles, about 3536 timesteps at the default 80 cycles each.
     c.run(4500);
     c.assert_clean();
     let banner = c.sim.elms[i].take_serial().expect("the Uno has a console");
@@ -345,7 +345,7 @@ fn a_real_sketch_prints_and_echoes_over_serial() {
     assert!(c.sim.elms[i].take_serial().unwrap().is_empty(), "nothing new yet");
 
     c.sim.elms[i].serial_input(b"hi");
-    c.run(1000); // two echo frames are 33_440 cycles: 418 timesteps
+    c.run(1000); // two echo frames are 33_280 cycles: 416 timesteps
     c.assert_clean();
     let echo = c.sim.elms[i].take_serial().unwrap();
     assert_eq!(String::from_utf8(echo).unwrap(), "hi", "the sketch echoed its input");
@@ -406,7 +406,7 @@ fn a_real_sketch_talks_to_the_spi_shift_register() {
 
     // `SPI.begin()` leaves SPCR = MSTR|SPE = 0x50 (master, enabled, and with
     // SPR1:SPR0 = 00 a divider of 4). The sketch prints that byte before its
-    // first transfer: four 9600-baud frames of 16_720 cycles = 66_880 by
+    // first transfer: four 9600-baud frames of 16_640 cycles = 66_560 by
     // cycle 80_000 — 1000 timesteps of the default 80 cycles.
     c.run(1000);
     c.assert_clean();
@@ -448,8 +448,8 @@ fn a_real_sketch_probes_the_twi_bus() {
     // no prescaler, so one SCL period is 16 + 2 * 72 = 160 cycles: each probe
     // is a START (160) + the address byte (9 * 160 = 1440) + a STOP (160) =
     // 1760 cycles of bus. The printed text is two lines of "2\r\n", six
-    // 9600-baud frames of 16_720 cycles = 100_320, so the whole sketch is
-    // about 105_000 cycles — 2000 timesteps of the default 80.
+    // 9600-baud frames of 16_640 cycles = 99_840, so the whole sketch is
+    // about 104_000 cycles — 2000 timesteps of the default 80.
     c.run(2000);
     c.assert_clean();
     let text = c.sim.elms[i].take_serial().expect("the Uno has a console");

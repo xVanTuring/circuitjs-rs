@@ -4,7 +4,8 @@
 > （为什么这样分层）。本文只回答三件事：**现在到哪了、下一步怎么做、别再踩哪些坑**。
 > Arduino 这条线收尾（或转交他人）后请删除本文，把结论并进 README / ARCHITECTURE。
 
-分支 `arduino-uno`（基线 `main` = `5c0c501`）；全部提交见 `git log --oneline main..HEAD`，本文件是其中最后一个（或倒数第二个）提交。
+分支 `arduino-uno`（基线 `main` = `5c0c501`）；全部提交见 `git log --oneline main..HEAD`（§7 有全量清单，
+本文件的更新随 P3 的收尾一起提交）。
 
 ---
 
@@ -13,7 +14,7 @@
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 448 + arduino e2e 11 + 语料库等 15 个桶）
+cargo test -p circuit-core          # 期望：全绿（lib 473 + arduino e2e 14 + 语料库等 15 个桶）
 cargo test -p circuit-wasm          # 期望：68 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -44,14 +45,14 @@ cd web-next && npm run smoke     # 新前端，新能力验收
 
 | 层 | 文件 | 行数 | 内容 |
 |---|---|---|---|
-| AVR 核 | `crates/circuit-core/src/avr.rs` | 3832 | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART |
+| AVR 核 | `crates/circuit-core/src/avr.rs` | 4790 | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获 |
 | 元件 | `crates/circuit-core/src/elm/arduino.rs` | 675 | Uno 排针、GPIO 桥、固件载体、dump/undump |
-| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 352 | 11 个测试，6 个真实固件 |
-| fixture | `crates/circuit-core/tests/fixtures/*_uno.{hex,ino.txt}` | — | 5 组（blink / adc / interrupts / eeprom / serial） |
+| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 461 | 14 个测试：8 组 `arduino-cli` 固件 + 3 段手写汇编 + 空板/上传等 |
+| fixture | `crates/circuit-core/tests/fixtures/*_uno.{hex,ino.txt}` | — | 8 组（blink / adc / interrupts / eeprom / serial / spi / capture / twi） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | +146 | 上传/固件信息/串口收发/EEPROM |
 | 新前端 | `web-next/src/components/SerialConsole.svelte` | 258 | 串口控制台面板 |
 
-相对 `main` 的总量：**27 文件、+5865/-2**。
+相对 `main` 的总量：**35 文件、+7804/-2**。
 
 ### 已实现
 
@@ -67,6 +68,10 @@ cd web-next && npm run smoke     # 新前端，新能力验收
 **定时器 0/1/2**：预分频（CS=6/7 视为停）、normal/CTC/fast PWM/phase correct、TOP = 0xFF / OCRnA / ICR1、
 比较输出脚 D5/D6/D9/D10/D11/D3、16 位寄存器高字节暂存、`TIFR` 写 1 清零、写 CS 重置预分频相位。
 PWM 引脚电平由**计数位置推导**（`pwm_pin`），所以中途改 `TCNT`/`OCR` 不会翻转反。
+
+**输入捕获（Timer1）**：ICP1 = PB0 = **D8**，`ICES1` 选边沿，捕获把 `TCNT1` 抄进 `ICR1` 并置
+`TIFR1` 的 bit 5（`ICF1`），向量 10 由此上线。边沿检测复用 `sync_pins` 的"新旧整字节异或"（同 PCINT）。
+噪声消除器 `ICNC1` 不建模——本核一个时间步只采一次引脚，比它滤的四次采样粗得多，没有东西可滤。
 
 **ADC**：`ADMUX/ADCSRA/ADCSRB/ADCL/ADCH/DIDR0`（0x7C/0x7A/0x7B/0x78/0x79/0x7E），向量 21。
 转换在**开始时**锁存（起始周期、采样保持电压、参考源、`ADLAR`），13 个 ADC 时钟后完成，
@@ -95,6 +100,24 @@ INT 的 `ISCn` 四模式，其中 **`ISCn=0`（低电平）没有标志位**，�
 `TXEN0` 关不发、`RXEN0` 关不收；`RXC0` 由程序读 `UDR0` 清除。
 宿主侧：`Avr::take_serial()` 排空打印、`serial_write_in()` 喂输入。
 
+**SPI（主模式）**：`SPCR` 0x4C、`SPSR` 0x4D、`SPDR` 0x4E，向量 17。
+写 `SPDR` 启动一次 8 位传输（`SPE` 且 `MSTR`），divider 表 4/16/64/128 再按 `SPI2X` 减半，
+一次传输 8 个 SCK 周期；忙时写 `SPDR` 撞车 → `WCOL`，字节丢弃；写 `SPDR` 清 `SPIF`；
+**读 `SPSR` 再读 `SPDR`** 也清 `SPIF`（`SPI.transfer()` 的忙等就靠这条）。
+**移位寄存器的输入就是它自己的输出**（台面 MOSI-MISO 短接）：模型没有从设备，引脚电平在可用时间步长
+下又是过期的（默认分频下一次传输 32 周期 vs 5 µs 一步），回环是唯一能让"主设备发出的字节"被观察到的接法。
+`SS` 拉低清 `MSTR` 这条不建模。
+
+**TWI（主模式）**：`TWBR` 0xB8、`TWSR` 0xB9、`TWAR` 0xBA、`TWDR` 0xBB、`TWCR` 0xBC、`TWAMR` 0xBD，向量 24。
+写 `TWCR` 的 `TWINT` 既是"清标志"也是"下一条命令"：`TWSTA` 发 START、`TWSTO` 发 STOP、
+都没有就把 `TWDR` 移出去（地址则按最低位分读写），SLA+R 之后的下一条命令是收一个字节。
+一个 SCL 周期 = `16 + 2*TWBR*4^TWPS` 个 CPU 周期（数据手册的位速率公式反过来读，所以不需要 `F_CPU`），
+START/STOP 各 1 个周期、一个字节 9 个。**总线上没有从设备，模型也不编一个**：每个地址字节都被 NACK，
+`TWSR` 报 `TW_MT_SLA_NACK` 0x20 / `TW_MR_SLA_NACK` 0x48，于是 `Wire.endTransmission()` 返回 2
+（"地址发出去收到 NACK"）——这正是芯片不在时固件看到的东西。`TWAR`/`TWAMR` 只存不用（没有从角色），
+`TWWC` 恒 0，仲裁丢失不建模。**STOP 完成后不置 `TWINT`**（数据手册明说）：置了会让 `Wire` 的中断
+在它自己的 `twi_stop()` 里反复重入，控制台一个字都出不来。
+
 **元件（`elm/arduino.rs`）**：dump type **217**、类名 `ArduinoUnoElm`、28 排针
 （0..13 = D0..D13，14 = AREF，15..20 = A0..A5，21 = IOREF，22 = RST，23 = 3V3，24 = 5V，
 25/26 = GND，27 = VIN）。21 个驱动（20 个 I/O + RESET 上拉），各占一个内部节点与一个电压源；
@@ -112,12 +135,16 @@ INT 的 `ISCn` 四模式，其中 **`ISCn=0`（低电平）没有标志位**，�
 ### 现在能用什么 / 不能用什么
 
 可用：`millis/micros/delay/delayMicroseconds`、`digitalRead/Write`、`pinMode`、
-`analogRead`（A0..A5）、`analogWrite`/`tone`（定时器 PWM）、`attachInterrupt`（引脚 2/3 = INT0/INT1，
-其他引脚要走 PCINT 的库）、`EEPROM.read/write/put/get`、`Serial.begin/print/println/write/available/read/flush`
-（含 `begin(baud, config)`）、`pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
+`analogRead`（A0..A5，另有片内温度通道 = MUX 8，固定返回 25 ℃ 的标称读数）、
+`analogWrite`/`tone`（定时器 PWM）、`attachInterrupt`（引脚 2/3 = INT0/INT1，
+其他引脚要走 PCINT 的库）、Timer1 输入捕获（D8/ICP1，含 `ISR(TIMER1_CAPT_vect)`）、
+`EEPROM.read/write/put/get`、`Serial.begin/print/println/write/available/read/flush`
+（含 `begin(baud, config)`）、`SPI.begin/transfer/setClockDivider/end`（回环，见上）、
+`Wire.begin/beginTransmission/write/endTransmission`（总线上没有从设备，恒返回 2）、
+`pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
 
-不可用/未建模：`SPI`、`Wire`(TWI)、`analogRead` 的片内温度通道（返回 0）、
-输入捕获硬件路径（`ICR1`/`ICP1`/向量 10）、`EEPROM` 自编程（`SPM` 是 no-op）。
+不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
+SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度通道的**真实温度**（没有热模型）。
 
 ---
 
@@ -125,12 +152,19 @@ INT 的 `ISCn` 四模式，其中 **`ISCn=0`（低电平）没有标志位**，�
 
 1. **时间模型**：以仿真时间为基准，`cycles_per_step` 每个被接受的时间步执行一次 → 固件相对墙钟是慢放。
    16 MHz 只在"每步周期数 ÷ 步长"这个意义上存在（默认 80 / 5 µs 正好是 16 MHz）。
-2. **引脚边沿按时间步采样**：`sync_pins` 一次一步，比时间步窄的脉冲可能看不见。
-3. **ADC**：固定 13 个 ADC 时钟（首次 25 未建模）；无噪声、无失调；温度通道不采样。
+2. **引脚边沿按时间步采样**：`sync_pins` 一次一步，比时间步窄的脉冲可能看不见
+   （所以 fixture 里的脉冲都做到 1 ms 宽；输入捕获的噪声消除器 `ICNC1` 因此也不建模）。
+3. **ADC**：固定 13 个 ADC 时钟（首次 25 未建模）；无噪声、无失调；温度通道固定返回
+   25 ℃ 的标称电压 0.314 V（1 mV/℃ 斜率 + 数据手册的 25 ℃ 偏置），没有热模型，也没法猜片间偏置。
 4. **EEPROM 写入时长**按数据手册（3.4/1.8 ms），以 CPU 周期计（假设 16 MHz）。
 5. **USART**：不建模帧错误/奇偶错误上报（`FE0/DOR0/UPE0` 恒 0）；接收端是宿主喂入的队列，不是引脚波形。
 6. **PCINT14**（PC6 = RESET 引脚）不参与：元件只把 PC0-PC5 喂给端口。
-7. **无 `SPI`/`TWI`/模拟比较器/看门狗**：`ANALOG_COMP`(23)、`TWI`(24)、`SPI_STC`(17) 向量存在但无人触发。
+7. **SPI 移位寄存器回环**（MOSI 短接到 MISO）：模型没有从设备，也不编一个。`SPI.transfer(x)` 返回 `x`；
+   `SS` 拉低清 `MSTR`、从模式不建模。
+8. **TWI 恒 NACK**：总线上没有从设备。`endTransmission()` 返回 2；`TWAR`/`TWAMR` 只存不用；
+   `TWWC` 恒 0；仲裁丢失/总线错误不可达。STOP 后不置 `TWINT`（数据手册：`TWSTO` 的注释）。
+9. **无模拟比较器/看门狗/SPM**：`ANALOG_COMP`(23) 向量存在但无人触发；`SPM`（0x95E8）当 nop，
+   `SPMCSR` 不建模，`SPM_READY`(25) 同理。
 
 ---
 
@@ -142,12 +176,35 @@ INT 的 `ISCn` 四模式，其中 **`ISCn=0`（低电平）没有标志位**，�
   **教训：单元测试只用手写小位移，覆盖不到这条路径；加外设时一定要编译真实 sketch 打一遍。**
   真值来自汇编器：`avr-as` 把 `std Z+q, r0` 编成 `0x8200 | (q&0x20)<<8 | (q&0x18)<<7 | (q&7)`。
   回归测试 `ldd_and_std_reach_the_whole_six_bit_displacement` 覆盖 0/1/7/8/15/24/31/56/63 + Y/Z。
+- **`SBRC`/`SBRS` 的寄存器在 bit[8:4]（`d`），不是第二寄存器半字节（`r`）。**
+  数据手册把它写成 `1111 111r rrrr 0bbb`，那个 `r` 是**寄存器序号**，和别的单寄存器指令一样在 bit[8:4]：
+  `avr-as` 把 `sbrs r0, 7` 编成 `0xFE07`、`sbrs r23, 7` 编成 `0xFF77`。原来两个分支都用 `self.reg(r)`，
+  于是 `SBRS` 在 r16..r31 上**碰巧**读对（低半字节 + bit9 正好凑出 16+r），在 r0..r15 上读错；
+  `SBRC` 反过来。旧测试用 r16，两个字段重合，永远测不出来。
+  **是被 SPI 的忙等炸出来的**：`SPI.transfer()` 的 `while (!(SPSR & _BV(SPIF)))` 被 gcc 编译成
+  `in r0, 0x2d; sbrs r0, 7`，而那条 `sbrs r0` 永不跳过 → sketch 卡死，串口只吐出半个字节。
+  回归测试 `sbrc_and_sbrs_name_the_register_in_bits_eight_to_four` 用 r0 与 r23（并覆盖两个极性）。
+  **教训推广：任何"两个字段恰好重合"的编码都可能在 r16..r31 上自洽；新加外设触发的真实固件是唯一的探测器。**
+- **调试"固件卡住"时先看 PC，再看它卡在哪条指令上。** 这次 `pc = 0x398`(= `sbrs` 那条)，
+  一条 4 周期死循环立刻指出了元凶；比在模型和电路之间来回猜快得多。
+- **e2e 断言前先数清固件/电路真的做了几次。** 写输入捕获 fixture 时把 `HIGH; delay; LOW; delay; HIGH`
+  数成"三个上升沿"（其实两个）、又把两沿间距算成 1 个 `delay(1)`（其实两个 `delay(1)`）。
+  错的期望值看起来和模型 bug 一模一样。
+- **排空串口的时间预算要盖住整行输出。** 断言"控制台里是 X"时，若 `c.run(N)` 不够把整行发完，
+  拿到的就是半截字符串——本次真的把 `"2 272 32712"` 的第三个数当成了最后一个数。
+  一个 9600 波特的字节是 16_720 周期，一个时间步才 80 周期。
+- **TWI 的 `TWINT` 不能在 STOP 之后置位。** 数据手册在 `TWSTO` 的注释里明写"不置"；
+  `Wire` 的中断里 `twi_stop()` 会自旋等 `TWSTO` 清零，STOP 一完成就置 `TWINT`，
+  于是中断在返回前又被重新触发，状态码还是刚才那个 `0x20` → ISR 自激、主程序一条指令都跑不到。
+  症状是"控制台完全空白"，不是"某行数字不对"。
 - **改完 `crates/` 必须 `wasm-pack build`**，否则前端 smoke 测的是旧模块（曾让"新接口不存在"被误判成前端 bug）。
 - **`sync_pins` 一次只改一位**（元件按位调用），所以边沿检测必须用"新旧整字节异或"。
-- **`write_data` 的特例拦截**：`PINx` 写忽略；`TIFR*`/`EIFR`/`PCIFR` 写 1 清零；`EECR`/`ADCSRA`/`UCSR0A`/`UDR0`
-  是自定义路径；`UBRR0H`/`EEARH` 有掩码；定时器 16 位低字节有高字节暂存。新增寄存器前先看这里。
-- **程序读要经 `Avr::load()`**（不是 `read_data`）：读 `UDR0` 会消费一个接收字节并清 `RXC0`。
-  `step()` 里所有程序读取都已切到 `load()`；`read_data()` 保持纯函数供外设内部使用。
+- **`write_data` 的特例拦截**：`PINx` 写忽略；`TIFR*`/`EIFR`/`PCIFR` 写 1 清零；`EECR`/`ADCSRA`/`UCSR0A`/`UDR0`/
+  `SPDR`/`SPSR`/`TWCR`/`TWSR` 是自定义路径；`UBRR0H`/`EEARH` 有掩码；定时器 16 位低字节有高字节暂存。
+  新增寄存器前先看这里。
+- **程序读要经 `Avr::load()`**（不是 `read_data`）：读 `UDR0` 会消费一个接收字节并清 `RXC0`，
+  读 `SPSR` 会为"随后访问 `SPDR` 清 `SPIF`"那一步上膛。`step()` 里所有程序读取都已切到 `load()`；
+  `read_data()` 保持纯函数供外设内部使用。
 - **fixture 必须有出处**：`.hex` 旁放 `.ino.txt` 原文，测试注释写清 `arduino-cli`/`avr-gcc` 版本。
 - **元素几何固定**：`set_points()` 决定尺寸（176×240），拖拽长度不影响；但放置仍需非零拖拽
   （`creation_failed()` 丢弃零尺寸元件）。
@@ -156,19 +213,19 @@ INT 的 `ISCn` 四模式，其中 **`ISCn=0`（低电平）没有标志位**，�
 
 ---
 
-## 4. 下一步（P3）
+## 4. 下一步
 
-推荐顺序（小的先做，SPI 最小、TWI 最大）：
+**P3 的五个目标做完四个**（SPI / 温度通道 / 输入捕获 / TWI），只剩：
 
-| # | 目标 | 关键寄存器 / 向量 | 做法要点 |
-|---|---|---|---|
-| 1 | **SPI 主模式** | `SPCR` 0x4C、`SPSR` 0x4D、`SPDR` 0x4E、向量 17 | 写 `SPDR` 启动 8 位移位（`SPI2X` 影响时钟分频但模型里可只记"一次传输占用 N 周期"）；完成后置 `SPIF`（读 `SPSR` 后再读 `SPDR` 才清）；`SPI.transfer` 忙等 `SPIF`。e2e：MOSI/SCK 需要外部从设备，或用 `SPDR` 回环（`MSTR` + 断言移位结果） |
-| 2 | **片内温度通道** | ADC `MUX=8`（现返回 0） | 返回一个 1.1 V 附近的合理值并注明"非校准值"即可；单元测试断言代码值范围而不是精确值 |
-| 3 | **输入捕获** | `TCCR1B` 的 `ICNC1/ICES1`、`ICR1`、`ICF1`、ICP1 = **D8/PB0**、向量 10 | 复用 `sync_pins` 的边沿检测（同 PCINT 那套），捕获时把 `TCNT1` 写进 `ICR1` 并置 `ICF1`；噪声消除器可不建模并注明 |
-| 4 | **TWI 主发送** | `TWBR` 0xB8、`TWCR` 0xBC、`TWSR` 0xB9、`TWDR` 0xBB、`TWAR` 0xBA、向量 24 | 状态机：START → SLA+W → 数据 → STOP，每步把状态码写进 `TWSR` 并置 `TWINT`；`Wire.endTransmission()` 最常用。e2e 可用同一 Uno 的两个 TWI 元件？不行——用软件模拟从机太复杂，建议只用单元测试手算状态码序列，e2e 只验证"不挂起" |
-| 5 | **SPM/自编程** | `SPMCSR` 0x57（`_SFR_IO8(0x37)`）、向量 25 | 只在 bootloader 场景需要；可最后做或不做（现状 no-op，需在 README 注明） |
+| # | 目标 | 为什么没做 |
+|---|---|---|
+| 5 | **SPM/自编程**（`SPMCSR` 0x57 = `_SFR_IO8(0x37)`、向量 25） | 只有 bootloader 和"自己写 flash 的 sketch"用得到，本仓库既没有 bootloader 场景也没有这样的 fixture；要做就得顺带建模页缓冲、页擦/页写时序（4.5 ms）、`SIGRD`/`BLBSET` 的签名与锁位读取。现状是 `SPM` 当 nop、`SPMCSR` 不建模，**已在 README 与 §2 注明**。要做的话配方与下面一样，另加：页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平。 |
 
-**加外设的固定配方**（P2 每一步都是这么做的）：
+顺手可做（都不是缺口，是别人留下的 TODO）：`web/`（参考前端）仍没有串口控制台面板——
+核心与 wasm 都齐了，照 `web-next/components/SerialConsole.svelte` 的做法加即可；加时注意
+`web/` 是行为契约，别让它退化。
+
+**加外设的固定配方**（P2/P3 每一步都是这么做的）：
 
 1. 从 `~/Library/Arduino15/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7/avr/include/avr/iom328p.h`
    取 SFR 数据地址与 `_VECTOR(n)` 号（**不要凭记忆**；I/O 地址 + 0x20 = 数据地址）。
@@ -200,8 +257,12 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 ```
 
 时序换算（16 MHz，Uno）：`delay(ms)` = `16000 * ms` 周期；`Serial.begin(9600)` 走 U2X：
-`UBRR = (F_CPU/4/baud - 1)/2 = 207`，每位 `8*208 = 1664` 周期（模式里按 `UBRR+1` 算），一帧 10 位。
-`micros()` 依赖 Timer0 溢出中断（`/64`、模式 3）。
+`UBRR = (F_CPU/4/baud - 1)/2 = 207`，每位 `8*208 = 1664` 周期（模式里按 `UBRR+1` 算），一帧 10 位 = 16_640。
+`micros()` 依赖 Timer0 溢出中断（`/64`、模式 3）。`SPI.begin()` 后 `SPCR = 0x50`（`SPR1:SPR0 = 00`）
+→ 分频 4，一次 `SPI.transfer` 8 个 SCK 周期 = 32 周期。`Wire.begin()` 后 `TWBR = 72`、`TWPS = 00`
+→ 一个 SCL 周期 `16 + 2*72 = 160` 周期，一个字节 9 个周期 = 1440。
+（单位测试里的 `begin_serial` 帮手故意用 `UBRR = 208`，所以那边的帧长是 16_720——两个数字都对，
+别拿一个去核对另一个。）
 
 ---
 
@@ -209,10 +270,10 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 
 | 路径 | 作用 |
 |---|---|
-| `crates/circuit-core/src/avr.rs` | AVR 核全部内容。分节：数据空间布局 → 核（`Avr`）→ 中断/外设推进 → 定时器 → USART0 → EEPROM → 外部/PCINT → ADC → Intel HEX → base64 → tests |
+| `crates/circuit-core/src/avr.rs` | AVR 核全部内容。分节：数据空间布局 → 核（`Avr`）→ 中断/外设推进 → 定时器 → USART0 → SPI → TWI → EEPROM → 外部/PCINT → ADC → Intel HEX → base64 → tests |
 | `crates/circuit-core/src/elm/arduino.rs` | Uno 元件：排针几何、GPIO 桥（`do_step`/`step_finished`）、dump/undump、绘制、`pin_debug` |
-| `crates/circuit-core/tests/arduino.rs` | e2e：真实固件 + 手算时序 |
-| `crates/circuit-core/tests/fixtures/` | 5 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial） |
+| `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
+| `crates/circuit-core/tests/fixtures/` | 8 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
 | `crates/circuit-wasm/src/session.rs` | 宿主门面 `Session`（wasm 的 `Sim` 委托到这里）；Arduino 段落含 `upload_firmware_hex` / `take_arduino_serial` 等 + 测试 |
 | `crates/circuit-wasm/src/lib.rs` | `#[wasm_bindgen]` 导出（`js_name` 小驼峰） |
@@ -224,7 +285,12 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 ## 7. 提交历史（本分支）
 
 ```
-（本文件的提交）  Hand the Arduino work over in writing
+9a8dfd4 Give the Uno a TWI master
+9fc2b10 Capture Timer1's counter on an edge at ICP1
+94e512c Read the on-chip temperature sensor on ADC channel 8
+4d5f312 Give the Uno an SPI master
+8929cdf Read SBRC/SBRS's register from bits 8:4
+f63bf62 Hand the Arduino work over in writing
 2b86f68 Document the peripherals P2 added
 b1644af Show a sketch's serial output in the new front-end
 87cb492 Expose the Uno's console through the host API
@@ -242,13 +308,15 @@ f2e6f5b Add an ATmega328P core and the Arduino Uno element
 ```
 
 P0 = `f2e6f5b`..`8ec3d85`（核心 / 测试 / 文档），P1 = `2ff4cd1`..`562b1e8`（定时器 / 真实固件 / 文档），
-P2 = `3689e80`..`2b86f68`（ADC → 外部中断 → EEPROM → UART → LDD 修复 → wasm → 前端 → 文档）。
+P2 = `3689e80`..`2b86f68`（ADC → 外部中断 → EEPROM → UART → LDD 修复 → wasm → 前端 → 文档），
+P3 = `8929cdf`..`9a8dfd4`（SBRC/SBRS 解码修复 → SPI → 温度通道 → 输入捕获 → TWI → 文档）。
 
 工作区仅剩两个与本次无关的未跟踪文件：`.playwright-mcp/`、`repro1.png`（**不要提交**）。
 
 ## 8. 还没提交的 / 待办
 
 - 未提交：无（工作区干净，见上）。
+- 未做：`SPM`/自编程（§4 的最后一个目标，已注明）。
 - 未做：`web/`（参考前端）的串口控制台面板——核心与 wasm 已齐备，照 `web-next` 的做法加即可；
   但注意 `web/` 是行为契约，加功能不要让它退化。
 - 未做：`README.md`/`ARCHITECTURE.md` 里"示波器 FFT/X-Y 在 `web/` 未接"等既有 TODO 与本线无关，别混进来。
