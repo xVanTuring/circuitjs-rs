@@ -169,11 +169,14 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   should raise `max_time_step` or `cycles_per_step`. This keeps results
   reproducible and independent of the host frame rate, exactly like the rest
   of the port.
-- **Peripherals start at GPIO.** Timer/PWM, ADC, UART and interrupts are
-  planned (the core exposes the whole vector table and `irq_raise`); today
-  `IN`/`OUT`/`SBI`/`CBI`/`SBIC`/`SBIS` on `PINB`/`PINC`/`PIND` are live, the
-  RESET pin holds and re-arms the core, and the 2.5 V logic threshold is the
-  simulator's, not the datasheet's `V_IH`/`V_IL`.
+- **Timer/counters 0, 1 and 2 and their interrupts are modelled**, which is
+  what makes real sketches run: `millis()`/`micros()`/`delay()` ride on the
+  Timer0 overflow interrupt, and `analogWrite()`/`tone()` on the compare
+  units (D5/D6/D9/D10/D11/D3). A `blink.ino` compiled by the real
+  `arduino-cli` toolchain is part of the test suite, and its `delay(500)`
+  lands on the step the cycle arithmetic predicts. Not modelled yet: ADC,
+  UART, external/pin-change interrupts and EEPROM. The 2.5 V logic threshold
+  is the simulator's, not the datasheet's `V_IH`/`V_IL`.
 
 ## Layout
 

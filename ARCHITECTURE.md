@@ -168,10 +168,23 @@ console, a pin monitor, a "upload sketch" file picker — is presentation and
 belongs to the front-end (the same split as `TextMetrics`: the core computes,
 the host shows).
 
-**What is not there yet.** Timer/PWM, ADC, UART and external interrupts; the
-core already carries the vector table and `Avr::irq_raise`, so those are
-peripheral models rather than core surgery. EEPROM reads return zero and
-self-programming (`SPM`) is a no-op.
+**Peripherals and interrupts.** Timer/counters 0, 1 and 2 are modelled —
+normal, CTC, fast PWM and phase correct, with the prescaler, all three possible
+TOP sources (0xFF, OCRnA, ICR1) and the compare pins (D5, D6, D9, D10, D11,
+D3) — which is the part real sketches actually use: `millis()`, `micros()` and
+`delay()` are built on the Timer0 overflow interrupt, and `analogWrite()` and
+`tone()` on the compare units. The interrupt path is level-based, as on the
+chip: a peripheral asserts `flag && enable`, the core takes the lowest vector
+number, and entering the vector clears the flag that raised it. Pins are read
+through `Avr::pin_level`, which folds a compare output into the port latch, so
+a sketch's PWM reaches the circuit as a square wave instead of being lost
+behind `PORTx`.
+
+**What a front-end provides, and what is still missing.** Firmware still
+arrives through `Elm::load_firmware_hex`; a UART console, a pin monitor and a
+file picker remain presentation. On the core side the gaps are ADC, UART,
+external and pin-change interrupts, input capture, and EEPROM (reads return 0;
+`SPM` is a no-op).
 
 ## What a macOS front-end needs
 
