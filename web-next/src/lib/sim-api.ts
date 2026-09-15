@@ -117,6 +117,27 @@ export interface SimLike {
   measurementInfo?(i: number): string;
   /** A data recorder's samples as the text the original downloaded. */
   dataRecorderText?(i: number): string;
+
+  // ---- firmware elements (the Arduino Uno) ---------------------------------
+  /**
+   * Load Intel HEX firmware into the element at `i`. Returns the error to show
+   * the user, or `undefined` when the upload succeeded.
+   */
+  uploadArduinoHex?(i: number, hex: string): string | undefined;
+  /**
+   * One line about the element's firmware — size, load address, cycles run — or
+   * `undefined` when the element runs none.
+   */
+  arduinoFirmware?(i: number): string | undefined;
+  /**
+   * Drain what the sketch at `i` has printed since the last call: `""` when
+   * there is nothing new, `undefined` when the element has no console.
+   */
+  takeArduinoSerial?(i: number): string | undefined;
+  /** Feed text to the sketch at `i`, where its `Serial.read` will find it. */
+  arduinoSerialInput?(i: number, text: string): boolean;
+  /** The element's EEPROM as lowercase hex, or `undefined` when it has none. */
+  arduinoEepromHex?(i: number): string | undefined;
 }
 
 /** Modifier bits accepted by `mouseDown` and `key`. */

@@ -179,6 +179,10 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'MonostableElm', label: 'Add Monostable' },
     ],
   },
+  {
+    label: 'Microcontrollers',
+    entries: [{ className: 'ArduinoUnoElm', label: 'Add Arduino Uno' }],
+  },
 ];
 
 /**

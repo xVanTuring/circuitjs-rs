@@ -12,6 +12,7 @@
 <script lang="ts">
   import { OPTION_CANDIDATES } from '../lib/sim-api';
   import ProbePanel from './ProbePanel.svelte';
+  import SerialConsole from './SerialConsole.svelte';
   import type { Session } from '../lib/session.svelte';
   import { circuitDesc, t } from '../lib/i18n.svelte';
 
@@ -95,6 +96,8 @@
   {/if}
 
   <ProbePanel {session} />
+
+  <SerialConsole {session} />
 </aside>
 
 <style>

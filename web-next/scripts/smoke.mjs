@@ -979,6 +979,55 @@ async function main() {
     `clicked (${lever.x},${lever.y}) inside ${JSON.stringify(flipped.rect)}`,
   );
 
+  // ---- Arduino serial console ----------------------------------------------
+  // The console only exists in this front-end, and it is the only way to see what
+  // a sketch prints. Start from a bare board, upload the sketch the core's own
+  // end-to-end test uses (real avr-gcc output, in the core's fixtures), run, and
+  // read the console.
+  const unoCircuit =
+    '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' +
+    '217 0 0 176 240 0 80 0 -\n';
+  await page.evaluate((text) => window.__sim.loadText(text, 'uno-serial'), unoCircuit);
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="serial-out"]').length === 1, null, {
+    timeout: 10000,
+  });
+  const bare = await page.evaluate(() => ({
+    // The board is identified by kind, so the panel shows even before upload.
+    boards: window.__sim.elementCount(),
+    out: document.querySelector('[data-testid="serial-out"]').textContent,
+  }));
+  check('a bare board still gets a console panel', bare.boards === 1 && bare.out === '', `${bare.boards} elements, "${bare.out}"`);
+
+  await page.setInputFiles(
+    '[data-testid="serial-upload"]',
+    path.join(webRoot, '..', 'crates', 'circuit-core', 'tests', 'fixtures', 'serial_uno.hex'),
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('.console .firmware')?.textContent ?? '').includes('bytes'),
+    null,
+    { timeout: 10000 },
+  );
+  // 9600 baud is 1672 cycles a bit, so the banner needs ~285k cycles: at the
+  // default 80 cycles a timestep that is ~3600 timesteps. Run those in the
+  // background, then render one frame — the panel drains the whole lot at once.
+  await page.evaluate(() => window.__sim.sim.run(4000));
+  await page.evaluate(() => window.__sim.step(0));
+  const printed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    'the console shows what the uploaded sketch printed',
+    printed.includes('Hello, circuit!'),
+    JSON.stringify(printed.slice(0, 60)),
+  );
+
+  // Typing a line hands it to the sketch, where the echo loop reads it back.
+  await page.fill('[data-testid="serial-input"]', 'ping');
+  await page.press('[data-testid="serial-input"]', 'Enter');
+  // Five bytes back out, a frame each: ~1050 timesteps, so double it.
+  await page.evaluate(() => window.__sim.sim.run(2200));
+  await page.evaluate(() => window.__sim.step(0));
+  const echoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check('the sketch echoes a line typed into the console', echoed.includes('ping'), JSON.stringify(echoed.slice(-40)));
+
   // ---- background grid ------------------------------------------------------
   // The grid is front-end decoration painted under the display list, so the
   // proof is an *empty* document: with nothing to replay, the canvas must
