@@ -532,6 +532,49 @@ impl Sim {
     }
 
     // -----------------------------------------------------------------
+    // Arduino (firmware elements)
+    // -----------------------------------------------------------------
+
+    /// Load Intel HEX firmware into the element at `i`, replacing whatever it
+    /// ran before. Returns the error to show the user, or `undefined` when the
+    /// upload succeeded.
+    #[wasm_bindgen(js_name = uploadArduinoHex)]
+    pub fn upload_arduino_hex(&mut self, i: usize, hex: &str) -> Option<String> {
+        self.s.upload_firmware_hex(i, hex).err()
+    }
+
+    /// One line about the element's firmware — how many bytes, where they load
+    /// and how many cycles have run — or `undefined` when it runs none.
+    #[wasm_bindgen(js_name = arduinoFirmware)]
+    pub fn arduino_firmware(&self, i: usize) -> Option<String> {
+        self.s.firmware_info(i)
+    }
+
+    /// Drain the serial console of the firmware element at `i`: what the
+    /// sketch has printed since the last call. `undefined` when the element
+    /// runs no firmware, `""` when there is nothing new.
+    ///
+    /// A console panel calls this once a frame and appends what it gets.
+    #[wasm_bindgen(js_name = takeArduinoSerial)]
+    pub fn take_arduino_serial(&mut self, i: usize) -> Option<String> {
+        self.s.take_arduino_serial(i)
+    }
+
+    /// Send text to the firmware element at `i`, where the sketch's
+    /// `Serial.read` will find it. `false` when the index is out of range.
+    #[wasm_bindgen(js_name = arduinoSerialInput)]
+    pub fn arduino_serial_input(&mut self, i: usize, text: &str) -> bool {
+        self.s.arduino_serial_input(i, text)
+    }
+
+    /// The firmware element's EEPROM as lowercase hex (2048 characters for an
+    /// Uno), or `undefined` when it has none.
+    #[wasm_bindgen(js_name = arduinoEepromHex)]
+    pub fn arduino_eeprom_hex(&self, i: usize) -> Option<String> {
+        self.s.eeprom_hex(i)
+    }
+
+    // -----------------------------------------------------------------
     // Scopes
     // -----------------------------------------------------------------
 

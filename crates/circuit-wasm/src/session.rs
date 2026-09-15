@@ -686,6 +686,58 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Load Intel HEX firmware into the element at `i`, replacing whatever it
+    /// ran before. This is the "upload a sketch" path.
+    pub fn upload_firmware_hex(&mut self, i: usize, hex: &str) -> Result<(), String> {
+        match self.sim.get_elm_mut(i) {
+            Some(e) => e.load_firmware_hex(hex),
+            None => Err("no such element".to_string()),
+        }
+    }
+
+    /// One line about the element's firmware, or `None` when it runs none.
+    pub fn firmware_info(&self, i: usize) -> Option<String> {
+        self.sim.get_elm(i)?.firmware_info()
+    }
+
+    /// Drain the serial console of the firmware element at `i`.
+    ///
+    /// `None` when the index is out of range or the element runs no firmware,
+    /// `Some("")` when it does but has printed nothing since the last call.
+    /// The console *drains*: a front-end calls this once a frame and appends
+    /// what it gets, so output is delivered once and the buffer stays bounded.
+    ///
+    /// A sketch prints bytes, not text, so anything that is not valid UTF-8 is
+    /// replaced rather than losing the whole frame.
+    pub fn take_arduino_serial(&mut self, i: usize) -> Option<String> {
+        let bytes = self.sim.get_elm_mut(i)?.take_serial()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Send bytes to the firmware element at `i` as if they had arrived on its
+    /// serial port, where `Serial.read` will find them. `false` when the index
+    /// is out of range.
+    pub fn arduino_serial_input(&mut self, i: usize, text: &str) -> bool {
+        match self.sim.get_elm_mut(i) {
+            Some(e) => {
+                e.serial_input(text.as_bytes());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The firmware element's EEPROM as lowercase hex, or `None` when it has
+    /// none. 1 KiB on an Uno, so 2048 characters.
+    pub fn eeprom_hex(&self, i: usize) -> Option<String> {
+        let bytes = self.sim.get_elm(i)?.eeprom()?;
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            out.push_str(&format!("{b:02x}"));
+        }
+        Some(out)
+    }
+
     /// Write one edit row, as the generated edit dialog does.
     ///
     /// The frozen surface carries a number, so a row whose payload is text
@@ -1696,6 +1748,57 @@ p 48 32 48 48 1 0 0
         assert_eq!(s.measurement_info(9999), "null", "no such element");
         assert_eq!(s.data_recorder_text(source), "", "not a recorder");
         assert_eq!(s.data_recorder_text(9999), "");
+    }
+
+    /// An Uno whose firmware is three loads and three stores: set UCSR0C to
+    /// 8N1, enable the transmitter, then print 'A' forever at 16 cycles per
+    /// bit (UBRR0 stays 0, which the model takes at face value).
+    fn uno_that_prints() -> String {
+        let program: [u16; 10] = [
+            0xE086, 0x9380, 0x00C2, // ldi r24, 6   ; sts UCSR0C
+            0xE088, 0x9380, 0x00C1, // ldi r24, 8   ; sts UCSR0B (TXEN0)
+            0xE481, 0x9380, 0x00C6, // ldi r24, 'A' ; sts UDR0
+            0xCFFF, // rjmp .
+        ];
+        let mut bytes = Vec::new();
+        for w in program {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        format!(
+            "217 0 0 176 240 0 80 0 {}\n",
+            circuit_core::avr::b64_encode(&bytes)
+        )
+    }
+
+    #[test]
+    fn a_sketchs_serial_output_reaches_the_host() {
+        let mut s = session(&uno_that_prints());
+        s.set_running(true);
+        // A frame is ten bits of sixteen cycles, so even a few milliseconds
+        // of simulation hold hundreds of bytes. (The first `run` of a session
+        // only steps once, so give it a frame's worth of work to do.)
+        s.run(20.0);
+        let i = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::ArduinoUno)
+            .expect("the board");
+
+        let text = s.take_arduino_serial(i).expect("the Uno has a console");
+        assert!(text.starts_with('A'), "the sketch printed {text:?}");
+        assert_eq!(
+            s.take_arduino_serial(i).unwrap(),
+            "",
+            "draining hands the output over once"
+        );
+        assert!(s.arduino_serial_input(i, "hi"), "input goes to the board");
+        assert_eq!(s.eeprom_hex(i).unwrap().len(), 2048, "1 KiB as hex");
+
+        assert_eq!(s.take_arduino_serial(9999), None, "no such element");
+        assert!(!s.arduino_serial_input(9999, "hi"));
+        assert_eq!(s.eeprom_hex(9999), None);
+        // A resistor has no console either.
+        let mut plain = session(DIVIDER);
+        assert_eq!(plain.take_arduino_serial(0), None);
+        assert_eq!(plain.eeprom_hex(0), None);
     }
 
     #[test]
