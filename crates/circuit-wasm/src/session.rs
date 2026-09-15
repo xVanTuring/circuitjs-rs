@@ -432,7 +432,8 @@ impl Session {
     pub fn render(&mut self, metrics: &mut dyn TextMetrics) -> Vec<f64> {
         let settings = self.sim.st.draw_settings(self.sim.sim_running);
         let mouse = self.editor.mouse_elm;
-        self.dl = editor::render(&mut self.sim, &settings, mouse, metrics);
+        let rubber_band = self.editor.selected_area;
+        self.dl = editor::render(&mut self.sim, &settings, mouse, rubber_band, metrics);
         self.dl.ops().to_vec()
     }
 

@@ -87,7 +87,10 @@ passes a JS callback, headless code passes an approximation, AppKit will pass
 they are pure functions of the document. They live in
 [`editor.rs`](crates/circuit-core/src/editor.rs) for the same reason as the display
 list: two front-ends that compute hit-testing independently will disagree with each
-other and with what is drawn.
+other and with what is drawn. The rubber band itself is drawn too: `editor::render`
+takes the editor's `selected_area` and appends it last, in the select colour,
+exactly where the original's `CirSim.paintGraph` painted it — so every front-end
+shows the marquee without implementing it.
 
 - `View` owns the pan/zoom transform and the circuit↔screen mapping, stored the way
   Canvas2D stores it so the same six numbers go to `setTransform` or

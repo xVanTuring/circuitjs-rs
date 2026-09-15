@@ -695,19 +695,23 @@ impl Elm for NoopElm {
 // Rendering
 // =====================================================================
 
-/// Build the frame's drawing commands.
+/// Build one frame's drawing commands.
 ///
 /// The caller supplies the settings (colours, which overlays are on) and a text
 /// metrics implementation, then replays the result. No platform types are
 /// involved, so the same document renders identically everywhere.
+///
+/// `selected_area` is the editor's rubber band, in circuit coordinates; the
+/// original drew it last in `CirSim.paintGraph`, so it never gets overdrawn.
 pub fn render(
     sim: &mut Simulator,
     settings: &DrawSettings,
     mouse_elm: Option<usize>,
+    selected_area: Option<Rect>,
     metrics: &mut dyn TextMetrics,
 ) -> DisplayList {
     let mut d = DisplayList::new();
-    render_into(sim, settings, mouse_elm, metrics, &mut d);
+    render_into(sim, settings, mouse_elm, selected_area, metrics, &mut d);
     d
 }
 
@@ -716,6 +720,7 @@ pub fn render_into(
     sim: &mut Simulator,
     settings: &DrawSettings,
     mouse_elm: Option<usize>,
+    selected_area: Option<Rect>,
     metrics: &mut dyn TextMetrics,
     d: &mut DisplayList,
 ) {
@@ -737,6 +742,11 @@ pub fn render_into(
     for p in &sim.post_draw_list {
         d.fill_oval(p.x - 3, p.y - 3, 7, 7);
     }
+    // The rubber band goes last, after even the posts, as in `paintGraph`.
+    if let Some(r) = selected_area {
+        d.set_color(&settings.select_color);
+        d.draw_rect(r.x, r.y, r.width, r.height);
+    }
     d.end();
 }
 
@@ -747,7 +757,7 @@ pub fn render_headless(
     mouse_elm: Option<usize>,
 ) -> DisplayList {
     let mut metrics = ApproxTextMetrics;
-    render(sim, settings, mouse_elm, &mut metrics)
+    render(sim, settings, mouse_elm, None, &mut metrics)
 }
 
 /// The info panel text, one line per entry. Empty entries are dropped.
@@ -1073,6 +1083,47 @@ r 32 32 0 32 0 1000
         assert_eq!(dl.save_depth, 0, "save/restore must be balanced");
         // The stream must terminate with the END opcode.
         assert_eq!(*dl.ops().last().unwrap(), crate::draw::op::END);
+    }
+
+    #[test]
+    fn the_rubber_band_is_appended_last_in_the_select_colour() {
+        let mut s = sim();
+        let settings = s.st.draw_settings(true);
+        let plain = render_headless(&mut s, &settings, None);
+        let mut metrics = crate::draw::ApproxTextMetrics;
+        let band = render(
+            &mut s,
+            &settings,
+            None,
+            Some(Rect::new(16, 32, 64, 48)),
+            &mut metrics,
+        );
+        let (p, b) = (plain.ops(), band.ops());
+        // The band is `COLOR cyan` + `RECT x y w h` wedged before the END, and
+        // nothing else in the frame moves: the original painted it last in
+        // `CirSim.paintGraph`, above even the posts.
+        assert_eq!(b.len(), p.len() + 9, "COLOR(4) + RECT(5) replaces END(1)");
+        assert_eq!(
+            &b[..p.len() - 1],
+            &p[..p.len() - 1],
+            "the rest of the frame is untouched"
+        );
+        let cyan = settings.select_color.clone();
+        assert_eq!(
+            &b[p.len() - 1..],
+            &[
+                crate::draw::op::COLOR,
+                cyan.r as f64,
+                cyan.g as f64,
+                cyan.b as f64,
+                crate::draw::op::RECT,
+                16.0,
+                32.0,
+                64.0,
+                48.0,
+                crate::draw::op::END,
+            ]
+        );
     }
 
     #[test]
