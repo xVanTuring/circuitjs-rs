@@ -579,7 +579,7 @@ impl Avr {
     /// The 6-bit displacement of the LDD/STD family: bits `[2:0]`, `[11:10]`
     /// and `[13:12]`.
     fn ld_disp(op: u16) -> usize {
-        ((op & 7) | ((op >> 7) & 0x30) | ((op >> 8) & 0x20)) as usize
+        ((op & 7) | ((op >> 7) & 0x38) | ((op >> 8) & 0x20)) as usize
     }
 
     /// Skip the next instruction: one base cycle plus one per word of the
@@ -2541,22 +2541,55 @@ mod tests {
         assert_eq!(avr.reg16(26), 0x0102);
     }
 
-    #[test]
-    fn ldd_uses_the_six_bit_displacement() {
-        // LDD r16, Z+6: 10q0 qq0d dddd 0qqq with q5 = bit 13... build the
-        // word and read a byte six past Z.
-        let q: u16 = 6;
-        let ldd = 0x8000u16
+    /// `LDD Rd, Z+q` (or `STD Z+q, Rd` when `store`), with `y` selecting the
+    /// Y pointer. The layout is the assembler's: `avr-as` emits `std Z+q, r0`
+    /// as `0x8200 | (q & 0x20) << 8 | (q & 0x18) << 7 | (q & 7)`, so the
+    /// displacement's bit 3 is opcode bit 10.
+    fn ldd_std(store: bool, y: bool, rd: u16, q: u16) -> u16 {
+        0x8000
+            | if y { 0x0008 } else { 0 }
             | ((q & 0x20) << 8)
             | ((q & 0x18) << 7)
-            | (16 << 4)
-            | (q & 0x07);
-        let mut avr = prog(&[ldd]);
+            | if store { 0x0200 } else { 0 }
+            | (rd << 4)
+            | (q & 0x07)
+    }
+
+    #[test]
+    fn ldd_and_std_reach_the_whole_six_bit_displacement() {
+        // Every third of the range: low bits only, the first displacement
+        // with bit 3 set, and the largest ones. A dropped bit 3 reads or
+        // writes eight bytes short of where the compiler meant.
+        let offsets = [0u16, 1, 7, 8, 15, 24, 31, 56, 63];
+        let mut words = Vec::new();
+        for &q in &offsets {
+            words.push(ldd_std(false, false, 16, q)); // ldd r16, Z+q
+            words.push(ldd_std(true, false, 16, q)); // std Z+q, r16
+        }
+        let mut avr = prog(&words);
         avr.set_reg16(30, 0x0100);
-        avr.write_data(0x0106, 77);
+        for &q in &offsets {
+            avr.write_data(0x0100 + q as usize, 0x11);
+            avr.run(2);
+            assert_eq!(avr.reg(16), 0x11, "ldd r16, Z+{q} read the wrong byte");
+            avr.set_reg(16, 0x22);
+            avr.run(2);
+            assert_eq!(avr.read_data(0x0100 + q as usize), 0x22, "std Z+{q}, r16");
+        }
+        assert_eq!(avr.reg16(30), 0x0100, "the pointer is untouched");
+    }
+
+    #[test]
+    fn ldd_and_std_also_work_through_y() {
+        let mut avr = prog(&[ldd_std(false, true, 16, 24), ldd_std(true, true, 16, 24)]);
+        avr.set_reg16(28, 0x0200);
+        avr.write_data(0x0218, 0x33);
         avr.run(2);
-        assert_eq!(avr.reg(16), 77);
-        assert_eq!(avr.reg16(30), 0x0100, "LDD leaves the pointer alone");
+        assert_eq!(avr.reg(16), 0x33, "ldd r16, Y+24");
+        avr.set_reg(16, 0x44);
+        avr.run(2);
+        assert_eq!(avr.read_data(0x0218), 0x44, "std Y+24, r16");
+        assert_eq!(avr.reg16(28), 0x0200);
     }
 
     #[test]
