@@ -723,6 +723,38 @@ mod tests {
     }
 
     #[test]
+    fn a_transformer_awaiting_its_first_drag_draws_nothing() {
+        // A transformer's geometry divides by the distance between its two
+        // posts, so between the click and the first move it would draw a line
+        // out to the circuit origin. The original never painted such a
+        // sizeless `dragElm`, and neither may this frame.
+        let mut s = session(DIVIDER);
+        render(&mut s);
+        let before = s.dl.ops().to_vec();
+        let n = s.element_count();
+        assert!(s.start_add("TransformerElm"));
+        let (x0, y0) = s.view.to_screen(300.0, 300.0);
+        mouse_down(&mut s, x0, y0, 0);
+        assert_eq!(s.element_count(), n + 1, "the part exists from the click");
+        render(&mut s);
+        assert_eq!(
+            s.dl.ops(),
+            before.as_slice(),
+            "the sizeless pending part adds nothing to the frame",
+        );
+        // The first drag gives it two distinct endpoints; now it draws.
+        let (x1, y1) = s.view.to_screen(364.0, 300.0);
+        mouse_drag(&mut s, x1, y1);
+        render(&mut s);
+        assert!(
+            s.dl.ops().len() > before.len(),
+            "a dragged-out transformer draws",
+        );
+        mouse_up(&mut s, x1, y1);
+        assert_eq!(s.element_count(), n + 1);
+    }
+
+    #[test]
     fn a_wheel_over_a_resistor_steps_its_value_and_elsewhere_zooms() {
         let mut s = session(DIVIDER);
         render(&mut s);

@@ -703,28 +703,58 @@ impl Elm for NoopElm {
 ///
 /// `selected_area` is the editor's rubber band, in circuit coordinates; the
 /// original drew it last in `CirSim.paintGraph`, so it never gets overdrawn.
+/// `pending_add` is the element being dragged out of the add-element gesture,
+/// if any — see [`render_into`] for why it is kept invisible at first.
 pub fn render(
     sim: &mut Simulator,
     settings: &DrawSettings,
     mouse_elm: Option<usize>,
     selected_area: Option<Rect>,
+    pending_add: Option<usize>,
     metrics: &mut dyn TextMetrics,
 ) -> DisplayList {
     let mut d = DisplayList::new();
-    render_into(sim, settings, mouse_elm, selected_area, metrics, &mut d);
+    render_into(
+        sim,
+        settings,
+        mouse_elm,
+        selected_area,
+        pending_add,
+        metrics,
+        &mut d,
+    );
     d
 }
 
 /// The same as [`render`], appending to an existing list.
+#[allow(clippy::too_many_arguments)] // one argument per original paint input
 pub fn render_into(
     sim: &mut Simulator,
     settings: &DrawSettings,
     mouse_elm: Option<usize>,
     selected_area: Option<Rect>,
+    pending_add: Option<usize>,
     metrics: &mut dyn TextMetrics,
     d: &mut DisplayList,
 ) {
     for i in 0..sim.elms.len() {
+        // `CirSim.paint` drew the element being created only once it had size:
+        //
+        //     if (dragElm != null && (dragElm.x != dragElm.x2 || dragElm.y != dragElm.y2))
+        //         dragElm.draw(g);
+        //
+        // The port keeps the pending element in `elms` (the gesture drags it by
+        // index), so without the same guard a transformer or transmission line
+        // is drawn while its two endpoints still coincide: `set_points` divides
+        // by the zero end-to-end distance, `NaN.floor() as i32` saturates to
+        // `0`, and the coil posts land on the circuit origin — a line out to
+        // (0, 0) that only disappears once the drag begins.
+        if pending_add == Some(i) {
+            let b = sim.elms[i].base();
+            if b.x == b.x2 && b.y == b.y2 {
+                continue;
+            }
+        }
         let mut ctx = DrawCtx {
             s: settings,
             my_index: i,
@@ -757,7 +787,14 @@ pub fn render_headless(
     mouse_elm: Option<usize>,
 ) -> DisplayList {
     let mut metrics = ApproxTextMetrics;
-    render(sim, settings, mouse_elm, None, &mut metrics)
+    render(
+        sim,
+        settings,
+        mouse_elm,
+        None,
+        None,
+        &mut metrics,
+    )
 }
 
 /// The info panel text, one line per entry. Empty entries are dropped.
@@ -1096,6 +1133,7 @@ r 32 32 0 32 0 1000
             &settings,
             None,
             Some(Rect::new(16, 32, 64, 48)),
+            None,
             &mut metrics,
         );
         let (p, b) = (plain.ops(), band.ops());
@@ -1183,6 +1221,51 @@ r 32 32 0 32 0 1000
         let idx = Editor::add_element(&mut s, "ResistorElm", p, p).expect("resistor");
         assert!(!Editor::finish_add(&mut s, idx, p, p));
         assert_eq!(s.elms.len(), n, "a zero-length element must be discarded");
+    }
+
+    #[test]
+    fn a_pending_part_is_invisible_until_the_drag_gives_it_size() {
+        for name in ["TransformerElm", "TappedTransformerElm", "TransLineElm"] {
+            let mut s = Simulator::new();
+            let idx = Editor::add_element(&mut s, name, 320, 160).expect(name);
+            let settings = s.st.draw_settings(false);
+            let mut metrics = crate::draw::ApproxTextMetrics;
+            // The click has landed but the pointer has not moved. `CirSim.paint`
+            // never drew such a `dragElm` (`x != x2 || y != y2`); drawing it
+            // divides the coil geometry by the zero endpoint distance, the NaN
+            // saturates to 0, and the part sprouts a line out to the origin.
+            let frame = render(&mut s, &settings, None, None, Some(idx), &mut metrics);
+            assert!(
+                !frame.ops().contains(&crate::draw::op::LINE),
+                "{name} must draw nothing while it still has no size",
+            );
+            // The first drag snaps the far post away from the press point, and
+            // the part draws normally with finite geometry.
+            {
+                let b = s.elms[idx].base_mut();
+                b.x2 = b.x + 64;
+            }
+            s.elms[idx].set_points();
+            let frame = render(&mut s, &settings, None, None, Some(idx), &mut metrics);
+            assert!(
+                frame.ops().contains(&crate::draw::op::LINE),
+                "{name} should draw once dragged out",
+            );
+            let ops = frame.ops();
+            let mut i = 0;
+            while i < ops.len() {
+                if ops[i] == crate::draw::op::LINE {
+                    let (x1, y1, x2, y2) = (ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4]);
+                    assert!(
+                        (x1, y1) != (0.0, 0.0) && (x2, y2) != (0.0, 0.0),
+                        "{name} drew a line to the circuit origin: {ops:?}",
+                    );
+                    i += 5;
+                } else {
+                    i += 1;
+                }
+            }
+        }
     }
 
     #[test]

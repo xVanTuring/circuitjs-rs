@@ -433,7 +433,22 @@ impl Session {
         let settings = self.sim.st.draw_settings(self.sim.sim_running);
         let mouse = self.editor.mouse_elm;
         let rubber_band = self.editor.selected_area;
-        self.dl = editor::render(&mut self.sim, &settings, mouse, rubber_band, metrics);
+        // A transformer or transmission line dragged out of a bare click would
+        // draw a line to the circuit origin until the first move gives it two
+        // distinct endpoints; `render` hides it until then, as `CirSim.paint`
+        // hid the sizeless `dragElm`.
+        let pending = match self.gesture {
+            Gesture::AddElm(i) => Some(i),
+            _ => None,
+        };
+        self.dl = editor::render(
+            &mut self.sim,
+            &settings,
+            mouse,
+            rubber_band,
+            pending,
+            metrics,
+        );
         self.dl.ops().to_vec()
     }
 
