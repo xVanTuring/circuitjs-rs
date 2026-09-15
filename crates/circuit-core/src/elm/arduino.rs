@@ -31,7 +31,7 @@
 //! load, deep links, undo and clipboard all carry the sketch's machine code
 //! through the one existing file-format path.
 
-use crate::avr::{self, Avr, DATA_DDR, DATA_PORT, HexImage};
+use crate::avr::{self, Avr, DATA_DDR, HexImage};
 use crate::draw::{DisplayList, DrawCtx};
 use crate::elm::{Base, Elm, ElmKind, Point};
 use crate::models::ModelStore;
@@ -223,7 +223,7 @@ impl ArduinoElm {
         for i in 0..N_DRIVE - 1 {
             let (port, bit) = DRIVE_IO[i];
             let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
-            let high = self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0;
+            let high = self.avr.pin_level(port, bit);
             out[i] = (high, ddr);
         }
         out
@@ -359,7 +359,9 @@ impl Elm for ArduinoElm {
             let (v, r) = if i < N_DRIVE - 1 {
                 let (port, bit) = DRIVE_IO[i];
                 let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
-                let high = self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0;
+                // `pin_level` folds in a timer/counter compare output, so a
+                // sketch's analogWrite() reaches the wire as a square wave.
+                let high = self.avr.pin_level(port, bit);
                 if ddr {
                     (if high { HIGH_V } else { 0.0 }, R_DRIVE)
                 } else if high {
@@ -464,7 +466,7 @@ impl Elm for ArduinoElm {
             let (high, driven) = {
                 let (port, bit) = DRIVE_IO[i];
                 (
-                    self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0,
+                    self.avr.pin_level(port, bit),
                     self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0,
                 )
             };

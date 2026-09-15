@@ -70,9 +70,27 @@ pub const F_I: u8 = 1 << 7;
 /// 32 Ki words of program memory, as on the ATmega328P.
 pub const FLASH_WORDS: usize = 32 * 1024;
 
-/// Vectors are `2` words apart on the ATmega328P, so vector *n* (1-based,
-/// as the datasheet numbers them; 1 is RESET) starts at word `2 * (n - 1)`.
+/// `avr-libc`'s `_VECTOR(k)` — and with it the datasheet's vector table,
+/// where slot 0 is RESET and slot 1 is INT0 — puts vector `k` at byte `4 * k`,
+/// i.e. word `2 * k`: each slot is one `jmp`. `TIMER0_OVF` is `_VECTOR(16)`
+/// and therefore word 0x20, which is exactly where `__vector_16` lands in a
+/// sketch linked by the real toolchain (byte 0x40 of blink.ino.elf).
 pub const VECTOR_STRIDE_WORDS: u16 = 2;
+
+/// Vector numbers, as `avr-libc`'s `_VECTOR(n)` and the datasheet table
+/// number them (1 = RESET).
+pub const VEC_INT0: u32 = 1;
+pub const VEC_INT1: u32 = 2;
+pub const VEC_TIMER2_COMPA: u32 = 7;
+pub const VEC_TIMER2_COMPB: u32 = 8;
+pub const VEC_TIMER2_OVF: u32 = 9;
+pub const VEC_TIMER1_CAPT: u32 = 10;
+pub const VEC_TIMER1_COMPA: u32 = 11;
+pub const VEC_TIMER1_COMPB: u32 = 12;
+pub const VEC_TIMER1_OVF: u32 = 13;
+pub const VEC_TIMER0_COMPA: u32 = 14;
+pub const VEC_TIMER0_COMPB: u32 = 15;
+pub const VEC_TIMER0_OVF: u32 = 16;
 
 /// Power-on stack pointer: the top of SRAM.
 pub const SP_RESET: usize = DATA_END - 1;
@@ -94,10 +112,15 @@ pub struct Avr {
     pub pc: u16,
     /// Total cycles executed since the core was constructed or reset.
     pub cycles: u64,
-    /// One bit per interrupt source currently requesting service.
-    /// Peripherals raise lines with [`Avr::irq_raise`]; nothing in the core
-    /// itself does, so a bare core never takes an interrupt.
+    /// One bit per interrupt source currently requesting service, indexed by
+    /// the datasheet's vector number. Peripheral models inside the core set
+    /// their own flags instead (see [`Avr::interrupt_vector`]); this mask is
+    /// for lines the host drives with [`Avr::irq_raise`].
     pending: u32,
+    /// The two 8-bit timer/counters and the 16-bit one.
+    t0: TimerState,
+    t1: TimerState,
+    t2: TimerState,
 }
 
 impl Default for Avr {
@@ -114,6 +137,9 @@ impl Avr {
             pc: 0,
             cycles: 0,
             pending: 0,
+            t0: TimerState::initial(),
+            t1: TimerState::initial(),
+            t2: TimerState::initial(),
         }
     }
 
@@ -125,6 +151,9 @@ impl Avr {
         self.pc = 0;
         self.cycles = 0;
         self.set_sp(SP_RESET);
+        self.t0 = TimerState::initial();
+        self.t1 = TimerState::initial();
+        self.t2 = TimerState::initial();
     }
 
     pub fn flash(&self) -> &[u16] {
@@ -202,6 +231,42 @@ impl Avr {
     pub fn write_data(&mut self, addr: usize, value: u8) {
         if addr == DATA_PIN[0] || addr == DATA_PIN[1] || addr == DATA_PIN[2] {
             return;
+        }
+        // Timer interrupt flags are write-one-to-clear.
+        if addr == TIMER0.tifr || addr == TIMER1.tifr || addr == TIMER2.tifr {
+            self.data[addr] &= !value;
+            return;
+        }
+        // The 16-bit timer's registers are written high byte first; the value
+        // takes effect when the low byte arrives, as on the chip.
+        if addr == TIMER1.tcnt_h || addr == TIMER1.ocr_a_h || addr == TIMER1.ocr_b_h
+            || addr == TIMER1.icr_h
+        {
+            self.t1.hi_temp = value;
+            return;
+        }
+        if addr == TIMER1.tcnt_l || addr == TIMER1.ocr_a_l || addr == TIMER1.ocr_b_l
+            || addr == TIMER1.icr_l
+        {
+            if let Some(slot) = self.data.get_mut(addr) {
+                *slot = value;
+            }
+            if let Some(slot) = self.data.get_mut(addr + 1) {
+                *slot = self.t1.hi_temp;
+            }
+            return;
+        }
+        // Re-selecting the clock source restarts the prescaler on the chip, so
+        // the next tick is a whole prescaler period away.
+        if addr == TIMER0.tccr_b || addr == TIMER2.tccr_b || addr == TIMER1.tccr_b {
+            let now = self.cycles;
+            if addr == TIMER0.tccr_b {
+                self.t0.last_tick = now;
+            } else if addr == TIMER2.tccr_b {
+                self.t2.last_tick = now;
+            } else {
+                self.t1.last_tick = now;
+            }
         }
         if let Some(slot) = self.data.get_mut(addr) {
             *slot = value;
@@ -994,6 +1059,7 @@ impl Avr {
 
         self.pc = pc as u16;
         self.cycles += cycles as u64;
+        self.tick_timers();
         cycles
     }
 
@@ -1009,19 +1075,500 @@ impl Avr {
     pub fn run(&mut self, budget: u64) -> u64 {
         let mut used = 0u64;
         while used < budget {
-            if self.pending != 0 && self.flag(F_I) {
-                let vector = self.pending.trailing_zeros();
-                self.pending &= !(1u32 << vector);
-                self.push16(self.pc);
-                self.data[SREG] &= !F_I;
-                self.pc = (vector as u16).wrapping_mul(VECTOR_STRIDE_WORDS);
-                used += 4;
-                continue;
+            if self.flag(F_I) {
+                if let Some(vector) = self.interrupt_vector() {
+                    self.clear_irq_source(vector);
+                    self.push16(self.pc);
+                    self.data[SREG] &= !F_I;
+                    self.pc = (vector as u16).wrapping_mul(VECTOR_STRIDE_WORDS);
+                    used += 4;
+                    continue;
+                }
             }
             used += u64::from(self.step());
         }
         used
     }
+
+    /// The pending interrupt with the highest priority, which on the AVR is
+    /// simply the lowest vector number. Peripheral sources are level-based —
+    /// a timer's flag stays set until something clears it — so this re-reads
+    /// the flags rather than latching anything.
+    fn interrupt_vector(&self) -> Option<u32> {
+        (1..=N_VECTORS).find(|&v| self.pending & (1 << v) != 0 || self.timer_irq(v))
+    }
+
+    /// Is the timer line watching vector `v` asserting (flag set and enabled)?
+    fn timer_irq(&self, v: u32) -> bool {
+        let Some((tifr, timsk, mask)) = timer_irq_flag(v) else {
+            return false;
+        };
+        self.read_data(tifr) & mask != 0 && self.read_data(timsk) & mask != 0
+    }
+
+    /// Entering a peripheral vector clears the flag that raised it, as the
+    /// hardware does; an externally raised line comes out of the mask.
+    fn clear_irq_source(&mut self, v: u32) {
+        if let Some((tifr, _, mask)) = timer_irq_flag(v) {
+            self.write_data(tifr, mask);
+        }
+        self.pending &= !(1u32 << v);
+    }
+
+    /// Advance every timer over the cycles the last instruction consumed.
+    fn tick_timers(&mut self) {
+        let now = self.cycles;
+        tick8(&mut self.data, &mut self.t0, &TIMER0, now);
+        tick16(&mut self.data, &mut self.t1, &TIMER1, now);
+        tick8(&mut self.data, &mut self.t2, &TIMER2, now);
+    }
+
+    /// The level a pin is actually driven to, port latch or timer compare
+    /// output. A front-end uses this instead of reading `PORTx` so PWM shows
+    /// up on the wire.
+    pub fn pin_level(&self, port: usize, bit: u8) -> bool {
+        match self.timer_pin_level(port, bit) {
+            Some(level) => level,
+            None => self.read_data(DATA_PORT[port]) & (1 << bit) != 0,
+        }
+    }
+
+    /// The compare unit's level for a pin, when it reaches that pin at all: a
+    /// timer only drives a pin that is an output and whose channel has a
+    /// non-zero `COMnx` setting.
+    fn timer_pin_level(&self, port: usize, bit: u8) -> Option<bool> {
+        if self.read_data(DATA_DDR[port]) & (1 << bit) == 0 {
+            return None;
+        }
+        let (com, level) = match (port, bit) {
+            (2, 5) => (self.read_data(TIMER0.tccr_a) >> 4 & 3, self.t0.pin_b), // D5  OC0B
+            (2, 6) => (self.read_data(TIMER0.tccr_a) >> 6 & 3, self.t0.pin_a), // D6  OC0A
+            (0, 1) => (self.read_data(TIMER1.tccr_a) >> 6 & 3, self.t1.pin_a), // D9  OC1A
+            (0, 2) => (self.read_data(TIMER1.tccr_a) >> 4 & 3, self.t1.pin_b), // D10 OC1B
+            (0, 3) => (self.read_data(TIMER2.tccr_a) >> 6 & 3, self.t2.pin_a), // D11 OC2A
+            (2, 3) => (self.read_data(TIMER2.tccr_a) >> 4 & 3, self.t2.pin_b), // D3  OC2B
+            _ => return None,
+        };
+        if com == 0 {
+            None
+        } else {
+            Some(level)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Timer/counters (Timer0, Timer1, Timer2)
+// ---------------------------------------------------------------------------
+
+/// Highest vector number this core knows (SPM_READY on the 328P).
+pub const N_VECTORS: u32 = 25;
+
+/// Addresses and vectors of an 8-bit timer.
+#[derive(Clone, Copy)]
+struct TimerRegs8 {
+    tccr_a: usize,
+    tccr_b: usize,
+    tcnt: usize,
+    ocr_a: usize,
+    ocr_b: usize,
+    timsk: usize,
+    tifr: usize,
+}
+
+const TIMER0: TimerRegs8 = TimerRegs8 {
+    tccr_a: 0x44,
+    tccr_b: 0x45,
+    tcnt: 0x46,
+    ocr_a: 0x47,
+    ocr_b: 0x48,
+    timsk: 0x6E,
+    tifr: 0x35,
+};
+
+const TIMER2: TimerRegs8 = TimerRegs8 {
+    tccr_a: 0xB0,
+    tccr_b: 0xB1,
+    tcnt: 0xB2,
+    ocr_a: 0xB3,
+    ocr_b: 0xB4,
+    timsk: 0x70,
+    tifr: 0x37,
+};
+
+/// Addresses and vectors of the 16-bit timer.
+#[derive(Clone, Copy)]
+struct TimerRegs16 {
+    tccr_a: usize,
+    tccr_b: usize,
+    tcnt_l: usize,
+    tcnt_h: usize,
+    ocr_a_l: usize,
+    ocr_a_h: usize,
+    ocr_b_l: usize,
+    ocr_b_h: usize,
+    icr_l: usize,
+    icr_h: usize,
+    timsk: usize,
+    tifr: usize,
+}
+
+const TIMER1: TimerRegs16 = TimerRegs16 {
+    tccr_a: 0x80,
+    tccr_b: 0x81,
+    tcnt_l: 0x84,
+    tcnt_h: 0x85,
+    icr_l: 0x86,
+    icr_h: 0x87,
+    ocr_a_l: 0x88,
+    ocr_a_h: 0x89,
+    ocr_b_l: 0x8A,
+    ocr_b_h: 0x8B,
+    timsk: 0x6F,
+    tifr: 0x36,
+};
+
+// TIFR/TIMSK bit positions, the same for all three timers.
+const TIFR_TOV: u8 = 1 << 0;
+const TIFR_OCF_A: u8 = 1 << 1;
+const TIFR_OCF_B: u8 = 1 << 2;
+const TIFR_ICF: u8 = 1 << 5;
+
+/// Per-timer state that is not a plain SFR byte.
+#[derive(Clone, Copy, Default)]
+struct TimerState {
+    /// Absolute CPU cycle of the last processed prescaler tick.
+    last_tick: u64,
+    /// Compare-output pin levels: OCnA and OCnB.
+    pin_a: bool,
+    pin_b: bool,
+    /// Phase-correct counting direction.
+    up: bool,
+    /// High byte staged by a 16-bit register write, committed by the low byte.
+    hi_temp: u8,
+}
+
+impl TimerState {
+    /// Phase-correct PWM starts counting up.
+    fn initial() -> Self {
+        TimerState {
+            up: true,
+            ..TimerState::default()
+        }
+    }
+}
+
+/// Which timer flag (address, mask) an interrupt vector watches.
+fn timer_irq_flag(v: u32) -> Option<(usize, usize, u8)> {
+    Some(match v {
+        VEC_TIMER2_COMPA => (TIMER2.tifr, TIMER2.timsk, TIFR_OCF_A),
+        VEC_TIMER2_COMPB => (TIMER2.tifr, TIMER2.timsk, TIFR_OCF_B),
+        VEC_TIMER2_OVF => (TIMER2.tifr, TIMER2.timsk, TIFR_TOV),
+        VEC_TIMER1_COMPA => (TIMER1.tifr, TIMER1.timsk, TIFR_OCF_A),
+        VEC_TIMER1_COMPB => (TIMER1.tifr, TIMER1.timsk, TIFR_OCF_B),
+        VEC_TIMER1_OVF => (TIMER1.tifr, TIMER1.timsk, TIFR_TOV),
+        VEC_TIMER0_COMPA => (TIMER0.tifr, TIMER0.timsk, TIFR_OCF_A),
+        VEC_TIMER0_COMPB => (TIMER0.tifr, TIMER0.timsk, TIFR_OCF_B),
+        VEC_TIMER0_OVF => (TIMER0.tifr, TIMER0.timsk, TIFR_TOV),
+        _ => return None,
+    })
+}
+
+/// `CSn[2:0]` to a prescaler divisor; 0 means the timer is stopped.
+fn prescaler(cs: u8) -> u64 {
+    match cs & 7 {
+        1 => 1,
+        2 => 8,
+        3 => 64,
+        4 => 256,
+        5 => 1024,
+        // 6 and 7 clock from the T0/T1 pins, which the model does not sample:
+        // treat them as stopped rather than inventing edges.
+        _ => 0,
+    }
+}
+
+fn rd16(data: &[u8; DATA_END], lo: usize) -> u16 {
+    u16::from(data[lo]) | (u16::from(data[lo + 1]) << 8)
+}
+
+fn wr16(data: &mut [u8; DATA_END], lo: usize, v: u16) {
+    data[lo] = v as u8;
+    data[lo + 1] = (v >> 8) as u8;
+}
+
+/// The level a PWM compare unit puts on its pin at counter value `tcnt`:
+/// non-inverting (2) is high below the match, inverting (3) at or above it.
+/// 0 disconnects the pin and 1 (toggle) has no meaning in the PWM modes.
+fn pwm_pin(com: u8, tcnt: u8, ocr: u8) -> Option<bool> {
+    match com {
+        2 => Some(tcnt < ocr),
+        3 => Some(tcnt >= ocr),
+        _ => None,
+    }
+}
+
+/// One prescaled tick of an 8-bit timer: counter, flags and compare outputs.
+fn tick8(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs8, now: u64) {
+    let p = prescaler(data[r.tccr_b]);
+    if p == 0 {
+        st.last_tick = now;
+        return;
+    }
+    let ticks = now / p - st.last_tick / p;
+    st.last_tick += ticks * p;
+    if ticks == 0 {
+        return;
+    }
+    // A sketch that leaves a timer alone for a long stretch must not stall the
+    // core; only the last period matters for the flags and the pin.
+    let ticks = ticks.min(4096);
+
+    let tccr_a = data[r.tccr_a];
+    let com_a = (tccr_a >> 6) & 3;
+    let com_b = (tccr_a >> 4) & 3;
+    let wgm = (tccr_a & 3) | ((data[r.tccr_b] >> 1) & 4);
+    let ocr_a = data[r.ocr_a];
+    let ocr_b = data[r.ocr_b];
+    let mut tcnt = data[r.tcnt];
+    let mut tifr = data[r.tifr];
+
+    for _ in 0..ticks {
+        match wgm {
+            // Normal: count to 0xFF and wrap; TOV at the wrap. (4 and 6 are
+            // reserved on the 8-bit timers.)
+            0 | 4 | 6 => {
+                tcnt = tcnt.wrapping_add(1);
+                if tcnt == 0 {
+                    tifr |= TIFR_TOV;
+                }
+                if tcnt == ocr_a {
+                    tifr |= TIFR_OCF_A;
+                    match com_a {
+                        1 => st.pin_a = !st.pin_a,
+                        2 => st.pin_a = false,
+                        3 => st.pin_a = true,
+                        _ => {}
+                    }
+                }
+                if tcnt == ocr_b {
+                    tifr |= TIFR_OCF_B;
+                    if com_b == 1 {
+                        st.pin_b = !st.pin_b;
+                    }
+                }
+            }
+            // CTC: TOP = OCRnA; the match clears the counter, so the period is
+            // OCRnA + 1 ticks (OCRnA = 0 gives one tick).
+            2 => {
+                if tcnt >= ocr_a {
+                    tcnt = 0;
+                    tifr |= TIFR_OCF_A;
+                    if com_a == 1 {
+                        st.pin_a = !st.pin_a;
+                    }
+                } else {
+                    tcnt += 1;
+                    if tcnt == ocr_b {
+                        tifr |= TIFR_OCF_B;
+                        if com_b == 1 {
+                            st.pin_b = !st.pin_b;
+                        }
+                    }
+                }
+            }
+            // Fast PWM: TOP = 0xFF (3) or OCRnA (7); TOV at BOTTOM. The pin
+            // follows the counter rather than latching at events, so a TCNT
+            // or OCR write mid-period cannot leave it inverted.
+            3 | 7 => {
+                let top = if wgm == 3 { 0xFF } else { ocr_a };
+                if tcnt >= top {
+                    tcnt = 0;
+                    tifr |= TIFR_TOV;
+                } else {
+                    tcnt += 1;
+                }
+                if tcnt == ocr_a {
+                    tifr |= TIFR_OCF_A;
+                }
+                if tcnt == ocr_b {
+                    tifr |= TIFR_OCF_B;
+                }
+                if let Some(v) = pwm_pin(com_a, tcnt, ocr_a) {
+                    st.pin_a = v;
+                }
+                if let Some(v) = pwm_pin(com_b, tcnt, ocr_b) {
+                    st.pin_b = v;
+                }
+            }
+            // Phase correct: up then down, TOP = 0xFF (1) or OCRnA (5); the
+            // overflow flag is set at BOTTOM.
+            _ => {
+                let top = if wgm == 1 { 0xFF } else { ocr_a };
+                if st.up {
+                    if tcnt >= top {
+                        st.up = false;
+                        tcnt = tcnt.saturating_sub(1);
+                    } else {
+                        tcnt += 1;
+                    }
+                } else if tcnt == 0 {
+                    st.up = true;
+                    tcnt = 1;
+                    tifr |= TIFR_TOV;
+                } else {
+                    tcnt -= 1;
+                }
+                if tcnt == ocr_a {
+                    tifr |= TIFR_OCF_A;
+                }
+                if tcnt == ocr_b {
+                    tifr |= TIFR_OCF_B;
+                }
+                if let Some(v) = pwm_pin(com_a, tcnt, ocr_a) {
+                    st.pin_a = v;
+                }
+                if let Some(v) = pwm_pin(com_b, tcnt, ocr_b) {
+                    st.pin_b = v;
+                }
+            }
+        }
+    }
+    data[r.tcnt] = tcnt;
+    data[r.tifr] = tifr;
+}
+
+/// One prescaled tick of the 16-bit timer.
+fn tick16(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs16, now: u64) {
+    let p = prescaler(data[r.tccr_b]);
+    if p == 0 {
+        st.last_tick = now;
+        return;
+    }
+    let ticks = now / p - st.last_tick / p;
+    st.last_tick += ticks * p;
+    if ticks == 0 {
+        return;
+    }
+    let ticks = ticks.min(4096);
+
+    let tccr_a = data[r.tccr_a];
+    let com_a = (tccr_a >> 6) & 3;
+    let com_b = (tccr_a >> 4) & 3;
+    // WGM13:12 live in TCCR1B bits 4 and 3.
+    let wgm = (tccr_a & 3) | ((data[r.tccr_b] >> 1) & 0x0C);
+    let ocr_a = rd16(data, r.ocr_a_l);
+    let ocr_b = rd16(data, r.ocr_b_l);
+    let icr = rd16(data, r.icr_l);
+    let top: u16 = match wgm {
+        1 | 5 => 0x00FF,
+        2 | 6 => 0x01FF,
+        3 | 7 => 0x03FF,
+        4 | 9 | 11 | 15 => ocr_a,
+        8 | 10 | 12 | 14 => icr,
+        _ => 0xFFFF,
+    };
+    let phase = matches!(wgm, 1 | 2 | 3 | 8 | 9 | 10 | 11);
+    let pwm = matches!(wgm, 1 | 2 | 3 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 14 | 15);
+    let ctc = wgm == 4 || wgm == 12;
+    let mut tcnt = rd16(data, r.tcnt_l);
+    let mut tifr = data[r.tifr];
+
+    for _ in 0..ticks {
+        if phase {
+            if st.up {
+                if tcnt >= top {
+                    st.up = false;
+                    tcnt = tcnt.saturating_sub(1);
+                } else {
+                    tcnt += 1;
+                }
+            } else if tcnt == 0 {
+                st.up = true;
+                tcnt = 1;
+                tifr |= TIFR_TOV;
+            } else {
+                tcnt -= 1;
+            }
+            if tcnt == ocr_a {
+                tifr |= TIFR_OCF_A;
+            }
+            if tcnt == ocr_b {
+                tifr |= TIFR_OCF_B;
+            }
+            if wgm == 12 && tcnt == icr {
+                tifr |= TIFR_ICF;
+            }
+            if let Some(v) = pwm_pin(com_a, tcnt as u8, ocr_a as u8) {
+                st.pin_a = v;
+            }
+            if let Some(v) = pwm_pin(com_b, tcnt as u8, ocr_b as u8) {
+                st.pin_b = v;
+            }
+        } else if pwm {
+            if tcnt >= top {
+                tcnt = 0;
+                tifr |= TIFR_TOV;
+            } else {
+                tcnt += 1;
+            }
+            if tcnt == ocr_a {
+                tifr |= TIFR_OCF_A;
+            }
+            if tcnt == ocr_b {
+                tifr |= TIFR_OCF_B;
+            }
+            if let Some(v) = pwm_pin(com_a, tcnt as u8, ocr_a as u8) {
+                st.pin_a = v;
+            }
+            if let Some(v) = pwm_pin(com_b, tcnt as u8, ocr_b as u8) {
+                st.pin_b = v;
+            }
+        } else if ctc {
+            if tcnt >= top {
+                tcnt = 0;
+                if wgm == 12 {
+                    tifr |= TIFR_ICF;
+                }
+            } else {
+                tcnt += 1;
+                if tcnt == ocr_a {
+                    tifr |= TIFR_OCF_A;
+                    if com_a == 1 {
+                        st.pin_a = !st.pin_a;
+                    }
+                }
+                if tcnt == ocr_b {
+                    tifr |= TIFR_OCF_B;
+                    if com_b == 1 {
+                        st.pin_b = !st.pin_b;
+                    }
+                }
+            }
+        } else {
+            tcnt = tcnt.wrapping_add(1);
+            if tcnt == 0 {
+                tifr |= TIFR_TOV;
+            }
+            if tcnt == ocr_a {
+                tifr |= TIFR_OCF_A;
+                match com_a {
+                    1 => st.pin_a = !st.pin_a,
+                    2 => st.pin_a = false,
+                    3 => st.pin_a = true,
+                    _ => {}
+                }
+            }
+            if tcnt == ocr_b {
+                tifr |= TIFR_OCF_B;
+                if com_b == 1 {
+                    st.pin_b = !st.pin_b;
+                }
+            }
+        }
+    }
+    wr16(data, r.tcnt_l, tcnt);
+    data[r.tifr] = tifr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1783,7 +2330,7 @@ mod tests {
         assert!(avr.flag(F_I));
         avr.irq_raise(2); // INT1 pending
         avr.run(4); // taken before the next instruction fetch
-        assert_eq!(avr.pc, 4, "INT1 (vector 2) -> word 2 * 2");
+        assert_eq!(avr.pc, 4, "INT1 (_VECTOR(2)) -> word 2*2");
         assert!(!avr.flag(F_I), "taking an interrupt clears I");
         assert_eq!(avr.sp(), SP_RESET - 2, "the return address was pushed");
         // With I clear, pending lines wait and the (erased-flash) nops run.
@@ -1799,7 +2346,7 @@ mod tests {
         // Stop looping, then let the still-pending line vector.
         avr.flash[1] = 0x0000;
         avr.run(4); // taken immediately: I is enabled again
-        assert_eq!(avr.pc, 6, "vector 3 -> word 6");
+        assert_eq!(avr.pc, 6, "vector 3 -> word 2*3");
         assert_eq!(avr.irq_pending(), 0, "the line was cleared when taken");
     }
 
@@ -1837,6 +2384,153 @@ mod tests {
         let used = avr.run(3);
         assert_eq!(used, 3);
         assert_eq!(avr.pc, 3);
+    }
+
+    // ---- timer/counters ----------------------------------------------------
+
+    /// NOPs to burn cycles with.
+    fn nops() -> Avr {
+        prog(&[0x0000; 8])
+    }
+
+    #[test]
+    fn timer0_counts_one_tick_per_cpu_cycle_when_unprescaled() {
+        let mut avr = nops();
+        avr.write_data(TIMER0.tccr_b, 1); // CS = 1: /1
+        avr.run(10);
+        assert_eq!(avr.read_data(TIMER0.tcnt), 10);
+    }
+
+    #[test]
+    fn timer0_prescaler_divides_the_cpu_clock() {
+        let mut avr = prog(&[0x0000; 300]);
+        avr.write_data(TIMER0.tccr_b, 3); // CS = 3: /64
+        avr.run(192);
+        // 192 CPU cycles are 3 prescaler ticks; the counter only sees those.
+        assert_eq!(avr.read_data(TIMER0.tcnt), 3);
+    }
+
+    #[test]
+    fn timer0_overflow_fires_vector_16_after_a_whole_period() {
+        // /64 and an 8-bit counter: one overflow every 256 * 64 = 16384
+        // cycles, exactly the period the Arduino core relies on for millis().
+        let mut avr = prog(&[0x0000; 8]);
+        avr.write_data(TIMER0.tccr_b, 3);
+        avr.write_data(TIMER0.timsk, TIFR_TOV);
+        avr.write_data(SREG, F_I);
+        avr.run(16_383);
+        assert_eq!(avr.read_data(TIMER0.tcnt), 255, "one tick short of the wrap");
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, 0, "no overflow yet");
+        avr.run(1);
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, TIFR_TOV, "TOV0 set");
+        // The interrupt is taken before the next instruction fetch; entering
+        // the vector at word (16-1)*2 = 30 clears the flag, as the chip does.
+        avr.run(4);
+        assert_eq!(avr.pc, 32, "TIMER0_OVF (_VECTOR(16)) -> word 2*16");
+        assert!(!avr.flag(F_I), "the vector clears the global enable");
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, 0, "flag cleared on entry");
+    }
+
+    #[test]
+    fn timer0_compare_match_interrupt_fires_earlier_than_the_overflow() {
+        // The counter passes OCR0A at tick 100 and the overflow only at tick
+        // 256, so the compare match is the interrupt that comes first.
+        let mut avr = prog(&[0x0000; 8]);
+        avr.write_data(TIMER0.ocr_a, 100);
+        avr.write_data(TIMER0.tccr_b, 1); // /1
+        avr.write_data(TIMER0.timsk, TIFR_OCF_A);
+        avr.write_data(SREG, F_I);
+        avr.run(99);
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_OCF_A, 0, "not yet at 99 ticks");
+        avr.run(1);
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_OCF_A, TIFR_OCF_A, "match at 100");
+        avr.run(4);
+        // TIMER0_COMPA is _VECTOR(14), so word 2*14 = 28.
+        assert_eq!(avr.pc, 28, "TIMER0_COMPA (_VECTOR(14)) -> word 28");
+    }
+
+    #[test]
+    fn ctc_resets_the_counter_on_the_match_and_toggles_the_pin() {
+        let mut avr = nops();
+        // WGM = 2 (CTC, TOP = OCR0A), COM0A = 1 (toggle OC0A on match).
+        avr.write_data(TIMER0.tccr_a, 0x02 | 0x40);
+        avr.write_data(TIMER0.tccr_b, 1);
+        avr.write_data(TIMER0.ocr_a, 9);
+        avr.write_data(DATA_DDR[2], 1 << 6); // D6 = OC0A is an output
+        avr.run(9);
+        assert_eq!(avr.read_data(TIMER0.tcnt), 9);
+        assert!(!avr.pin_level(2, 6), "no toggle before the match");
+        avr.run(1); // the tenth tick reaches TOP
+        assert_eq!(avr.read_data(TIMER0.tcnt), 0, "CTC clears the counter");
+        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_OCF_A, TIFR_OCF_A);
+        assert!(avr.pin_level(2, 6), "the toggle flipped the pin high");
+        avr.run(10);
+        assert!(!avr.pin_level(2, 6), "and back low on the next match");
+    }
+
+    #[test]
+    fn fast_pwm_latches_the_pin_at_bottom_and_clears_it_on_the_match() {
+        let mut avr = prog(&[0x0000; 300]);
+        // WGM = 3 (fast PWM, TOP = 0xFF), COM0A = 2 (non-inverting).
+        avr.write_data(TIMER0.tccr_a, 0x03 | 0x80);
+        avr.write_data(TIMER0.tccr_b, 1);
+        avr.write_data(TIMER0.ocr_a, 64);
+        avr.write_data(DATA_DDR[2], 1 << 6);
+        // Tick 1 is BOTTOM+1: the pin was set high at BOTTOM.
+        avr.run(1);
+        assert!(avr.pin_level(2, 6), "high below the match");
+        avr.run(63); // counter 64: the match clears the pin
+        assert_eq!(avr.read_data(TIMER0.tcnt), 64);
+        assert!(!avr.pin_level(2, 6), "low from the match to the wrap");
+        avr.run(192); // 256 ticks: the counter wrapped back to BOTTOM
+        assert_eq!(avr.read_data(TIMER0.tcnt), 0);
+        assert!(avr.pin_level(2, 6), "high again at BOTTOM");
+    }
+
+    #[test]
+    fn timer1_stages_sixteen_bit_register_writes() {
+        let mut avr = Avr::new();
+        avr.reset_cpu();
+        avr.write_data(TIMER1.tcnt_h, 0x12);
+        assert_eq!(avr.read_data(TIMER1.tcnt_h), 0, "the high byte waits");
+        avr.write_data(TIMER1.tcnt_l, 0x34);
+        assert_eq!(avr.read_data(TIMER1.tcnt_l), 0x34);
+        assert_eq!(avr.read_data(TIMER1.tcnt_h), 0x12, "committed with the low byte");
+        avr.write_data(TIMER1.ocr_a_h, 0x0F);
+        avr.write_data(TIMER1.ocr_a_l, 0xFF);
+        assert_eq!(rd16(&avr.data, TIMER1.ocr_a_l), 0x0FFF);
+    }
+
+    #[test]
+    fn timer1_mode_14_is_fast_pwm_with_icr1_as_top() {
+        // This is the mode the Arduino core selects for analogWrite() on D9
+        // and D10: WGM = 14, TOP = ICR1.
+        let mut avr = prog(&[0x0000; 300]);
+        avr.write_data(TIMER1.tccr_a, 0x02 | 0x80); // WGM11 | COM1A1
+        avr.write_data(TIMER1.tccr_b, 0x18 | 1); // WGM13 | WGM12 | CS=1
+        avr.write_data(TIMER1.icr_l, 0xFF);
+        avr.write_data(TIMER1.icr_h, 0x00);
+        avr.write_data(TIMER1.ocr_a_l, 0x40); // duty 64 of 255
+        avr.write_data(TIMER1.ocr_a_h, 0x00);
+        avr.write_data(DATA_DDR[0], 1 << 1); // D9 = OC1A is an output
+        avr.run(1);
+        assert!(avr.pin_level(0, 1), "high below the match");
+        avr.run(63);
+        assert!(!avr.pin_level(0, 1), "low after the match");
+        avr.run(192);
+        assert!(avr.pin_level(0, 1), "high again at BOTTOM");
+    }
+
+    #[test]
+    fn a_timer_pin_is_left_alone_without_a_com_setting() {
+        let mut avr = nops();
+        avr.write_data(DATA_DDR[2], 1 << 5);
+        avr.write_data(DATA_PORT[2], 1 << 5);
+        avr.write_data(TIMER0.tccr_a, 0x03); // fast PWM but COM0B = 0
+        avr.write_data(TIMER0.tccr_b, 1);
+        avr.write_data(TIMER0.ocr_b, 0);
+        avr.run(10);
+        assert!(avr.pin_level(2, 5), "the port latch still drives the pin");
     }
 
     // ---- HEX + base64 ------------------------------------------------------
