@@ -73,13 +73,20 @@
     return session.maxTimeStep() * Math.max(1, scope.speed);
   }
 
-  /** The midpoint of the newest column: what the trace reads right now. */
+  /** The midpoint of the newest column that holds samples. */
   function newestValue(trace: Trace): number {
+    // The newest columns can be NaN: padding older than the recording (after a
+    // zoom out) and the still-accumulating column under the write pointer.
+    // The legend shows the newest column that actually has data.
     const n = trace.data.length;
-    if (n < 2) return 0;
-    const lo = trace.data[n - 2] ?? 0;
-    const hi = trace.data[n - 1] ?? 0;
-    return (lo + hi) / 2;
+    for (let k = n - 2; k >= 0; k -= 2) {
+      const lo = trace.data[k];
+      const hi = trace.data[k + 1];
+      if (lo !== undefined && hi !== undefined && Number.isFinite(lo) && Number.isFinite(hi)) {
+        return (lo + hi) / 2;
+      }
+    }
+    return 0;
   }
 
   function draw(): void {
@@ -475,7 +482,8 @@
       const k = Math.min(pairs - 1, Math.max(0, Math.round((x / w) * (pairs - 1))));
       const lo = trace.data[k * 2];
       const hi = trace.data[k * 2 + 1];
-      if (lo === undefined || hi === undefined) continue;
+      // A NaN column has no reading; the crosshair says nothing about it.
+      if (lo === undefined || hi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi)) continue;
       const v = (lo + hi) / 2;
       values.push(formatValue(v, trace.plot.units));
       g.fillStyle = trace.plot.color;
@@ -752,15 +760,24 @@
     pointer-events: none;
   }
 
+  /* Like the headline: a read-out row never re-wraps (a second line would
+     make the dock row jump as values change width), it scrolls instead. */
   .stats {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 10px;
     padding: 3px 8px;
     border-top: 1px solid var(--border);
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-dim);
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+  }
+
+  .stats span {
+    flex: none;
   }
 
   .dim {

@@ -729,7 +729,10 @@ impl Session {
     /// Only the samples the GUI can see are returned — the original drew
     /// `rect.width` of them — so an index in the returned array is a pixel
     /// column. When the GUI has not reported a width the whole ring comes back,
-    /// which is what a headless caller wants.
+    /// which is what a headless caller wants. Columns no sample has reached —
+    /// padding exposed by a zoom-out, and the accumulating column under the
+    /// write pointer — read NaN: a GUI must break the trace there rather than
+    /// draw padding as a flat line.
     pub fn scope_plot_data(&self, i: usize, plot: usize) -> Vec<f64> {
         let Some(s) = self.sim.scopes.get(i) else {
             return Vec::new();

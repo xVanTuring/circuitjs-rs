@@ -182,8 +182,15 @@ impl ScopePlot {
         ScopePlot {
             // The buffers must match `scope_point_count` at all times: a
             // headless run samples scopes without the GUI's resize pass.
-            min_values: vec![0.0; scope_point_count],
-            max_values: vec![0.0; scope_point_count],
+            // An unwritten slot holds NaN, not the original's 0.0: a real 0 V
+            // sample and an empty slot must stay distinguishable, or padding
+            // older than the recording draws as a fake flat line. Every
+            // consumer either filters on `is_finite` or is NaN-agnostic by
+            // construction (comparisons against NaN are false, and a slot only
+            // leaves NaN through [`ScopePlot::time_step`], which writes both
+            // edges when it initialises an empty or newly advanced column).
+            min_values: vec![f64::NAN; scope_point_count],
+            max_values: vec![f64::NAN; scope_point_count],
             scope_point_count,
             ptr: 0,
             value: 0,
@@ -219,6 +226,14 @@ impl ScopePlot {
     }
 
     /// Port of `ScopePlot.reset`.
+    ///
+    /// Like the original, a timebase change throws the recorded trace away
+    /// (`if (scopePlotSpeed != sp) oldSpc = 0; // throw away old data`):
+    /// re-aggregating it would be destructive in the zoom-out direction (a
+    /// round trip through a coarser grid leaves full-range envelopes where
+    /// detail used to be), so the new grid starts empty and fills live. The
+    /// one deviation: "empty" is the NaN sentinel, not the original's `0.0`,
+    /// so a GUI draws blank rather than a fake flat line.
     pub fn reset(&mut self, spc: usize, sp: i32, t: f64, full: bool) {
         let old_spc = self.scope_point_count;
         self.scope_point_count = spc;
@@ -228,8 +243,8 @@ impl ScopePlot {
 
         let old_min = std::mem::take(&mut self.min_values);
         let old_max = std::mem::take(&mut self.max_values);
-        self.min_values = vec![0.0; self.scope_point_count];
-        self.max_values = vec![0.0; self.scope_point_count];
+        self.min_values = vec![f64::NAN; self.scope_point_count];
+        self.max_values = vec![f64::NAN; self.scope_point_count];
         if !old_min.is_empty() && !full {
             for i in 0..self.scope_point_count.min(old_spc.max(1)) {
                 if i >= old_spc {
@@ -271,11 +286,19 @@ impl ScopePlot {
         if self.ptr >= self.min_values.len() {
             return;
         }
-        if v < self.min_values[self.ptr] {
+        // A NaN column holds no sample yet, and every comparison against NaN
+        // is false: the first value to reach an empty column initialises it,
+        // everything after that envelopes it.
+        if self.min_values[self.ptr].is_nan() {
             self.min_values[self.ptr] = v;
-        }
-        if v > self.max_values[self.ptr] {
             self.max_values[self.ptr] = v;
+        } else {
+            if v < self.min_values[self.ptr] {
+                self.min_values[self.ptr] = v;
+            }
+            if v > self.max_values[self.ptr] {
+                self.max_values[self.ptr] = v;
+            }
         }
         if t - self.last_update_time >= max_time_step * self.scope_plot_speed as f64 {
             self.ptr = (self.ptr + 1) & (self.scope_point_count - 1);
@@ -519,10 +542,25 @@ impl Scope {
         self.xy_clear();
         for p in self.plots.iter_mut() {
             if p.scope_point_count > 0 {
-                p.min_values = vec![0.0; p.scope_point_count];
-                p.max_values = vec![0.0; p.scope_point_count];
+                p.min_values = vec![f64::NAN; p.scope_point_count];
+                p.max_values = vec![f64::NAN; p.scope_point_count];
                 p.ptr = 0;
             }
+        }
+    }
+
+    /// Port of `Scope.resetGraph(true)`, which is what the Reset button and
+    /// `ScopeElm.reset` called. The difference from [`Scope::reset_graph`] is
+    /// the `full` branch of the original's `ScopePlot.reset`: it re-bases each
+    /// plot's sampling clock onto the current sim time
+    /// (`lastUpdateTime = theSim.t`). Without it, rewinding `t` to 0 leaves
+    /// `t - last_update_time` negative until the simulation catches up to the
+    /// old time, so the ring pointer never advances and the scope appears
+    /// frozen after a reset.
+    pub fn reset_graph_full(&mut self, t: f64) {
+        self.reset_graph();
+        for p in self.plots.iter_mut() {
+            p.last_update_time = t;
         }
     }
 
@@ -638,7 +676,10 @@ impl Scope {
                 min = p.min_values[t];
             }
         }
-        if w == 0 {
+        // NaN columns (never written) fail both comparisons above and drop
+        // out; an all-empty window is left holding the scan sentinels, and
+        // sentinels are not a signal the auto range or the overlay should see.
+        if w == 0 || !max.is_finite() || !min.is_finite() {
             return None;
         }
         Some((max, min))
@@ -649,12 +690,12 @@ impl Scope {
     /// and `drawFrequency`.
     ///
     /// The window is the `rect.width` columns ending one before the write
-    /// pointer (see [`Scope::window_columns`]), not the whole ring. That is not
-    /// cosmetic: columns outside the window are samples the user cannot see,
-    /// and a slot that has never been written holds `0.0`, indistinguishable
-    /// from a real 0 V sample. Averaging the whole ring dragged every statistic
-    /// toward zero on a scope that had just been reset, and let stale samples
-    /// dictate the auto range.
+    /// pointer (see [`Scope::window_columns`]), not the whole ring: columns
+    /// outside the window are samples the user cannot see, and averaging the
+    /// whole ring let stale samples dictate the statistics and the auto range.
+    /// Never-written slots carry the NaN sentinel rather than the original's
+    /// indistinguishable `0.0`, and drop out of every walk below on the
+    /// NaN-agnostic comparisons or an explicit `is_finite` guard.
     ///
     /// `max`/`min` are the window's bounds (`calcMaxAndMin`). `average`, `rms`
     /// and `duty_cycle` come from the original's polarity state machine
@@ -1108,7 +1149,14 @@ impl Scope {
         for (i, r) in fft_real.iter_mut().enumerate() {
             let slot = (p.ptr + spc - i) & mask;
             // Average max and min: the max alone would leave a positive DC term.
-            *r = 0.5 * (p.max_values[slot] + p.min_values[slot]);
+            // Empty columns enter as 0.0 — the padding the original's zeroed
+            // buffers gave the transform; a NaN operand would poison every bin.
+            let (lo, hi) = (p.min_values[slot], p.max_values[slot]);
+            *r = if lo.is_finite() && hi.is_finite() {
+                0.5 * (hi + lo)
+            } else {
+                0.0
+            };
         }
         for v in fft_imag.iter_mut() {
             *v = 0.0;
@@ -1684,20 +1732,22 @@ pub struct PlotStats {
 }
 
 /// The head of the original's `drawRMS`, `drawAverage` and `drawDutyCycle`:
-/// skip the leading zero columns and report the polarity of the first column
-/// that is not zero, together with the index the analysis starts at.
+/// skip the leading empty columns and report the polarity of the first column
+/// that holds a sample, together with the index the analysis starts at.
 ///
-/// Those zeros are slots the scope has not written yet (a freshly added or
-/// reset scope), and skipping them is what keeps them out of the statistics.
-/// When the window is all zeros the index ends up at `w`, so the walk that
-/// follows does nothing at all.
+/// The original's empty columns were zeros (it zeroed the buffers and wrote
+/// forward from there) and it skipped them; this port's are NaN sentinels and
+/// a folded-in `0.0` column that was never sampled, so both are skipped here
+/// — the statistics must not see the padding. When the window holds no
+/// samples at all the index ends up at `w`, so the walk that follows does
+/// nothing at all.
 fn skip_leading_zeros(p: &ScopePlot, first: usize, w: usize, mid: f64) -> (i32, usize) {
     let mask = p.scope_point_count - 1;
     let mut state = -1;
     let mut i = 0;
     while i < w {
         let v = p.max_values[(first + i) & mask];
-        if v != 0.0 {
+        if v.is_finite() && v != 0.0 {
             if v > mid {
                 state = 1;
             }
@@ -1825,12 +1875,16 @@ fn cycle_duty(p: &ScopePlot, first: usize, w: usize, mid: f64) -> Option<f64> {
 /// sampling loop actually used.)
 fn window_frequency(p: &ScopePlot, first: usize, w: usize, max_time_step: f64) -> Option<f64> {
     let mask = p.scope_point_count - 1;
-    // The baseline is the mean of the whole window — zeros included, as in the
-    // original, which does not skip them here.
+    // The baseline is the mean of the whole window — padding included, as in
+    // the original, which does not skip it here. NaN sentinel columns count as
+    // the zero the original's buffers held, so only a real sample moves the
+    // baseline.
     let mut avg = 0.0;
     for i in 0..w {
         let t = (first + i) & mask;
-        avg += p.min_values[t] + p.max_values[t];
+        if p.max_values[t].is_finite() {
+            avg += p.min_values[t] + p.max_values[t];
+        }
     }
     avg /= w as f64 * 2.0;
     let thresh = avg * 0.05;
@@ -1896,6 +1950,10 @@ pub fn export_as_dec_or_hex(v: i32, thresh: i32) -> String {
 }
 
 /// Snapshot of a plot's visible samples, for a GUI to render.
+///
+/// Columns no sample has ever reached read NaN (the sentinel), not `0.0`: a
+/// GUI must break the trace at non-finite columns rather than draw padding as
+/// a flat line. Both front ends do.
 pub fn plot_window(p: &ScopePlot, out_min: &mut Vec<f64>, out_max: &mut Vec<f64>) {
     out_min.clear();
     out_max.clear();
@@ -2099,6 +2157,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_reset_button_rebases_the_sampling_clock() {
+        // Regression test for the frozen scope bar. `reset_action` rewinds sim
+        // time to 0 and full-clears the graphs; the plain clear keeps the old
+        // `last_update_time`, so if that were all Reset did, the advance
+        // condition `t - last_update_time >= interval` would stay false until
+        // the simulation caught up to the pre-reset time and the ring pointer
+        // would never move again.
+        const MAX_TS: f64 = 5e-6;
+        let mut rail: Box<dyn Elm> = Box::new(RailElm::new(0, 0, WF_AC));
+        rail.alloc_nodes();
+        rail.base_mut().volts[0] = 1.0;
+        let elms = std::slice::from_ref(&rail);
+
+        let mut s = windowed_scope(4);
+        for i in 0..400 {
+            s.time_step(elms, i as f64 * MAX_TS, MAX_TS);
+        }
+        assert!(s.plots[0].ptr > 50, "the ring advanced while running");
+
+        // What the original's plain `resetGraph` callers leave behind, shown
+        // here as the freeze itself: at a rewound `t` the stale clock holds
+        // the pointer at 0.
+        s.reset_graph();
+        for i in 0..40 {
+            s.time_step(elms, i as f64 * MAX_TS, MAX_TS);
+        }
+        assert_eq!(s.plots[0].ptr, 0, "a plain clear leaves the clock in the future");
+
+        // The Reset button's full clear re-bases the clock onto the new time:
+        // rolling again. The interval is `maxTimeStep * speed` = 20 µs, so the
+        // 40 replayed timesteps advance the pointer about ten times.
+        s.reset_graph_full(0.0);
+        for i in 0..40 {
+            s.time_step(elms, i as f64 * MAX_TS, MAX_TS);
+        }
+        assert!(
+            s.plots[0].ptr >= 8,
+            "the ring must advance again after a reset, got ptr {}",
+            s.plots[0].ptr
+        );
+    }
+
     fn scope_with_plot() -> Scope {
         let mut s = Scope::new();
         s.plots
@@ -2204,6 +2305,43 @@ mod tests {
         let p = &s.plots[0];
         assert_eq!(p.scope_plot_speed, 8);
         assert_eq!(p.ptr, 0, "a timebase change clears the ring");
+        assert!(
+            p.min_values.iter().all(|v| v.is_nan()) && p.max_values.iter().all(|v| v.is_nan()),
+            "the discarded ring reads as empty, not as invented zeros"
+        );
+    }
+
+    #[test]
+    fn the_first_sample_initialises_its_empty_column() {
+        // Every comparison against NaN is false, so a sentinel column cannot
+        // be reached through the envelope path — the first value to land in a
+        // column must write both edges, or a fresh scope loses the interval
+        // before its first pointer advance.
+        const MAX_TS: f64 = 5e-6;
+        let mut rail: Box<dyn Elm> = Box::new(RailElm::new(0, 0, WF_AC));
+        rail.alloc_nodes();
+        rail.base_mut().volts[0] = 3.0;
+
+        let mut s = scope_with_plot();
+        s.set_rect(0, 0, 64, 40, 0.0);
+        s.set_speed(4, 0.0);
+        // Half an interval: the pointer does not advance, but column 0 is no
+        // longer empty.
+        s.time_step(std::slice::from_ref(&rail), MAX_TS * 2.0, MAX_TS);
+        assert_eq!(s.plots[0].ptr, 0);
+        assert_eq!(
+            (s.plots[0].min_values[0], s.plots[0].max_values[0]),
+            (3.0, 3.0),
+            "the first sample initialises the column"
+        );
+        // A smaller value inside the same interval envelopes it downward.
+        rail.base_mut().volts[0] = 1.0;
+        s.time_step(std::slice::from_ref(&rail), MAX_TS * 2.5, MAX_TS);
+        assert_eq!(
+            (s.plots[0].min_values[0], s.plots[0].max_values[0]),
+            (1.0, 3.0),
+            "later samples envelope the initialised column"
+        );
     }
 
     /// Fill one plot's window with a constant `lo..hi` span, so the auto range
@@ -2448,8 +2586,8 @@ mod tests {
 
     #[test]
     fn a_freshly_reset_scope_ignores_never_written_columns() {
-        // Part of the window is unwritten slots (they read 0.0, which cannot be
-        // told apart from a real 0 V sample) and the rest is a 2 V-offset sine:
+        // Part of the window is unwritten slots (NaN sentinels, distinguishable
+        // from a real 0 V sample) and the rest is a 2 V-offset sine:
         // 2 + sin, 150 columns of a 62-column period, so 2.4 periods. The
         // period avoids the sample grid on purpose: were the threshold to fall
         // exactly on a sample (as it does for a 60-column period), a rounding
@@ -2459,16 +2597,16 @@ mod tests {
         let mut s = windowed_scope(4);
         s.plots[0].ptr = 150;
         // The window is columns 206..255 (never written) and 0..149 (the
-        // signal), oldest first, so the zeros are the leading ones that the
-        // statistics skip.
+        // signal), oldest first, so the empty columns are the leading ones
+        // that the statistics skip.
         let values: Vec<f64> = (0..150)
             .map(|k| 2.0 + (2.0 * std::f64::consts::PI * k as f64 / PERIOD as f64).sin())
             .collect();
         fill_columns(&mut s.plots[0], 0, &values);
         assert_eq!(
-            s.plots[0].max_values.iter().filter(|v| **v == 0.0).count(),
+            s.plots[0].max_values.iter().filter(|v| v.is_nan()).count(),
             106,
-            "the rest of the ring is untouched"
+            "the rest of the ring is untouched (NaN, not an invented 0 V)"
         );
 
         let st = s.stats(0, MAX_TS).expect("statistics");
@@ -2479,11 +2617,12 @@ mod tests {
         // Its RMS is √(2² + 1²/2) = √4.5: the DC term plus the sine's variance.
         // Over the whole ring it would be √(150 × 4.5 / 256) ≈ 1.62.
         assert_close(st.rms, 4.5f64.sqrt(), 1e-6, "rms over one cycle");
-        // The window's leading zeros also feed the frequency baseline, and the
-        // step from a zero into the first signal column counts as a rising
-        // crossing — so the period lengths here are skewed and the estimate is
-        // a few percent low. The dedicated tests pin the value; this pins that
-        // a partly-written window still yields one at all.
+        // The frequency baseline counts the empty columns as the zero padding
+        // the original's buffers held, and the step from that baseline into
+        // the first signal column counts as a rising crossing — so the period
+        // lengths here are skewed and the estimate is a few percent low. The
+        // dedicated tests pin the value; this pins that a partly-written
+        // window still yields one at all.
         assert!(st.frequency > 0.0, "frequency {}", st.frequency);
     }
 

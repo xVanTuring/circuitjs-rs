@@ -677,8 +677,18 @@ w 64 0 0 0 0
 
     #[test]
     fn plot_stats_encode_or_are_null() {
-        let sim = sim_with_scope();
+        let mut sim = sim_with_scope();
         assert_eq!(plot_stats(None), "null");
+        // An unsampled ring holds only the NaN sentinel, so there are no
+        // statistics yet — the honest answer is `null`, not zeros.
+        assert!(sim.scopes[0].stats(0, sim.st.max_time_step).is_none());
+        {
+            let p = &mut sim.scopes[0].plots[0];
+            for (lo, hi) in p.min_values.iter_mut().zip(p.max_values.iter_mut()) {
+                *lo = -1.0;
+                *hi = 1.0;
+            }
+        }
         let stats = sim.scopes[0].stats(0, sim.st.max_time_step);
         let json = plot_stats(stats);
         for key in [

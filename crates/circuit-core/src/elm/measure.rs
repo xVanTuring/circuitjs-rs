@@ -1604,11 +1604,18 @@ fn scope_plot_sample(p: &mut crate::scope::ScopePlot, v: f64, t: f64, max_time_s
     if p.ptr >= p.min_values.len() {
         return;
     }
-    if v < p.min_values[p.ptr] {
+    // Same contract as `ScopePlot::time_step`: a NaN column is empty, and
+    // comparisons against NaN are false, so the first value initialises it.
+    if p.min_values[p.ptr].is_nan() {
         p.min_values[p.ptr] = v;
-    }
-    if v > p.max_values[p.ptr] {
         p.max_values[p.ptr] = v;
+    } else {
+        if v < p.min_values[p.ptr] {
+            p.min_values[p.ptr] = v;
+        }
+        if v > p.max_values[p.ptr] {
+            p.max_values[p.ptr] = v;
+        }
     }
     if t - p.last_update_time >= max_time_step * p.scope_plot_speed as f64 {
         p.ptr = (p.ptr + 1) & (p.scope_point_count - 1);
@@ -1655,7 +1662,12 @@ impl Elm for ScopeElm {
     }
 
     fn reset(&mut self) {
-        self.scope.reset_graph();
+        // Port of `ScopeElm.reset`'s `elmScope.resetGraph(true)`. The original
+        // read the global sim time when re-basing the sampling clocks; the
+        // only reachable caller of this method is `Simulator::reset_action`,
+        // which rewinds `t` to 0 before it resets the elements, so 0.0 is
+        // exactly what the original observed.
+        self.scope.reset_graph_full(0.0);
     }
 
     fn scope(&self) -> Option<&crate::scope::Scope> {

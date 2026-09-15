@@ -1562,7 +1562,7 @@ impl Simulator {
             self.elms[i].reset();
         }
         for s in self.scopes.iter_mut() {
-            s.reset_graph();
+            s.reset_graph_full(self.st.t);
         }
         self.need_analyze();
     }

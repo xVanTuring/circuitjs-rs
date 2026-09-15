@@ -747,24 +747,36 @@ function drawAnnotations(
  * Frequency from the visible window, by counting rising crossings of the
  * mean — a cheap estimate, as the trace carries no explicit time axis here.
  * Returns 0 when there is no usable window.
+ *
+ * NaN columns (slots the scope has never written, which a zoom-out exposes as
+ * padding) are skipped entirely: they would poison the mean.
  */
 function estimateFrequency(plot: ScopePlotInfo, stepXSeconds: number): number {
   const pairs = Math.floor(plot.data.length / 2);
   if (pairs < 4 || !(stepXSeconds > 0)) return 0;
   let sum = 0;
-  for (let k = 0; k < pairs; k++) sum += (plot.data[k * 2] + plot.data[k * 2 + 1]) / 2;
-  const mean = sum / pairs;
+  let seen = 0;
+  const midOf = (k: number): number => (plot.data[k * 2] as number) + (plot.data[k * 2 + 1] as number);
+  for (let k = 0; k < pairs; k++) {
+    const m = midOf(k) / 2;
+    if (!Number.isFinite(m)) continue;
+    sum += m;
+    seen++;
+  }
+  if (seen < 4) return 0;
+  const mean = sum / seen;
   let crossings = 0;
   let prevAbove = false;
   for (let k = 0; k < pairs; k++) {
-    const v = (plot.data[k * 2] + plot.data[k * 2 + 1]) / 2;
+    const v = midOf(k) / 2;
+    if (!Number.isFinite(v)) continue;
     const above = v > mean;
     if (above && !prevAbove) crossings++;
     prevAbove = above;
   }
   // One rising crossing per period, plus a partial period at the edges.
   const periods = Math.max(1, crossings - 1);
-  return periods / (pairs * stepXSeconds);
+  return periods / (seen * stepXSeconds);
 }
 
 /** The settings wheel, drawn only when the scope is big enough to hit it. */
