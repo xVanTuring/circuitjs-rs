@@ -187,14 +187,24 @@ export function valueToY(value: number, scale: PlotScale, midY: number, halfH: n
   return midY - ((value - scale.offset) / scale.gridMax) * halfH;
 }
 
-/** `1.234 V`, `-12.3 mA` — a value with its unit, in the plot's own unit class. */
-export function formatValue(value: number, units: number): string {  const suffix = UNIT_SUFFIX[units] ?? '';
-  const abs = Math.abs(value);
-  if (abs !== 0 && abs < 1e-3) return `${(value * 1e6).toFixed(1)} µ${suffix}`;
-  if (abs !== 0 && abs < 1) return `${(value * 1e3).toFixed(1)} m${suffix}`;
-  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)} M${suffix}`;
-  if (abs >= 1e3) return `${(value / 1e3).toFixed(2)} k${suffix}`;
-  return `${value.toFixed(3)} ${suffix}`;
+/** `1.234 V`, `-12.3 mA` — a value with its unit, in the plot's own unit class.
+ *
+ * A non-negative reading carries a figure space (U+2007) in the slot the minus
+ * sign would occupy: unlike a plain space it is not collapsed in HTML, and in
+ * the read-out's monospace font it is exactly one digit wide, so the digits
+ * never slide sideways — and the entries after them never reflow — when a
+ * trace crosses zero.
+ */
+export function formatValue(value: number, units: number): string {
+  const sign = value < 0 ? '' : '\u2007';
+  const suffix = UNIT_SUFFIX[units] ?? '';
+  if (Math.abs(value) !== 0 && Math.abs(value) < 1e-3)
+    return `${sign}${(value * 1e6).toFixed(1)} µ${suffix}`;
+  if (Math.abs(value) !== 0 && Math.abs(value) < 1)
+    return `${sign}${(value * 1e3).toFixed(1)} m${suffix}`;
+  if (Math.abs(value) >= 1e6) return `${sign}${(value / 1e6).toFixed(2)} M${suffix}`;
+  if (Math.abs(value) >= 1e3) return `${sign}${(value / 1e3).toFixed(2)} k${suffix}`;
+  return `${sign}${value.toFixed(3)} ${suffix}`;
 }
 
 /** A time in seconds, in the units the read-out uses. */

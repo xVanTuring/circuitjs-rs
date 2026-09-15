@@ -701,7 +701,12 @@
   .entry b {
     color: var(--text);
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-weight: 500;
+    display: inline-block;
+    /* The read-out lives in a fixed box: a changing sign, digit count or unit
+       prefix moves the text inside it, not the entries that follow it. */
+    min-width: 10ch;
   }
 
   .swatch {
