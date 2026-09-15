@@ -1,0 +1,21 @@
+volatile int count = 0;
+
+void isr() {
+  count++;
+}
+
+void setup() {
+  DDRB = 0x3F;          // D8..D13 are outputs
+  pinMode(2, OUTPUT);   // D2 generates the edges the ISR counts
+  attachInterrupt(digitalPinToInterrupt(2), isr, RISING);
+  for (int i = 0; i < 7; i++) {
+    digitalWrite(2, HIGH);
+    delay(1);
+    digitalWrite(2, LOW);
+    delay(1);
+  }
+}
+
+void loop() {
+  PORTB = count & 0x3F;
+}

@@ -274,3 +274,27 @@ fn a_real_sketch_reads_the_analog_pin_onto_the_port() {
         );
     }
 }
+
+
+/// `intr.ino` compiled by the same toolchain: `setup()` makes D2 an output,
+/// attaches a rising-edge interrupt to it, then drives exactly seven 1 ms
+/// pulses; `loop()` copies the count onto D8..D13. 1 ms dwarfs the 5 µs
+/// timestep, so no edge is lost to sampling.
+const INTERRUPTS_UNO_HEX: &str = include_str!("fixtures/interrupts_uno.hex");
+
+#[test]
+fn a_real_sketch_counts_external_interrupts() {
+    // Each pulse is digitalWrite + delay(1) = 16_000 cycles, so setup takes
+    // 7 * 2 * 16_000 = 224_000 cycles ≈ 2800 timesteps at the default 80.
+    // Exactly seven rising edges must be counted: an interrupt that fired
+    // twice per edge would show 14 and one that missed an edge would show 6.
+    let body = format!("{}\n{}", uno_line(INTERRUPTS_UNO_HEX), port_b_loads());
+    let mut c = Circuit::new(&body);
+    c.run(4000); // 320_000 cycles: setup finishes with room to spare
+    c.assert_clean();
+    assert_eq!(
+        read_port_b(&c),
+        7,
+        "seven rising edges on D2 must be counted exactly once each"
+    );
+}
