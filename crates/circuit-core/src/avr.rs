@@ -297,13 +297,14 @@ impl Avr {
         }
     }
 
-    /// The voltage on the channel `ADMUX` selects. The temperature sensor
-    /// and the reserved channels are not sampled and read as ground.
+    /// The voltage on the channel `ADMUX` selects. The reserved channels read
+    /// as ground.
     fn adc_channel_volts(&self, admux: u8) -> f64 {
         match admux & MUX_MASK {
             0..=7 => self.adc_pins[(admux & MUX_MASK) as usize],
-            0x0E => BANDGAP_V, // the 1.1 V bandgap can measure itself
-            _ => 0.0,          // GND, and the channels this model does not sample
+            0x08 => TEMP_SENSOR_V, // the on-chip sensor, at its nominal reading
+            0x0E => BANDGAP_V,     // the 1.1 V bandgap can measure itself
+            _ => 0.0,              // GND, and the channels this model does not sample
         }
     }
 
@@ -2355,6 +2356,13 @@ const DEFAULT_AVCC: f64 = 5.0;
 /// The internal reference and bandgap channel, 1.1 V on the 328P.
 const BANDGAP_V: f64 = 1.1;
 
+/// The on-chip temperature sensor: the datasheet's nominal 1 mV/°C slope
+/// against the 25 °C offset. The core has no thermal state to read, so it
+/// always sits at room temperature, and the offsets are chip-specific anyway
+/// — a firmware built by `analogRead`ing it should treat this as a sign of
+/// life, not a thermometer.
+const TEMP_SENSOR_V: f64 = 0.314;
+
 /// The conversion in flight and the state the hardware latched at its start.
 #[derive(Clone, Copy, Default)]
 struct AdcState {
@@ -3458,6 +3466,31 @@ mod tests {
         start_conversion(&mut avr, 0x00, 7);
         avr.run(1664);
         assert_eq!(avr.read_data(ADCH), 0, "an unpowered AREF cannot convert");
+    }
+
+    #[test]
+    fn the_temperature_channel_reads_its_nominal_volts() {
+        // Channel 8 is the on-chip sensor. Against the 1.1 V bandgap the
+        // datasheet's nominal 0.314 V at 25 °C is 0.314/1.1 * 1024 = 292.3,
+        // so the code lands near 292 — the point is that it is a plausible
+        // 1.1 V-referred reading, not an exact specification.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [0.0; 8]);
+        start_conversion(&mut avr, 0xC8, 7); // REFS = 11 (bandgap), MUX = 8
+        avr.run(1664);
+        let code = u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL));
+        assert!(
+            (285..=300).contains(&code),
+            "the temperature sensor should read near 292, read {code}"
+        );
+        // It is a voltage, not a constant: a 5 V reference scales it the
+        // same way it scales any other channel: 0.314/5 * 1024 = 64.3.
+        let mut avr = nops();
+        avr.set_adc_inputs(5.0, 5.0, [0.0; 8]);
+        start_conversion(&mut avr, 0x48, 7); // REFS = 01 (AVcc), MUX = 8
+        avr.run(1664);
+        let code = u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL));
+        assert!((60..=68).contains(&code), "against AVcc it reads 64ish, read {code}");
     }
 
     #[test]
