@@ -1,0 +1,19 @@
+// TWI, with nothing on the bus: every address byte is NACKed, so
+// endTransmission() reports 2 ("address send, NACK received") for both
+// probes. Wire.begin() is the Arduino core's twi_init(), which sets TWBR
+// for 100 kHz, clears the prescaler and enables TWEN|TWIE|TWEA.
+#include <Wire.h>
+
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
+
+  Wire.beginTransmission(0x50);
+  Wire.write(0xA5);
+  Serial.println(Wire.endTransmission()); // 2: NACK on transmit of address
+
+  Wire.beginTransmission(0x68);
+  Serial.println(Wire.endTransmission()); // 2 again: no device at either address
+}
+
+void loop() {}

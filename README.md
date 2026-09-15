@@ -171,16 +171,22 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   of the port.
 - **The peripherals real sketches use are modelled**: the three
   timer/counters and their interrupts (`millis()`/`delay()`/
-  `analogWrite()`/`tone()`), the ADC (`analogRead()`), the external and
-  pin-change interrupts (`attachInterrupt()`), a kilobyte of EEPROM with the
-  chip's write timing, and USART0 (the `Serial` console, both directions).
-  Six sketches compiled by the real `arduino-cli` toolchain are part of the
-  test suite, each asserting hand-derived timing or bit patterns — a
-  blinking LED, an analog threshold, an interrupt counter, an EEPROM
-  round-trip, and a serial greeting plus echo. Not modelled: SPI, TWI, the
-  temperature sensor, input capture, and EEPROM self-programming (`SPM` is a
-  no-op). The 2.5 V logic threshold is the simulator's, not the datasheet's
-  `V_IH`/`V_IL`.
+  `analogWrite()`/`tone()`), the ADC (`analogRead()`, temperature channel
+  included), the external and pin-change interrupts (`attachInterrupt()`),
+  Timer1's input capture, a kilobyte of EEPROM with the chip's write timing,
+  USART0 (the `Serial` console, both directions), SPI (`SPI.transfer`, with
+  the shift register looped back to itself so the byte received is the byte
+  sent), and the TWI master (`Wire`). Eight sketches compiled by the real
+  `arduino-cli` toolchain are part of the test suite, each asserting
+  hand-derived timing or bit patterns — a blinking LED, an analog threshold,
+  an interrupt counter, an EEPROM round-trip, a serial greeting plus echo, an
+  SPI loopback, a pulse width through input capture, and a TWI probe. TWI is
+  **master only, and the model never invents a slave**: every address byte is
+  answered with a NACK, so `TWSR` reports `0x20` (SLA+W) or `0x48` (SLA+R)
+  and the Arduino core's `Wire.endTransmission()` returns its "received NACK
+  on transmit of address" status, `2`. Not modelled: TWI as a slave, and
+  EEPROM self-programming (`SPM` is a no-op). The 2.5 V logic threshold is
+  the simulator's, not the datasheet's `V_IH`/`V_IL`.
 
 ## Layout
 

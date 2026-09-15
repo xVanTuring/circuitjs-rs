@@ -425,3 +425,37 @@ fn a_real_sketch_talks_to_the_spi_shift_register() {
         "1 1\r\n2 2\r\n3 3\r\nA5\r\n5A\r\n10\r\n"
     );
 }
+
+
+/// `twi.ino` compiled by the same toolchain: `setup()` opens the TWI through
+/// the real `Wire` library — `Wire.begin()`, then two `beginTransmission()` /
+/// `write()` / `endTransmission()` probes at different addresses — and prints
+/// what `endTransmission()` returned for each. Nothing is on the bus, so both
+/// address bytes are NACKed and both probes report 2 ("received NACK on
+/// transmit of address"), which the library reaches only by switching on the
+/// status code the hardware left in `TWSR`. The sketch blocks on that return
+/// value, so this is also the test that TWI operations *finish*: a model that
+/// never completes one, or that raises `TWINT` after the STOP and sends the
+/// library's own ISR round again, stops the console dead.
+const TWI_UNO_HEX: &str = include_str!("fixtures/twi_uno.hex");
+
+#[test]
+fn a_real_sketch_probes_the_twi_bus() {
+    let mut c = Circuit::new(&uno_line(TWI_UNO_HEX));
+    let i = c.elm(ElmKind::ArduinoUno);
+
+    // `Wire.begin()` sets TWBR = ((16_000_000 / 100_000) - 16) / 2 = 72 with
+    // no prescaler, so one SCL period is 16 + 2 * 72 = 160 cycles: each probe
+    // is a START (160) + the address byte (9 * 160 = 1440) + a STOP (160) =
+    // 1760 cycles of bus. The printed text is two lines of "2\r\n", six
+    // 9600-baud frames of 16_720 cycles = 100_320, so the whole sketch is
+    // about 105_000 cycles — 2000 timesteps of the default 80.
+    c.run(2000);
+    c.assert_clean();
+    let text = c.sim.elms[i].take_serial().expect("the Uno has a console");
+    assert_eq!(
+        String::from_utf8(text).unwrap(),
+        "2\r\n2\r\n",
+        "both probes must report an address NACK, and neither may hang"
+    );
+}
