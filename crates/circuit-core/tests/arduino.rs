@@ -20,6 +20,13 @@ const BLINK_HEX: &str = ":1000000030E220E22AB92BB92BB91AEF1A95F1F791\n\
                          :040010002327FACFD9\n\
                          :00000001FF\n";
 
+// `blink.ino` from the Arduino core itself, compiled by arduino-cli
+// (`arduino:avr:uno` 1.8.8, avr-gcc 7.3.0-atmel3.6.1-arduino7): pinMode(13,
+// OUTPUT) in setup, then digitalWrite/delay(500) in loop. 924 bytes of
+// program, so this exercises the Timer0 overflow interrupt, `micros()`'s
+// TCNT0/TIFR0 reads and the whole interrupt frame, not just GPIO.
+const BLINK_UNO_HEX: &str = include_str!("fixtures/blink_uno.hex");
+
 // `follow.S`: one iteration = in 1 + andi 1 + 5×add 5 + out 1 + rjmp 2 = 11.
 const FOLLOW_HEX: &str = ":1000000010E21AB906B10170000F000F000F000FC7\n\
                           :06001000000F0BB9F7CF51\n\
@@ -151,3 +158,61 @@ fn a_pin_above_the_logic_threshold_reads_high() {
     }
 }
 
+
+
+/// The Uno element line with an explicit instruction budget per timestep.
+fn uno_line_with(hex: &str, cycles_per_step: i64) -> String {
+    let img = avr::parse_hex(hex).expect("hex firmware parses");
+    format!(
+        "217 0 0 176 240 0 {cycles_per_step} {} {}",
+        img.start,
+        avr::b64_encode(&img.bytes)
+    )
+}
+
+/// D13 (the Uno's built-in LED) is post 13: left column, row 13, at
+/// (0, 224) for an anchor of (0, 0).
+const D13_LOAD: &str = "\
+r 0 224 32 224 0 10000
+w 32 224 64 224 0
+g 64 224 64 208 0
+";
+
+#[test]
+fn real_blink_sketch_toggles_pin_13_at_half_second_intervals() {
+    // 65536 cycles per timestep is 4.096 ms of firmware time (16 MHz), so
+    // `delay(500)` — 500 ms, 8_000_000 cycles — is 8e6 / 65536 = 122.07
+    // timesteps. Every half period must therefore land on step 122 or 123,
+    // and the two half periods must be equal within a step.
+    const CYCLES: i64 = 65536;
+    let body = format!("{}\n{D13_LOAD}", uno_line_with(BLINK_UNO_HEX, CYCLES));
+    let mut c = Circuit::new(&body);
+
+    let mut level = c.v(0, 224) > 2.5; // setup() leaves the pin low
+    assert!(!level, "D13 starts low");
+    let mut flips: Vec<u32> = Vec::new();
+    for step in 1..=400u32 {
+        c.run(1);
+        let now = c.v(0, 224) > 2.5;
+        if now != level {
+            flips.push(step);
+            level = now;
+        }
+    }
+    c.assert_clean();
+    // `loop()` writes HIGH before its first delay, so the first flip is that
+    // write, not a delay boundary; the intervals after it are the delays.
+    assert!(flips.len() >= 3, "expected several toggles, saw {flips:?}");
+    let delays: Vec<u32> = flips.windows(2).skip(1).map(|w| w[1] - w[0]).collect();
+    for (i, steps) in delays.iter().enumerate() {
+        assert!(
+            (121..=123).contains(steps),
+            "delay(500) #{i} took {steps} steps, expected 122 +/- 1 (flips {flips:?})"
+        );
+    }
+    // Both halves of the cycle are `delay(500)`, so they must match.
+    assert!(
+        delays.windows(2).all(|w| w[0].abs_diff(w[1]) <= 1),
+        "half periods are not symmetric: {delays:?}"
+    );
+}
