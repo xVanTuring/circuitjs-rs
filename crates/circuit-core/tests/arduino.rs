@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! End-to-end behaviour tests for the Arduino Uno element.
+//!
+//! The firmware blobs are real Intel HEX produced by the avr-gcc toolchain
+//! (assembling the tiny programs below), so these tests cover the whole
+//! chain: HEX parsing → flash loading → instruction execution → GPIO driving
+//! and sensing → the analog solver around it. Expected times are counted by
+//! hand from the ATmega328P cycle table and spelled out in comments.
+
+mod harness;
+
+use circuit_core::avr;
+use circuit_core::elm::{arduino::ArduinoElm, registry, Elm, ElmKind};
+
+use harness::*;
+
+// `blink.S`: init (4 cyc) then a 754-cycle loop: out/ldi = 2, the 250-iter
+// `dec`/`brne` inner = 250 + 249*2 + 1 = 749, `eor` = 1, `rjmp` = 2.
+const BLINK_HEX: &str = ":1000000030E220E22AB92BB92BB91AEF1A95F1F791\n\
+                         :040010002327FACFD9\n\
+                         :00000001FF\n";
+
+// `follow.S`: one iteration = in 1 + andi 1 + 5×add 5 + out 1 + rjmp 2 = 11.
+const FOLLOW_HEX: &str = ":1000000010E21AB906B10170000F000F000F000FC7\n\
+                          :06001000000F0BB9F7CF51\n\
+                          :00000001FF\n";
+
+/// The Uno element line anchored at (0, 0) with `cycles_per_step` = 80 —
+/// 16 MHz against the default 5 µs maximum timestep.
+fn uno_line(hex: &str) -> String {
+    let img = avr::parse_hex(hex).expect("hex firmware parses");
+    format!(
+        "217 0 0 176 240 0 80 {} {}",
+        img.start,
+        avr::b64_encode(&img.bytes)
+    )
+}
+
+/// The D5 header post (left column, sixth pin) sits at (0, 96) for an
+/// anchor of (0, 0); the load resistor carries it to (32, 96), a wire on to
+/// (64, 96) where the ground sits.
+const D5_LOAD: &str = "\
+r 0 96 32 96 0 10000
+w 32 96 64 96 0
+g 64 96 64 80 0
+";
+
+#[test]
+fn empty_board_is_inert_and_stays_silent() {
+    let mut c = Circuit::new("217 0 0 176 240 0 80 0 -\n");
+    c.run(20);
+    c.assert_clean();
+    let i = c.elm(ElmKind::ArduinoUno);
+    assert!(c.sim.elms[i].firmware_info().is_none());
+    // D5 is an input with no pull-up and nothing attached: it sits at 0.
+    assert_close(c.v(0, 96), 0.0, 1e-9, "floating input reads zero");
+}
+
+#[test]
+fn blink_firmware_toggles_d5_at_the_counted_interval() {
+    let body = format!("{}\n{D5_LOAD}", uno_line(BLINK_HEX));
+    let mut c = Circuit::new(&body);
+    c.run(3); // ≈ 240 cycles: init + first out, far short of the first eor
+    c.assert_clean();
+    assert_close(c.v(0, 96), 5.0, 1e-3, "D5 high after the init out");
+    // The 10 kΩ load carries I = 5 V / (10 kΩ + the 1 Ω drive resistance)
+    // = 4.9995e-4 A while the pin is driven.
+    let r = c.elm(ElmKind::Resistor);
+    assert_close(c.current(r).abs(), 5.0 / 10001.0, 1e-9, "load current at 5 V");
+
+    c.run(9); // step 12: ≥ 960 cycles > the first toggle at ≈ 756
+    c.assert_clean();
+    assert_close(c.v(0, 96), 0.0, 1e-3, "D5 low after the first eor");
+    assert_close(c.current(r).abs(), 0.0, 1e-9, "no current at 0 V");
+
+    c.run(12); // step 24: ≥ 1920 cycles > the second toggle at ≈ 1510
+    c.assert_clean();
+    assert_close(c.v(0, 96), 5.0, 1e-3, "D5 high again");
+}
+
+#[test]
+fn firmware_survives_the_save_reload_round_trip() {
+    let body = format!("{}\n{D5_LOAD}", uno_line(BLINK_HEX));
+    let mut c = Circuit::new(&body);
+    c.run(3);
+    assert_close(c.v(0, 96), 5.0, 1e-3, "high before the reload");
+
+    let text = c.dump();
+    assert_eq!(text, Circuit::from_text(&text).dump(), "dump is a fixed point");
+    c.reload();
+    c.run(3); // the reloaded board re-runs the same 4-cycle init
+    c.assert_clean();
+    assert_close(c.v(0, 96), 5.0, 1e-3, "still high after the reload");
+}
+
+#[test]
+fn firmware_can_be_uploaded_through_the_core_api() {
+    // The class-name path used by the element menus.
+    let elm = registry::construct_element("ArduinoUnoElm", 0, 0)
+        .expect("the class name is registered");
+    assert_eq!(elm.kind(), ElmKind::ArduinoUno);
+
+    // The trait hook a host (wasm) would call for "upload sketch". The
+    // follow program carries 16 + 6 payload bytes ending at 0x16.
+    let mut e = ArduinoElm::new(0, 0);
+    assert!(!e.firmware_loaded());
+    e.load_firmware_hex(FOLLOW_HEX).expect("the HEX loads");
+    assert_eq!(e.image.len(), 22);
+    assert!(e.firmware_info().unwrap().contains("22 bytes"));
+
+    // A bad checksum is rejected and leaves the previous firmware alone.
+    assert!(e.load_firmware_hex(":020000000C9470\n").is_err());
+    assert_eq!(e.image.len(), 22, "a rejected upload must not clear the board");
+}
+
+#[test]
+fn an_input_pin_drives_an_output_pin() {
+    // A 3.3 V source behind a 1 kΩ resistor into A0 (right column, row 1);
+    // the firmware mirrors A0 onto D5 each 11-cycle iteration.
+    let high = format!(
+        "{}\nv 112 32 144 32 0 0 40 3.3 0 0 0.5\ng 112 32 112 48 0\nr 144 32 176 32 0 1000\n{D5_LOAD}",
+        uno_line(FOLLOW_HEX)
+    );
+    let mut c = Circuit::new(&high);
+    c.run(3); // step 2 already mirrors: one iteration fits inside 80 cycles
+    c.assert_clean();
+    assert_close(c.v(0, 96), 5.0, 1e-3, "A0 = 3.3 V mirrors onto D5 high");
+
+    let low = high.replace("40 3.3 ", "40 0 ");
+    let mut c = Circuit::new(&low);
+    c.run(6);
+    c.assert_clean();
+    assert_close(c.v(0, 96), 0.0, 1e-9, "A0 = 0 V mirrors onto D5 low");
+}
+
+#[test]
+fn a_pin_above_the_logic_threshold_reads_high() {
+    // 2.6 V clears the simulator's 2.5 V logic threshold, 2.4 V does not.
+    // The divider is unloaded (the pin draws no DC current), so the node
+    // sits exactly on the source: the resistor is there to prove the
+    // threshold is on the node voltage, not the source.
+    for (volts, level) in [(2.6, 5.0), (2.4, 0.0)] {
+        let body = format!(
+            "{}\nv 112 32 144 32 0 0 40 {volts} 0 0 0.5\ng 112 32 112 48 0\nr 144 32 176 32 0 1000\n{D5_LOAD}",
+            uno_line(FOLLOW_HEX)
+        );
+        let mut c = Circuit::new(&body);
+        c.run(4);
+        c.assert_clean();
+        assert_close(c.v(0, 96), level, 1e-3, "{volts} V on A0 -> D5 at {level} V");
+    }
+}
+
