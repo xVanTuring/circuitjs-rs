@@ -77,7 +77,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 730+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 68 in `circuit-wasm` |
-| Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
+| Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
 
@@ -179,8 +179,12 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   part of the test suite, each asserting hand-derived timing or bit patterns —
   a blinking LED, an analog threshold, an interrupt counter, an EEPROM
   round-trip, a serial greeting plus echo, an SPI loopback, a pulse width
-  through input capture, and a TWI probe. The 2.5 V logic threshold is the
-  simulator's, not the datasheet's `V_IH`/`V_IL`.
+  through input capture, and a TWI probe. Three more sketches ship as
+  *examples* rather than tests (`assets/arduino/`, built into the Circuits menu
+  by `scripts/build-arduino-examples.mjs`: an LED chaser, a button, and a
+  serial echo), so a reader can open a working sketch from the menu instead of
+  uploading firmware first. The 2.5 V logic threshold is the simulator's, not
+  the datasheet's `V_IH`/`V_IL`.
 - **Both buses stop at the master, and the model says so rather than
   inventing a far end.** SPI's shift register is looped back to itself, so
   `SPI.transfer(x)` returns `x` — the MOSI-to-MISO jumper of a bench loopback
@@ -212,7 +216,11 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
 | `crates/circuit-core/src/expr.rs` | the expression evaluator for controlled sources |
 | `crates/circuit-core/src/scope.rs` | scope buffers, FFT, statistics |
 | `crates/circuit-core/tests/` | the test suite, including the shared harness |
+| `assets/arduino/` | the shipped Arduino examples: each sketch, the board it runs in (`board.txt`), and the circuit the generator writes beside them |
+| `scripts/build-arduino-examples.mjs` | compiles those sketches and splices the firmware into the board |
+| `scripts/sync-assets.mjs` | copies the reference's circuits *and* the examples into each front-end's `public/`, and builds the menu |
 | `web/src/renderer.ts` | Canvas2D replayer for the display list |
+| `web/src/serial-console.ts` | the reference front-end's serial console panel |
 | `web/src/ui.ts` | menus, sidebar, gestures, status |
 | `web/src/dialogs.ts` | edit dialogs generated from the core's `editRows()` |
 | `web/src/scopes.ts` | scope-strip layout and trace drawing |
@@ -220,6 +228,7 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
 | `web-next/src/components/ChartDock.svelte` | the docked chart panel, one card per strip column |
 | `web-next/src/components/ScopeChart.svelte` | one scope: time domain, spectrum, X-Y, crosshair |
 | `web-next/src/components/ProbePanel.svelte` | every measuring element with its live reading |
+| `web-next/src/components/SerialConsole.svelte` | the modern front-end's serial console panel |
 | `web-next/src/lib/scopes.ts` | scope read-outs and the drawing maths (no framework) |
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for why it is shaped this way, what the

@@ -202,13 +202,16 @@ busy-waits on are all real. A TWI address byte is answered with a NACK, which
 is exactly what `Wire.endTransmission()` reports when the chip it wants is
 missing. Both are recorded in the README's deviation list next to the rest.
 
-**What a front-end provides, and what is still missing.** Firmware arrives
-through `Elm::load_firmware_hex`, and the serial console is a drain-and-append
-pair (`take_serial`/`serial_input`) that `web-next`'s console panel uses; the
-`web/` reference front-end has no console yet, so a sketch's output is only
-visible there through a scope or a recorder. On the core side the only
-unmodelled peripheral a sketch can reach is EEPROM self-programming (`SPM` is
-a no-op, and only a bootloader would miss it).
+**What a front-end provides.** Firmware arrives through
+`Elm::load_firmware_hex`, and a sketch's console is a drain-and-feed pair —
+`take_serial`/`serial_input` on the element, `takeArduinoSerial`/
+`arduinoSerialInput` through the binding. Both front-ends build their panel
+from exactly those calls (`web-next`'s in its dock, `web/`'s as a bar under the
+canvas), which is the same split as `TextMetrics`: the core carries the bytes,
+the host decides what to do with them, and neither panel needs anything the
+other does not. On the core side the only unmodelled peripheral a sketch can
+reach is EEPROM self-programming (`SPM` is a no-op, and only a bootloader would
+miss it).
 
 ## What a macOS front-end needs
 

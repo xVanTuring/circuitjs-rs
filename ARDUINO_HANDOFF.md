@@ -50,9 +50,10 @@ cd web-next && npm run smoke     # 新前端，新能力验收
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 461 | 14 个测试：8 组 `arduino-cli` 固件 + 3 段手写汇编 + 空板/上传等 |
 | fixture | `crates/circuit-core/tests/fixtures/*_uno.{hex,ino.txt}` | — | 8 组（blink / adc / interrupts / eeprom / serial / spi / capture / twi） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | +146 | 上传/固件信息/串口收发/EEPROM |
-| 新前端 | `web-next/src/components/SerialConsole.svelte` | 258 | 串口控制台面板 |
+| 示例电路 | `assets/arduino/` | — | 3 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显）+ 生成器 + 行为测试 |
+| 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 258 + 300 | 两个前端各一套，同一对核心接口 |
 
-相对 `main` 的总量：**35 文件、+7804/-2**。
+相对 `main` 的总量：**42 文件、+9800 上下**（`git diff --stat main..HEAD` 为准）。
 
 ### 已实现
 
@@ -129,8 +130,14 @@ START/STOP 各 1 个周期、一个字节 9 个。**总线上没有从设备，�
 **宿主 API**：
 - `Elm` trait：`load_firmware_hex` / `firmware_info` / `take_serial` / `serial_input` / `eeprom`
 - wasm `Sim`：`uploadArduinoHex` / `arduinoFirmware` / `takeArduinoSerial` / `arduinoSerialInput` / `arduinoEepromHex`
-- web-next：Draw 菜单新增 `Microcontrollers` 分组 + `SerialConsole.svelte`（按 kind 识别板子、
-  每帧排空、上传 .hex、输入回车发送、EEPROM/固件状态行）
+- **两个前端都有串口控制台**：`web-next` 在 Dock 里，`web/` 是画布下方的一条（`SerialConsole` 只认
+  `takeArduinoSerial` 这几个可选方法，老 `pkg/` 或 mock 后端下就自动不出现）。两边都按 kind 找板子、
+  每帧排空、上传 .hex、输入回车发送；`\r\n` 显示成一次换行，和终端一致。
+
+**示例电路**：`assets/arduino/<name>.ino` + `board.txt`（Uno + 六个 LED + 一个按钮）→
+`scripts/build-arduino-examples.mjs` 编译并拼出 `<name>.txt`（提交进仓库）；`sync-assets.mjs`
+把它们以 `arduino-` 前缀放进每个前端、并在 `setuplist.txt` 末尾追加 `+Arduino` 分组。
+行为由 `tests/arduino_examples.rs` 钉住。细节见 `AGENTS.md` 的"Arduino 示例电路"一节。
 
 ### 现在能用什么 / 不能用什么
 
@@ -209,7 +216,12 @@ SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度�
 - **元素几何固定**：`set_points()` 决定尺寸（176×240），拖拽长度不影响；但放置仍需非零拖拽
   （`creation_failed()` 丢弃零尺寸元件）。
 - **`ScopeElm` 故意没实现 `measurement()`**（需要 `max_time_step`），别"顺手补上"。
-- **两个前端都要跑 smoke**；`web/`（参考前端）**还没有**串口控制台面板，这是已知缺口，不是回归。
+- **两个前端都要跑 smoke**；`web/` 的串口控制台（画布下方那条）是 P4 加的，别再当它是缺口。
+- **`board.txt` 里的开关 position：`0` = 闭合，`1` = 断开**（原版 `SwitchElm` 的注释就是这么写的）。
+  一开始按直觉写成 `0`，按钮例子就成了"上电即按下"，是 Rust 测试抓出来的。
+- **手写电路别让端点落在别的导线中段**：编辑器画线时会自动把导线切开，手写文件不会，
+  于是顶点成了孤立节点、界面还会标"bad connection"。`board.txt` 的接地排是一段一段的，
+  `arduino_examples.rs` 里也有一条 `bad_connection_list` 必须为空的断言兜住。
 
 ---
 
@@ -273,13 +285,18 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/avr.rs` | AVR 核全部内容。分节：数据空间布局 → 核（`Avr`）→ 中断/外设推进 → 定时器 → USART0 → SPI → TWI → EEPROM → 外部/PCINT → ADC → Intel HEX → base64 → tests |
 | `crates/circuit-core/src/elm/arduino.rs` | Uno 元件：排针几何、GPIO 桥（`do_step`/`step_finished`）、dump/undump、绘制、`pin_debug` |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
+| `crates/circuit-core/tests/arduino_examples.rs` | 3 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 + 无坏连接 |
+| `assets/arduino/` | 示例的草图、`board.txt` 电路板、生成出来的 `<name>.txt` |
+| `scripts/build-arduino-examples.mjs` | 编译草图并把固件拼进 `board.txt`（`--check` 查过期） |
 | `crates/circuit-core/tests/fixtures/` | 8 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
 | `crates/circuit-wasm/src/session.rs` | 宿主门面 `Session`（wasm 的 `Sim` 委托到这里）；Arduino 段落含 `upload_firmware_hex` / `take_arduino_serial` 等 + 测试 |
 | `crates/circuit-wasm/src/lib.rs` | `#[wasm_bindgen]` 导出（`js_name` 小驼峰） |
-| `web-next/src/components/SerialConsole.svelte` | 串口控制台面板（每帧排空、上传、输入、清空） |
+| `web-next/src/components/SerialConsole.svelte` | 新前端的串口控制台面板（每帧排空、上传、输入、清空） |
+| `web/src/serial-console.ts` | 参考前端的串口控制台：画布下方一条，无板子时整条消失 |
 | `web-next/src/lib/sim-api.ts` | `SimLike` 中可选方法的声明（wasm 接口漂移在这里被抓到） |
-| `web-next/scripts/smoke.mjs` | 浏览器行为验收，含新加的 Arduino 段落 |
+| `web-next/scripts/smoke.mjs` | 浏览器行为验收，含 Arduino 段落 |
+| `web/scripts/smoke.mjs` | 参考前端的验收，含串口段落（例子能打开、打印、回显、无板子时消失） |
 | `README.md` / `ARCHITECTURE.md` | 状态表与设计说明；加外设后**必须**同步 |
 
 ## 7. 提交历史（本分支）
@@ -317,6 +334,5 @@ P3 = `8929cdf`..`9a8dfd4`（SBRC/SBRS 解码修复 → SPI → 温度通道 → 
 
 - 未提交：无（工作区干净，见上）。
 - 未做：`SPM`/自编程（§4 的最后一个目标，已注明）。
-- 未做：`web/`（参考前端）的串口控制台面板——核心与 wasm 已齐备，照 `web-next` 的做法加即可；
-  但注意 `web/` 是行为契约，加功能不要让它退化。
+- 做完：`web/` 的串口控制台（P4），两个前端现在都能看 sketch 打印了什么。
 - 未做：`README.md`/`ARCHITECTURE.md` 里"示波器 FFT/X-Y 在 `web/` 未接"等既有 TODO 与本线无关，别混进来。
