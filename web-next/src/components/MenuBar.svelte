@@ -3,8 +3,11 @@
   Part of circuitjs-rs, a derivative work of CircuitJS1
   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
 
-  The menu bar: the tree in `lib/menu.ts`, rendered, with the interaction the
-  original has (click to open, hover to switch, click away or Escape to close).
+  The single top row: the menus from `lib/menu.ts`, rendered, with the
+  interaction the original has (click to open, hover to switch, click away or
+  Escape to close), plus the always-visible controls — run/stop, reset, fit,
+  the element palette, language, command palette, shortcuts — that used to
+  stand as a second bar of their own.
 
   It never calls the simulator. Choosing a row emits a `MenuCommand` and the App
   dispatches it, so there is one place that knows what a command means and the
@@ -13,7 +16,8 @@
   only add a state variable to keep in step), and reading option values for ticks.
 -->
 <script lang="ts">
-  import { t } from '../lib/i18n.svelte';
+  import { LANGS, type Lang } from '../lib/i18n';
+  import { lang, setLang, t } from '../lib/i18n.svelte';
   import { ICONS } from '../lib/icons';
   import type { Session } from '../lib/session.svelte';
   import {
@@ -25,16 +29,35 @@
     type MenuState,
   } from '../lib/menu';
 
+  /** Language names are always shown in their own language: that is the point. */
+  const LANG_NAMES: Record<Lang, string> = {
+    en: 'English',
+    zh: '中文',
+    fr: 'Français',
+    ru: 'Русский',
+  };
+
   let {
     session,
     oncommand,
+    onpalette,
+    oncommands,
+    onshortcuts,
+    showMenus = true,
   }: {
     session: Session;
     oncommand: (command: MenuCommand) => void;
+    onpalette: () => void;
+    oncommands: () => void;
+    onshortcuts: () => void;
+    /** `?hideMenu=1` drops the menus; the controls stay. */
+    showMenus?: boolean;
   } = $props();
 
   /** Mirrors `CircuitApp.ctrlName()`. */
   const modKey = navigator.platform.toLowerCase().includes('mac') ? 'Cmd' : 'Ctrl';
+  /** The symbol form, for the command palette's tooltip. */
+  const kbdMod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl';
 
   /** Live state, read through getters so the row model stays reactive. */
   const menuState: MenuState = {
@@ -245,7 +268,11 @@
   });
 </script>
 
-<div class="menubar" role="menubar" tabindex="-1" bind:this={root} onkeydown={onKeyDown}>
+<header class="topbar">
+  <div class="brand">Circuit Simulator</div>
+
+  {#if showMenus}
+    <div class="menubar" role="menubar" tabindex="-1" bind:this={root} onkeydown={onKeyDown}>
   {#each MENUS as menu, i (menu.id)}
     <div class="menu">
       <button
@@ -317,9 +344,112 @@
       {/if}
     </div>
   {/each}
-</div>
+    </div>
+  {/if}
+
+  <div class="spacer"></div>
+
+  <div class="buttons">
+    <button
+      class="run"
+      class:active={session.running}
+      onclick={() => session.setRunning(!session.running)}
+    >
+      {session.running ? t('Stop') : t('RUN')}
+    </button>
+    <button onclick={() => session.reset()}>{t('Reset')}</button>
+    <button onclick={() => session.zoomToFit()}>{t('Centre Circuit')}</button>
+    <button onclick={onpalette}>{t('Elements')}</button>
+  </div>
+
+  <select
+    class="lang"
+    title={t('Language')}
+    aria-label={t('Language')}
+    value={lang()}
+    onchange={(e) => setLang(e.currentTarget.value as Lang)}
+  >
+    {#each LANGS as code}
+      <option value={code}>{LANG_NAMES[code]}</option>
+    {/each}
+  </select>
+  <div class="mode" title="pointer mode">{session.mouseMode}</div>
+  <button class="ghost" onclick={oncommands} title={`${kbdMod}+K`}>{t('Commands')}</button>
+  <button class="ghost" onclick={onshortcuts} title={t('Keyboard Shortcuts')}>?</button>
+</header>
 
 <style>
+  /* The one bar: menus left, controls right. */
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 12px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    user-select: none;
+  }
+
+  .brand {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .buttons {
+    display: flex;
+    gap: 6px;
+  }
+
+  .run {
+    min-width: 62px;
+  }
+
+  .run.active {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  }
+
+  .mode {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+  }
+
+  .ghost {
+    font-size: 11px;
+    color: var(--text-dim);
+    background: none;
+    border-color: transparent;
+  }
+
+  .ghost:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .lang {
+    font-size: 11px;
+    color: var(--text-dim);
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 4px;
+  }
+
+  .lang:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
   .menubar {
     display: flex;
     align-items: stretch;

@@ -177,16 +177,21 @@
   }
 
   function circuitEntries(list: readonly CircuitItem[]): Entry[] {
-    return list.map((item) => ({
-      key: `circuit:${item.file}`,
-      section: item.section,
-      label: item.label,
-      lower: item.label.toLowerCase(),
-      extra: item.file.toLowerCase(),
-      shortcut: '',
-      command: { id: 'load-circuit', file: item.file, label: item.label },
-      enabled: true,
-    }));
+    return list.map((item) => {
+      // The search hits both languages: the translated label is what the row
+      // shows, and the English original sits in `extra` along with the file.
+      const label = t(item.label);
+      return {
+        key: `circuit:${item.file}`,
+        section: item.section,
+        label,
+        lower: label.toLowerCase(),
+        extra: `${item.file} ${item.label}`.toLowerCase(),
+        shortcut: '',
+        command: { id: 'load-circuit', file: item.file, label: item.label },
+        enabled: true,
+      };
+    });
   }
 
   // ------------------------------------------------------------ the row model

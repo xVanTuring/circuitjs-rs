@@ -171,7 +171,10 @@ step with it deliberately rather than re-derived.
 an oscilloscope per scope with its own canvas, a DOM legend and live values; the
 spectrum and X-Y views drawn from the core's scope read-outs; a measurement panel
 listing every probe, meter and recorder; a searchable element palette, a right-click
-menu, a command palette over all 330 example circuits, and a shortcut sheet.
+menu, a command palette over all 330 example circuits, and a shortcut sheet; a
+background grid on the canvas (front-end decoration like the dark theme — the
+original never painted a grid, so it stays out of the core's display list; its
+spacing follows the core's `grid_size` option and coarsens when zoomed out).
 
 **What that required from the core** (and therefore benefits every future front-end):
 the visible-window statistics and the frequency estimate, `Scope::spectrum`,

@@ -416,7 +416,24 @@ async function main() {
   await page.mouse.move(marqueeFrom.x, marqueeFrom.y);
   await page.mouse.down();
   await page.mouse.move(marqueeTo.x, marqueeTo.y, { steps: 6 });
+  // Mid-drag the frame ends with the rubber band — `COLOR cyan` + `RECT`
+  // before `END`, exactly where the original's `CirSim.paintGraph` painted
+  // it. The front-end only replays; the band is the core's editor state.
+  const band = await page.evaluate(() => Array.from(window.__sim.sim.render(() => 10)).slice(-10));
+  check(
+    'the rubber band is painted while the marquee is dragged',
+    band[0] === 1 && band[1] === 0 && band[2] === 255 && band[3] === 255 && band[4] === 6 && band[9] === 0,
+    JSON.stringify(band),
+  );
   await page.mouse.up();
+  // Gone after release: the tail must no longer be `COLOR cyan` + `RECT` +
+  // `END`. (Scanning the whole stream for the number 6 would false-positive —
+  // it appears legitimately as a line width or coordinate.)
+  const bandGone = await page.evaluate(() => {
+    const tail = Array.from(window.__sim.sim.render(() => 10)).slice(-10);
+    return !(tail[0] === 1 && tail[2] === 255 && tail[3] === 255 && tail[4] === 6 && tail[9] === 0);
+  });
+  check('the rubber band disappears when the drag ends', bandGone);
   await page.evaluate(() => window.__sim.step(0));
   const selected = await page.evaluate(() => {
     const sim = window.__sim.sim;
@@ -764,16 +781,68 @@ async function main() {
   check('?hideInfoBox=1 hides the read-out', readoutHidden === 0);
 
   await open();
-  const langBefore = await page.locator('.menubar .title').first().textContent();
-  await page.locator('.topbar button', { hasText: '中文' }).click();
-  const langAfter = await page.locator('.menubar .title').first().textContent();
+  const firstTitle = async () => (await page.locator('.menubar .title').first().textContent())?.trim() ?? '';
+  const pickLang = (code) => page.selectOption('.topbar select.lang', code);
+  const langBefore = await firstTitle();
+
+  await pickLang('zh');
+  const langAfter = await firstTitle();
   check(
     'the language switch relabels the menus',
     langBefore !== langAfter && langAfter === '文件',
     `${langBefore} -> ${langAfter}`,
   );
-  await page.locator('.topbar button', { hasText: 'English' }).click();
-  const langBack = await page.locator('.menubar .title').first().textContent();
+
+  // In Chinese the example list is translated wholesale: all 330 rows carry a
+  // Chinese name, so any ASCII-only row is a hole in `circuit-zh.ts`.
+  await page.locator('.menubar .title', { hasText: '电路' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.panel button.row').length > 300, null, {
+    timeout: 15000,
+  });
+  const zhRows = await page.$$eval('.panel button.row', (els) => els.map((e) => e.textContent.trim()));
+  check(
+    'the Circuits menu lists every example in Chinese',
+    zhRows.includes('欧姆定律') && zhRows.every((r) => /[^\x00-\x7F]/.test(r)),
+    `${zhRows.length} rows`,
+  );
+  const beforeZhPick = await countElements();
+  await page.locator('.panel button.row', { hasText: '欧姆定律' }).click();
+  await page.waitForFunction((before) => window.__sim.elementCount() !== before, beforeZhPick, {
+    timeout: 10000,
+  });
+  const zhPanel = await page.evaluate(() => ({
+    name: document.querySelector('.inspector .name')?.textContent?.trim() ?? '',
+    desc: document.querySelector('.inspector .desc')?.textContent?.trim() ?? '',
+  }));
+  check(
+    'an example circuit loads with its Chinese description',
+    zhPanel.name === '欧姆定律' && zhPanel.desc.includes('U=I·R'),
+    `${zhPanel.name} / ${zhPanel.desc}`,
+  );
+
+  await pickLang('fr');
+  check('the language switch reaches French', (await firstTitle()) === 'Fichier', await firstTitle());
+  await pickLang('ru');
+  check('the language switch reaches Russian', (await firstTitle()) === 'Файл', await firstTitle());
+
+  // The `?lang=` URL switch beats the stored preference (currently `ru`)...
+  await open('lang=zh');
+  check('?lang= wins over the stored preference', (await firstTitle()) === '文件', await firstTitle());
+  // ...and a language without circuit translations falls back cleanly: English
+  // names, and no description block at all.
+  await open('lang=fr');
+  const frFallback = await page.evaluate(() => ({
+    desc: document.querySelectorAll('.inspector .desc').length,
+    name: document.querySelector('.inspector .name')?.textContent?.trim() ?? '',
+  }));
+  check(
+    'French falls back to English circuit names with no description',
+    frFallback.desc === 0 && frFallback.name === "LRC Circuit",
+    JSON.stringify(frFallback),
+  );
+  // Leave the stored preference at English for the checks below.
+  await pickLang('en');
+  const langBack = await firstTitle();
   check('the language switch goes back', langBack === langBefore, `${langBack}`);
 
   // ---- scope arrangement ---------------------------------------------------
@@ -889,11 +958,13 @@ async function main() {
     return null;
   });
   check('the example has an SPDT switch to click', spdt !== null, JSON.stringify(spdt?.posts));
-  // A point most of the way from the common post to the lower throw: on the lever's
-  // travel, and outside the rectangle the SPST formula produced.
+  // A point past the middle of the lever's travel to the lower throw: below the
+  // upper path, and outside the rectangle the SPST formula produced. Not too near
+  // the corner of the rectangle — at 0.65 the hit landed within pixels of its
+  // edge and the check flaked.
   const lever = {
-    x: Math.round(spdt.posts[0][0] + 0.65 * (spdt.posts[2][0] - spdt.posts[0][0])),
-    y: Math.round(spdt.posts[0][1] + 0.65 * (spdt.posts[2][1] - spdt.posts[0][1])),
+    x: Math.round(spdt.posts[0][0] + 0.55 * (spdt.posts[2][0] - spdt.posts[0][0])),
+    y: Math.round(spdt.posts[0][1] + 0.55 * (spdt.posts[2][1] - spdt.posts[0][1])),
   };
   const leverPoint = await screenOf(lever.x, lever.y);
   await page.mouse.click(leverPoint.x, leverPoint.y);
@@ -906,6 +977,22 @@ async function main() {
     'clicking the lever where it swings to toggles the SPDT switch',
     flipped.dump !== spdt.dump,
     `clicked (${lever.x},${lever.y}) inside ${JSON.stringify(flipped.rect)}`,
+  );
+
+  // ---- background grid ------------------------------------------------------
+  // The grid is front-end decoration painted under the display list, so the
+  // proof is an *empty* document: with nothing to replay, the canvas must
+  // still show more than the flat background colour.
+  await page.evaluate(() => window.__sim.loadCircuit('blank.txt'));
+  await page.waitForFunction(() => window.__sim.elementCount() === 0, null, { timeout: 10000 });
+  await page.evaluate(() => window.__sim.step(0));
+  // Stride 1: the grid is 1px lines on a ~24px pitch, and the default
+  // stride-3 lattice can miss every line when the pan phase aligns with it.
+  const gridPixels = await page.evaluate(() => window.__sim.pixelSample(1));
+  check(
+    'the canvas paints a background grid',
+    gridPixels.distinct >= 2 && gridPixels.nonBackground > 0,
+    `${gridPixels.distinct} colours, ${gridPixels.nonBackground} non-background pixels on an empty document`,
   );
 
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));

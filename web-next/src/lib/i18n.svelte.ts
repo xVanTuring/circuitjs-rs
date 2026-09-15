@@ -10,15 +10,31 @@
  * has an in-application switch, so the language has to be reactive. Reading the
  * rune *inside* `t` is what makes that work: a template that calls `t('File')`
  * depends on the language without the component having to say so.
+ *
+ * The example circuits ride the same mechanism: `setuplist.txt` labels are English
+ * and double as i18n keys, and `circuit-zh.ts` supplies the Chinese names (the
+ * only language that has them for now; the rest fall back to English).
  */
 
 import { initLang, setLang as setLangRaw, t as translate, type Lang } from './i18n';
+import { CIRCUITS_ZH, GROUPS_ZH } from './circuit-zh';
 
 let current = $state<Lang>('en');
 
-/** Pick the language from the URL or the browser, once, at boot. */
+/** Where the language chosen in the UI survives a reload. */
+export const LANG_STORAGE_KEY = 'circuitjs-lang';
+
+function storedLang(): string | null {
+  try {
+    return localStorage.getItem(LANG_STORAGE_KEY);
+  } catch {
+    return null; // private mode with storage disabled
+  }
+}
+
+/** Pick the language (`?lang=` > stored preference > browser), once, at boot. */
 export function initLangFrom(search: string = location.search): Lang {
-  current = initLang(search);
+  current = initLang(search, storedLang());
   setLangRaw(current);
   return current;
 }
@@ -30,6 +46,11 @@ export function lang(): Lang {
 export function setLang(next: Lang): void {
   current = next;
   setLangRaw(next);
+  try {
+    localStorage.setItem(LANG_STORAGE_KEY, next);
+  } catch {
+    /* the switch still works for this session without persistence */
+  }
 }
 
 /**
@@ -56,12 +77,76 @@ const EXTRA: Record<Lang, Record<string, string>> = {
     Language: '语言',
     English: 'English',
     中文: '中文',
+    'About this circuit': '电路说明',
+    'Type a command or a circuit name': '输入命令或电路名称',
   },
+  fr: {
+    Readout: 'Lecture',
+    elements: 'éléments',
+    'double-click': 'double-clic',
+    'Add Wire Here': 'Ajouter un fil ici',
+    'Add Resistor Here': 'Ajouter une résistance ici',
+    'Add Probe Here': 'Ajouter une sonde ici',
+    'Elements': 'Composants',
+    'Commands': 'Commandes',
+    'Keyboard Shortcuts': 'Raccourcis clavier',
+    'Search elements…': 'Rechercher des composants…',
+    'Search commands…': 'Rechercher des commandes…',
+    'No match': 'Aucun résultat',
+    Language: 'Langue',
+    'About this circuit': 'À propos de ce circuit',
+    'Type a command or a circuit name': 'Tapez une commande ou un nom de circuit',
+  },
+  ru: {
+    Readout: 'Показания',
+    elements: 'элементов',
+    'double-click': 'двойной щелчок',
+    'Add Wire Here': 'Добавить провод здесь',
+    'Add Resistor Here': 'Добавить резистор здесь',
+    'Add Probe Here': 'Добавить пробник здесь',
+    'Elements': 'Элементы',
+    'Commands': 'Команды',
+    'Keyboard Shortcuts': 'Горячие клавиши',
+    'Search elements…': 'Поиск элементов…',
+    'Search commands…': 'Поиск команд…',
+    'No match': 'Нет совпадений',
+    Language: 'Язык',
+    'About this circuit': 'Об этой схеме',
+    'Type a command or a circuit name': 'Введите команду или название схемы',
+  },
+};
+
+/** English `setuplist.txt` label -> Chinese menu name, built once from `CIRCUITS_ZH`. */
+const CIRCUIT_NAMES_ZH: Record<string, string> = {};
+for (const circuit of Object.values(CIRCUITS_ZH)) {
+  CIRCUIT_NAMES_ZH[circuit.en] = circuit.name;
+}
+
+/**
+ * The example-circuit display names, by language. Only Chinese has them;
+ * everything else renders the English label from `setuplist.txt`.
+ */
+const CIRCUIT_TABLES: Partial<Record<Lang, Record<string, string>>> = {
+  zh: { ...GROUPS_ZH, ...CIRCUIT_NAMES_ZH },
 };
 
 export function t(key: string, ...args: (string | number)[]): string {
   void current; // the reactive read: templates re-render when the language changes
   const extra = EXTRA[current][key];
   if (extra !== undefined) return extra;
+  const circuit = CIRCUIT_TABLES[current]?.[key];
+  if (circuit !== undefined) return circuit;
   return translate(key, ...args);
+}
+
+/**
+ * The one-line description of an example circuit, shown after it loads.
+ *
+ * Keyed by the circuit's file name, so circuits whose English menu labels
+ * collide (`Capacitor`, `I/V Curve`, …) still get descriptions specific to the
+ * file that was actually loaded. Empty for languages without descriptions.
+ */
+export function circuitDesc(file: string): string {
+  void current;
+  return current === 'zh' ? (CIRCUITS_ZH[file]?.desc ?? '') : '';
 }

@@ -78,7 +78,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 599 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips) and 65 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
-| Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet |
+| Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
 
 ### Verified end to end

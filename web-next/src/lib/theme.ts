@@ -23,3 +23,20 @@ export const OVERLAY = {
   marquee: 'rgba(88, 166, 255, 0.14)',
   marqueeEdge: '#58a6ff',
 } as const;
+
+/**
+ * Background grid lines, one cell per core grid step.
+ *
+ * Front-end decoration like the dark background itself — the original never
+ * painted a grid, so it is not part of the core's display list. Every fourth
+ * line is the major one.
+ */
+export const GRID_DARK = {
+  minor: 'rgba(148, 166, 187, 0.09)',
+  major: 'rgba(148, 166, 187, 0.20)',
+} as const;
+
+export const GRID_LIGHT = {
+  minor: 'rgba(0, 0, 0, 0.09)',
+  major: 'rgba(0, 0, 0, 0.22)',
+} as const;

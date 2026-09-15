@@ -59,6 +59,7 @@ node scripts/smoke.mjs                # 同一套做法的行为验收
 9. **改了行为或设计，同步更新** `README.md` / `ARCHITECTURE.md`。
 10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是新前端的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。
 11. **`web-next/` 复用核心语义，不另起一套。** 命中测试、视图变换、选择、撤销、显示列表都在核心：新前端只做"回放显示列表 + 组织界面"，手势一律转成 `mouseDown`/`mouseDrag`/`mouseUp`/`wheel`/`key`。它需要的能力（频谱、游标、X-Y、测量读数、`selectElement`）都补在核心，两个前端共用；改核心接口时**两个前端的 smoke 都要跑**。
+12. **`web-next/` 的多语言与示例电路中文名。** UI 框架支持 en/zh/fr/ru（`src/lib/i18n.ts` 的表 + `i18n.svelte.ts` 的响应式封装），菜单/面板标签一律以**英文原文作 i18n key**，渲染时经 `t()` 查表——存状态时不要先翻译。330 个示例电路的中文译名与一句话说明在 `src/lib/circuit-zh.ts`（按电路文件名键入，`en` 字段是菜单查找键）；只译了中文，其余语言回退英文。改 `setuplist.txt`（或同步脚本带进新电路）时，**必须**在 `circuit-zh.ts` 补对应条目：web-next 的 smoke 有一条"每一行电路名都必须含非 ASCII 字符"的断言会兜住漏项。同一英文标签被多个文件共用时（`Capacitor`、`I/V Curve` 等）译名必须统一——菜单按标签查译名，描述按文件区分。
 
 ## 核心设计（改代码前必须理解）
 
@@ -157,6 +158,8 @@ assert_close(c.v(48, 32), 5.0, 1e-4, "divider midpoint");
 - **前端画布上的画布状态同样会"泄漏"成长期故障，而且症状极具误导性。** `scopes.ts` 的 `drawAnnotations()` 少了一个 `ctx.restore()`，而它的 `save()` 位于 `drawScope()` 的 `clip()` 里面：示波器条的裁剪区从此常驻，之后每一帧（清屏、导线、元件、文字）都被裁掉，画布停在条出现的那一帧而仿真照常跑。表现是"电流完全不动、开关拨了没反应、整个电路点不中拖不动"——画面停在旧视图，命中测试却用当前视图，所以点击全部落空；只有带 `o` 行的电路会画条、才会触发。教训：`save()`/`clip()` 必须与 `restore()` 成对，"帧内容不再变化"是 BUG，不是环境噪声。
 - **别用会重置画布的动作去测这类 bug。** `canvas.width = …`（`resize()` 里那一行）会清掉整个上下文状态，顺带把泄漏的裁剪区也清掉，所以任何会触发 `resize()` 的检查都会"修好"它而误报通过；断言要等在示波器条稳定之后，并且只采样条以外的电路区域（条在被裁掉的情况下仍会重画自己）。
 - **读画布像素要在应用自己的帧里读。** 在 `draw()` 末尾用 `this.ctx.getImageData` 记录，看到的是同一帧的真实内容；在帧外用 `getImageData`/截图会受合成时机影响，容易得出"环境问题"的错误结论。整屏填洋红再读回是最快的裁剪探针（`getImageData` 不受裁剪影响，因此"填了却读不到"就等于被裁掉了）。
+- **隔几个像素采一次的采样，会整条漏掉 1px 的细线。** `smoke.mjs` 的 `pixelSample` 默认按 stride 3 扫点：1px 网格线若恰好全部落在 `x ≡ 2 (mod 3)` 的列上（平移相位 + 间距都是 3 的倍数时就会这样），一条都采不到，"画了网格"会被判成"画布纯色"。断言细线/细笔画时用 stride 1（`pixelSample(1)`），或先确认线的相位与采样格点不对齐。
+- **调试钩子 `__sim.setOption` 直连 wasm，绕过 `Session.setOption` 的 `optionsVersion` 递增。** 用它在页内切选项，核心立即生效、前端派生态（如 `whiteBackground`）却留在旧值——截图会呈现"核心换了配色、背景没换"的分裂画面。写验收/探针脚本要走 UI（Options 菜单）或 `session.setOption`。
 - **自动化浏览器能复现真 bug，别急着把不顺眼的观察归类成"环境噪音"。** 这次"画布不重绘"在 headless chromium、真实 Chrome、WebKit 上都能复现，是真 bug；正确反应是立刻去查上下文状态，而不是换环境继续试。
 - **示波器的自动量程要每帧推进，否则小信号只剩一条直线。** 原版在 `Scope.draw` 里每画一帧就把每个单位的 `scale` 减半、再按 2 的幂翻倍到刚好盖住窗口峰值（`calcPlotScale` + `draw()` 末尾的 `reduceRange` 循环）；移植里这一步是核心的 `Scope::advance_auto_scale()`，前端画条时必须每帧调 `scopeAdvanceScale(i)`，且要在读 `scopeInfo` **之前**。漏掉它就只会"只增不减"：信号比文件里的 scale 小、或者信号衰减之后，曲线就贴在面板中线（原版靠这个衰减自动跟随）。`o` 行里的 scale 写的就是当前自动量程，所以保存时会带上它——原版也如此。
 - **示波器的采样间隔是 `max_time_step`，不是 `timeStep()`。** 环形缓冲按 `max_time_step * speed` 推进（`Simulator::scopes_time_step`），而 `timeStep()` 是自适应步长，两者能差一个量级。`web-next` 的图表一开始用了后者，于是时间轴、网格和游标读数全都落在错的量级上。新接口 `scopeSampleInterval(i)` 就是为此存在的：优先用它。

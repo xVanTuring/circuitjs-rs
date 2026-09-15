@@ -13,7 +13,7 @@
   import { OPTION_CANDIDATES } from '../lib/sim-api';
   import ProbePanel from './ProbePanel.svelte';
   import type { Session } from '../lib/session.svelte';
-  import { t } from '../lib/i18n.svelte';
+  import { circuitDesc, t } from '../lib/i18n.svelte';
 
   let { session, showInfoBox = true }: { session: Session; showInfoBox?: boolean } = $props();
 
@@ -70,8 +70,12 @@
 
   <section class="circuit">
     <h2>{t('Current Circuit:')}</h2>
-    <div class="name">{session.circuitName || t('no circuit loaded')}</div>
+    <div class="name">{session.circuitName ? t(session.circuitName) : t('no circuit loaded')}</div>
     <div class="dim">{session.elements} {t('elements')} · {session.mouseMode}</div>
+    {#if circuitDesc(session.circuitFile) !== ''}
+      <div class="desc-head">{t('About this circuit')}</div>
+      <p class="desc">{circuitDesc(session.circuitFile)}</p>
+    {/if}
   </section>
 
   {#if showInfoBox}
@@ -145,6 +149,22 @@
   .dim {
     color: var(--text-faint);
     font-size: 11px;
+  }
+
+  .desc-head {
+    margin-top: 8px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-faint);
+    text-transform: uppercase;
+  }
+
+  .desc {
+    margin: 2px 0 0;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--text-dim);
   }
 
   .readout {

@@ -65,6 +65,12 @@ export class Session {
   backend = $state<Backend | null>(null);
   status = $state('loading the simulation core…');
   circuitName = $state('');
+  /**
+   * The example-circuit file the current document came from, or `''` for
+   * blank/imported/shared circuits. The Inspector shows the Chinese description
+   * of bundled examples through it, so it must not survive a non-example load.
+   */
+  circuitFile = $state('');
   ready = $state(false);
   running = $state(true);
   editable = $state(true);
@@ -88,7 +94,7 @@ export class Session {
   private rafId = 0;
   private lastFrame = 0;
   private crashed = false;
-  private sampler: (() => PixelSample) | null = null;
+  private sampler: ((stride?: number) => PixelSample) | null = null;
 
   get sim(): SimLike | null {
     return this.backend?.sim ?? null;
@@ -168,12 +174,12 @@ export class Session {
   }
 
   /** The canvas registers its read-back so the smoke test can sample pixels. */
-  registerSampler(sampler: (() => PixelSample) | null): void {
+  registerSampler(sampler: ((stride?: number) => PixelSample) | null): void {
     this.sampler = sampler;
   }
 
-  samplePixels(): PixelSample {
-    return this.sampler?.() ?? { distinct: 0, values: [], nonBackground: 0 };
+  samplePixels(stride = 3): PixelSample {
+    return this.sampler?.(stride) ?? { distinct: 0, values: [], nonBackground: 0 };
   }
 
   private loopStart(): void {
@@ -464,6 +470,7 @@ export class Session {
       const res = await fetch(new URL(`circuits/${file}`, document.baseURI));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       this.loadCircuitText(await res.text(), label || file);
+      this.circuitFile = file;
       return true;
     } catch (err) {
       this.message(`${t("Can't open file")}: ${file} (${err instanceof Error ? err.message : String(err)})`);
@@ -479,6 +486,9 @@ export class Session {
     sim.setTitle(name);
     sim.zoomToFit();
     this.circuitName = name;
+    // Text that did not come from the examples list has no description;
+    // `loadCircuitFile` re-arms `circuitFile` after this call.
+    this.circuitFile = '';
     this.status = `${name} loaded`;
     return skipped;
   }
@@ -499,6 +509,7 @@ export class Session {
     sim.setTitle('');
     sim.zoomToFit();
     this.circuitName = '';
+    this.circuitFile = '';
     this.message(t('new blank circuit'));
   }
 

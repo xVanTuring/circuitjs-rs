@@ -15,7 +15,9 @@
  * on the Rust side.
  */
 
-export type Lang = 'en' | 'zh';
+export type Lang = 'en' | 'zh' | 'fr' | 'ru';
+
+export const LANGS: readonly Lang[] = ['en', 'zh', 'fr', 'ru'];
 
 /** Extra translations, keyed by language. Missing keys fall back to English. */
 const ZH: Record<string, string> = {
@@ -119,18 +121,245 @@ const ZH: Record<string, string> = {
   'original project': '原始项目',
 };
 
+/** French translations; same key set as `ZH`, missing keys fall back to English. */
+const FR: Record<string, string> = {
+  // menus
+  File: 'Fichier',
+  Edit: 'Édition',
+  Draw: 'Dessin',
+  Scopes: 'Oscilloscopes',
+  Options: 'Options',
+  Circuits: 'Circuits',
+  'New Blank Circuit': 'Nouveau circuit vierge',
+  'Open File…': 'Ouvrir un fichier…',
+  'Import From Text…': 'Importer depuis un texte…',
+  'Export As Text…': 'Exporter en texte…',
+  'Export As Link…': 'Exporter en lien…',
+  Undo: 'Annuler',
+  Redo: 'Rétablir',
+  Cut: 'Couper',
+  Copy: 'Copier',
+  Paste: 'Coller',
+  Duplicate: 'Dupliquer',
+  'Select All': 'Tout sélectionner',
+  'Centre Circuit': 'Centrer le circuit',
+  'Zoom In': 'Zoom avant',
+  'Zoom Out': 'Zoom arrière',
+  'Zoom 100%': 'Zoom 100 %',
+  'Stack All': 'Tout empiler',
+  'Unstack All': 'Tout désempiler',
+  'Combine All': 'Tout combiner',
+  'Separate All': 'Tout séparer',
+  'Show Current': 'Afficher le courant',
+  'Show Voltage': 'Afficher la tension',
+  'Show Power': 'Afficher la puissance',
+  'Show Values': 'Afficher les valeurs',
+  'Small Grid': 'Grille fine',
+  'White Background': 'Fond blanc',
+  'Conventional Current Motion': 'Sens conventionnel du courant',
+  'European Resistors': 'Résistances européennes',
+  'IEC Gates': 'Portes CEI',
+  'Show Cursor Cross Hairs': 'Afficher le réticule',
+  'Disable Editing': 'Désactiver l’édition',
+  'Add Wire': 'Ajouter un fil',
+  'Add Resistor': 'Ajouter une résistance',
+  'Passive Components': 'Composants passifs',
+  'Inputs and Sources': 'Entrées et sources',
+  'Outputs and Labels': 'Sorties et étiquettes',
+  'Active Components': 'Composants actifs',
+  'Active Building Blocks': 'Blocs fonctionnels actifs',
+  'Logic Gates, Input and Output': 'Portes logiques, entrées et sorties',
+  'Digital Chips': 'Circuits intégrés numériques',
+  'Analog and Hybrid Chips': 'Circuits intégrés analogiques et hybrides',
+  'Misc Devices': 'Divers composants',
+
+  // sidebar / status
+  Reset: 'Réinitialiser',
+  RUN: 'EXÉCUTER',
+  Stop: 'Arrêter',
+  'Simulation Speed': 'Vitesse de simulation',
+  'Current Speed': 'Vitesse du courant',
+  'Power Brightness': 'Luminosité de la puissance',
+  'Current Circuit:': 'Circuit actuel :',
+  'Edit…': 'Modifier…',
+  Apply: 'Appliquer',
+  OK: 'OK',
+  Cancel: 'Annuler',
+  Close: 'Fermer',
+  'Import From Text': 'Importer depuis un texte',
+  'Export As Text': 'Exporter en texte',
+  'Export As Link': 'Exporter en lien',
+  'Paste the circuit text here:': 'Collez ici le texte du circuit :',
+  'Copy this text to save the circuit:': 'Copiez ce texte pour enregistrer le circuit :',
+  'Copy this link to share the circuit:': 'Copiez ce lien pour partager le circuit :',
+  'Circuit Editor': 'Éditeur de circuits',
+  'Element Editor': 'Éditeur de composant',
+  'scope data unavailable': "données d'oscilloscope indisponibles",
+  'back-end': 'moteur',
+  'no circuit loaded': 'aucun circuit chargé',
+  "Can't open file": 'Impossible d’ouvrir le fichier',
+  'Clipboard is empty.': 'Le presse-papiers est vide.',
+  'Select an element first.': 'Sélectionnez d’abord un composant.',
+  'Could not create': 'Impossible de créer',
+  'Loading…': 'Chargement…',
+  'Section not available:': 'Section indisponible :',
+  Download: 'Télécharger',
+  'This element has no editable values.': 'Ce composant n’a aucune valeur modifiable.',
+  'read-only: setEditValue() carries a number, so this back-end cannot write text back':
+    'lecture seule : setEditValue() ne transmet qu’un nombre, le moteur ne peut donc pas réécrire de texte',
+  'nothing to undo': 'rien à annuler',
+  'nothing to redo': 'rien à rétablir',
+  'new blank circuit': 'nouveau circuit vierge créé',
+  'editing enabled': 'édition autorisée',
+  'editing disabled': 'édition interdite',
+  'shared circuit': 'circuit partagé',
+  'smoke divider': 'smoke divider',
+  'Uploaded Circuit': 'Circuit téléversé',
+  'setuplist.txt unavailable': 'setuplist.txt indisponible',
+  'the ?ctz= payload could not be decompressed': 'impossible de décompresser le paramètre ?ctz=',
+  'the simulator core crashed': 'le moteur de simulation a planté',
+  'editing is disabled': 'l’édition est désactivée',
+  'made with': 'conçu avec',
+  'original project': 'projet d’origine',
+};
+
+/** Russian translations; same key set as `ZH`, missing keys fall back to English. */
+const RU: Record<string, string> = {
+  // menus
+  File: 'Файл',
+  Edit: 'Правка',
+  Draw: 'Рисование',
+  Scopes: 'Осциллографы',
+  Options: 'Настройки',
+  Circuits: 'Схемы',
+  'New Blank Circuit': 'Новая пустая схема',
+  'Open File…': 'Открыть файл…',
+  'Import From Text…': 'Импорт из текста…',
+  'Export As Text…': 'Экспорт в текст…',
+  'Export As Link…': 'Экспорт в ссылку…',
+  Undo: 'Отменить',
+  Redo: 'Повторить',
+  Cut: 'Вырезать',
+  Copy: 'Копировать',
+  Paste: 'Вставить',
+  Duplicate: 'Дублировать',
+  'Select All': 'Выделить всё',
+  'Centre Circuit': 'Центрировать схему',
+  'Zoom In': 'Увеличить',
+  'Zoom Out': 'Уменьшить',
+  'Zoom 100%': 'Масштаб 100%',
+  'Stack All': 'Сложить всё',
+  'Unstack All': 'Разложить всё',
+  'Combine All': 'Объединить всё',
+  'Separate All': 'Разделить всё',
+  'Show Current': 'Показывать ток',
+  'Show Voltage': 'Показывать напряжение',
+  'Show Power': 'Показывать мощность',
+  'Show Values': 'Показывать значения',
+  'Small Grid': 'Мелкая сетка',
+  'White Background': 'Белый фон',
+  'Conventional Current Motion': 'Традиционное направление тока',
+  'European Resistors': 'Европейские резисторы',
+  'IEC Gates': 'Вентили по МЭК',
+  'Show Cursor Cross Hairs': 'Показывать перекрестие курсора',
+  'Disable Editing': 'Запретить редактирование',
+  'Add Wire': 'Добавить провод',
+  'Add Resistor': 'Добавить резистор',
+  'Passive Components': 'Пассивные компоненты',
+  'Inputs and Sources': 'Входы и источники',
+  'Outputs and Labels': 'Выходы и метки',
+  'Active Components': 'Активные компоненты',
+  'Active Building Blocks': 'Активные функциональные блоки',
+  'Logic Gates, Input and Output': 'Логические вентили, входы и выходы',
+  'Digital Chips': 'Цифровые микросхемы',
+  'Analog and Hybrid Chips': 'Аналоговые и гибридные микросхемы',
+  'Misc Devices': 'Прочие устройства',
+
+  // sidebar / status
+  Reset: 'Сброс',
+  RUN: 'ЗАПУСК',
+  Stop: 'Стоп',
+  'Simulation Speed': 'Скорость моделирования',
+  'Current Speed': 'Скорость тока',
+  'Power Brightness': 'Яркость мощности',
+  'Current Circuit:': 'Текущая схема:',
+  'Edit…': 'Изменить…',
+  Apply: 'Применить',
+  OK: 'ОК',
+  Cancel: 'Отмена',
+  Close: 'Закрыть',
+  'Import From Text': 'Импорт из текста',
+  'Export As Text': 'Экспорт в текст',
+  'Export As Link': 'Экспорт в ссылку',
+  'Paste the circuit text here:': 'Вставьте текст схемы сюда:',
+  'Copy this text to save the circuit:': 'Скопируйте этот текст, чтобы сохранить схему:',
+  'Copy this link to share the circuit:': 'Скопируйте эту ссылку, чтобы поделиться схемой:',
+  'Circuit Editor': 'Редактор схем',
+  'Element Editor': 'Редактор элемента',
+  'scope data unavailable': 'данные осциллографа недоступны',
+  'back-end': 'ядро',
+  'no circuit loaded': 'схема не загружена',
+  "Can't open file": 'Не удалось открыть файл',
+  'Clipboard is empty.': 'Буфер обмена пуст.',
+  'Select an element first.': 'Сначала выберите элемент.',
+  'Could not create': 'Не удалось создать',
+  'Loading…': 'Загрузка…',
+  'Section not available:': 'Раздел недоступен:',
+  Download: 'Скачать',
+  'This element has no editable values.': 'У этого элемента нет редактируемых значений.',
+  'read-only: setEditValue() carries a number, so this back-end cannot write text back':
+    'только чтение: setEditValue() передаёт только число, поэтому ядро не может записать текст',
+  'nothing to undo': 'нечего отменять',
+  'nothing to redo': 'нечего повторять',
+  'new blank circuit': 'создана пустая схема',
+  'editing enabled': 'редактирование разрешено',
+  'editing disabled': 'редактирование запрещено',
+  'shared circuit': 'общая схема',
+  'smoke divider': 'smoke divider',
+  'Uploaded Circuit': 'Загруженная схема',
+  'setuplist.txt unavailable': 'setuplist.txt недоступен',
+  'the ?ctz= payload could not be decompressed': 'не удалось распаковать параметр ?ctz=',
+  'the simulator core crashed': 'ядро моделирования аварийно завершилось',
+  'editing is disabled': 'редактирование отключено',
+  'made with': 'сделано с помощью',
+  'original project': 'исходный проект',
+};
+
+const TABLES: Partial<Record<Lang, Record<string, string>>> = { zh: ZH, fr: FR, ru: RU };
+
 let current: Lang = 'en';
 
-/** Pick a language from the URL or the browser, defaulting to English. */
-export function initLang(search: string = location.search): Lang {
+/** Accept `en` / `zh` / `fr` / `ru` (and region tags like `zh-CN`); anything else is unknown. */
+function normalize(value: string | null | undefined): Lang | null {
+  if (!value) return null;
+  const v = value.toLowerCase();
+  for (const l of LANGS) {
+    if (v === l || v.startsWith(l + '-')) return l;
+  }
+  return null;
+}
+
+/**
+ * Pick a language: the `?lang=` URL switch wins, then the caller-supplied stored
+ * preference, then the browser, defaulting to English.
+ */
+export function initLang(search: string = location.search, stored?: string | null): Lang {
   const q = new URLSearchParams(search);
-  const forced = q.get('lang');
-  if (forced === 'zh' || forced === 'en') {
+  const forced = normalize(q.get('lang')) ?? normalize(stored);
+  if (forced !== null) {
     current = forced;
     return current;
   }
   const langs = navigator.languages?.length ? navigator.languages : [navigator.language];
-  current = langs.some((l) => l && l.toLowerCase().startsWith('zh')) ? 'zh' : 'en';
+  for (const l of langs) {
+    const lower = (l ?? '').toLowerCase();
+    const hit = LANGS.find((cand) => cand !== 'en' && lower.startsWith(cand));
+    if (hit !== undefined) {
+      current = hit;
+      return current;
+    }
+  }
+  current = 'en';
   return current;
 }
 
@@ -144,7 +373,7 @@ export function setLang(l: Lang): void {
 
 /** Translate `key`. Unknown keys return the key itself, which is the English text. */
 export function t(key: string, ...args: (string | number)[]): string {
-  const table = current === 'zh' ? ZH : undefined;
+  const table = TABLES[current];
   let s = table?.[key] ?? key;
   args.forEach((a, i) => {
     s = s.replace(`{${i}}`, String(a));
@@ -154,5 +383,5 @@ export function t(key: string, ...args: (string | number)[]): string {
 
 /** The translation table, exposed so tests and translators can see the coverage. */
 export function table(l: Lang): Record<string, string> {
-  return l === 'zh' ? ZH : {};
+  return TABLES[l] ?? {};
 }

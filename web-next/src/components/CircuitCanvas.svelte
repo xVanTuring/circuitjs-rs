@@ -24,7 +24,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { TextMeasurer, replay, viewTransform } from '../lib/renderer';
-  import { CIRCUIT_BG, CIRCUIT_BG_WHITE } from '../lib/theme';
+  import { OPTION_CANDIDATES, type SimLike } from '../lib/sim-api';
+  import { CIRCUIT_BG, CIRCUIT_BG_WHITE, GRID_DARK, GRID_LIGHT } from '../lib/theme';
   import { modsOf, type KeyCommands, type PixelSample, type Session } from '../lib/session.svelte';
   import { t } from '../lib/i18n.svelte';
 
@@ -71,6 +72,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = session.whiteBackground ? CIRCUIT_BG_WHITE : CIRCUIT_BG;
     ctx.fillRect(0, 0, c.width, c.height);
+    drawGrid(sim);
 
     const ops = sim.render(measurer.measure);
     const texts = sim.texts().split('\u001f');
@@ -78,6 +80,56 @@
     ctx.save();
     replay(ctx, ops, texts);
     ctx.restore();
+  }
+
+  /**
+   * The background grid: one cell per core grid step (the `grid_size` option,
+   * 8 or 16 circuit units), so posts visibly sit on intersections.
+   *
+   * This is front-end decoration, like the dark background itself — the
+   * original never painted a grid, so it stays out of the core's display list.
+   * Every fourth line is the major one; when zoomed out past legibility the
+   * spacing doubles until cells are at least ~7 device pixels apart.
+   */
+  function drawGrid(sim: SimLike): void {
+    const c = canvas;
+    const g = ctx;
+    if (c === null || g === null) return;
+    const view = sim.view();
+    const scale = view[0] * dpr(); // device pixels per circuit unit
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    let step = session.optionValue(OPTION_CANDIDATES.smallGrid) || 16;
+    while (step * scale < 7) step *= 2;
+    const px = step * scale;
+    const palette = session.whiteBackground ? GRID_LIGHT : GRID_DARK;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.lineWidth = 1;
+    // The minor pass skips every fourth line; the major pass draws only those.
+    const isMajor = (k: number): boolean => ((k % 4) + 4) % 4 === 0;
+    for (const [major, color] of [
+      [false, palette.minor],
+      [true, palette.major],
+    ] as const) {
+      g.strokeStyle = color;
+      g.beginPath();
+      const x0 = view[4] * dpr();
+      const y0 = view[5] * dpr();
+      for (let k = Math.ceil(-x0 / px); k * px + x0 <= c.width; k++) {
+        if (isMajor(k) !== major) continue;
+        const x = Math.round(k * px + x0) + 0.5;
+        g.moveTo(x, 0);
+        g.lineTo(x, c.height);
+      }
+      for (let k = Math.ceil(-y0 / px); k * px + y0 <= c.height; k++) {
+        if (isMajor(k) !== major) continue;
+        const y = Math.round(k * px + y0) + 0.5;
+        g.moveTo(0, y);
+        g.lineTo(c.width, y);
+      }
+      g.stroke();
+    }
+    g.restore();
   }
 
   function point(e: MouseEvent): [number, number] {
@@ -183,7 +235,7 @@
     if (ctx === null) throw new Error('Canvas2D is unavailable in this browser');
 
     const stopFrame = session.onFrame(() => draw());
-    session.registerSampler(() => sample());
+    session.registerSampler((stride) => sample(stride));
     const observer = new ResizeObserver(() => resize());
     observer.observe(wrap);
 

@@ -21,7 +21,6 @@
   import ScopeSettings from './components/ScopeSettings.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import TextDialog from './components/TextDialog.svelte';
-  import TopBar from './components/TopBar.svelte';
   import { t } from './lib/i18n.svelte';
   import type { MenuCommand } from './lib/menu';
   import { urlConfig } from './lib/runtime';
@@ -211,12 +210,10 @@
 </script>
 
 <div class="app">
-  {#if urlConfig.showMenu}
-    <MenuBar {session} oncommand={dispatch} />
-  {/if}
-
-  <TopBar
+  <MenuBar
     {session}
+    showMenus={urlConfig.showMenu}
+    oncommand={dispatch}
     onpalette={() => (paletteOpen = !paletteOpen)}
     oncommands={() => (commandsOpen = true)}
     onshortcuts={() => (shortcutsOpen = true)}
