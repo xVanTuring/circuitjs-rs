@@ -376,23 +376,13 @@ impl Editor {
             return false;
         }
         let (sx, sy) = (Editor::snap_grid(sim, x), Editor::snap_grid(sim, y));
-        {
-            let e = &mut sim.elms[elm];
-            let (dx, dy) = if e.base().no_diagonal {
-                let b = e.base();
-                if (b.x - sx).abs() < (b.y - sy).abs() {
-                    (b.x, sy)
-                } else {
-                    (sx, b.y)
-                }
-            } else {
-                (sx, sy)
-            };
-            let b = e.base_mut();
-            b.x2 = dx;
-            b.y2 = dy;
-        }
-        sim.elms[elm].set_points();
+        // The element itself decides where its second post lands, as Java's
+        // `CircuitElm.drag` did: the axis lock for `no_diagonal` parts lives
+        // in the default hook, and the transformer family overrides it to
+        // refuse a vertical element by collapsing it to zero size (which
+        // `creation_failed` below then discards).
+        let grid = sim.st.grid_size;
+        sim.elms[elm].drag(grid, sx, sy);
         if sim.elms[elm].creation_failed() {
             sim.elms.remove(elm);
             sim.need_analyze();
@@ -1221,6 +1211,57 @@ r 32 32 0 32 0 1000
         let idx = Editor::add_element(&mut s, "ResistorElm", p, p).expect("resistor");
         assert!(!Editor::finish_add(&mut s, idx, p, p));
         assert_eq!(s.elms.len(), n, "a zero-length element must be discarded");
+    }
+
+    #[test]
+    fn a_transformer_dragged_straight_up_or_down_is_never_created() {
+        let mut s = sim();
+        let n = s.elms.len();
+        let g = s.st.grid_size;
+        let p = g * 20;
+        let q = p + g;
+        // `TransformerElm.drag`: `if (xx == x) yy = y;` — a drag that never
+        // left the starting column collapses to zero size, so releasing there
+        // discards the part instead of creating a vertical transformer whose
+        // flattened geometry would divide by zero and draw lines to (0, 0).
+        let idx = Editor::add_element(&mut s, "TransformerElm", p, p).expect("transformer");
+        assert!(
+            !Editor::finish_add(&mut s, idx, p, q),
+            "a vertical transformer must be refused",
+        );
+        assert_eq!(s.elms.len(), n);
+        let idx = Editor::add_element(&mut s, "CustomTransformerElm", p, p).expect("custom");
+        assert!(!Editor::finish_add(&mut s, idx, p, q), "same for the custom class");
+        assert_eq!(s.elms.len(), n);
+        // The horizontal drag still works and the vertical component of a
+        // diagonal drag becomes the winding gap (`width = max(32, |dy|)`).
+        let idx = Editor::add_element(&mut s, "TransformerElm", p, p).expect("transformer");
+        assert!(Editor::finish_add(&mut s, idx, p + 64, p + 48));
+        let b = s.elms[idx].base();
+        assert_eq!((b.x2 - b.x, b.y2 - b.y), (64, 48));
+        assert_eq!(s.elms[idx].post(2), crate::geom::Point::new(p, p + 48));
+    }
+
+    #[test]
+    fn a_vertical_tapped_transformer_is_allowed_and_draws_in_place() {
+        // The original does not override `drag` for the centre-tapped class,
+        // and its `setPoints` keeps both posts (no `point2.y = point1.y`), so
+        // a vertical element is legitimate there and must compute its coil
+        // geometry where it was dragged, not at the origin.
+        let mut s = sim();
+        let g = s.st.grid_size;
+        let p = g * 20;
+        let idx = Editor::add_element(&mut s, "TappedTransformerElm", p, p).expect("tapped");
+        assert!(Editor::finish_add(&mut s, idx, p, p + g));
+        let last = s.elms.len() - 1;
+        assert_eq!(last, idx);
+        assert_eq!(s.elms[idx].post(1), crate::geom::Point::new(p - 64, p));
+        // The same for the transmission line: a two-grid vertical drag snaps
+        // to the vertical axis with the rail gap set from the other offset.
+        let idx = Editor::add_element(&mut s, "TransLineElm", p, p).expect("transline");
+        assert!(Editor::finish_add(&mut s, idx, p, p + 2 * g));
+        let b = s.elms[idx].base();
+        assert_eq!((b.x2 - b.x, b.y2 - b.y), (0, 2 * g));
     }
 
     #[test]

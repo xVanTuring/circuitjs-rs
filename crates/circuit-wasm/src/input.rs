@@ -118,32 +118,15 @@ fn only_selected(sim: &circuit_core::sim::Simulator, elm: usize) -> bool {
     Editor::selection(sim).iter().all(|&i| i == elm)
 }
 
-/// Move a free-standing element's second point, honoring its axis constraint.
+/// Move a free-standing element's second point, honoring the element's own
+/// `drag` rules (the core's port of `CircuitElm.drag` and its overrides).
 fn drag_out(s: &mut Session, i: usize, x: f64, y: f64) {
     if i >= s.sim.elms.len() {
         return;
     }
     let (sx, sy) = s.snap_at(x, y);
-    let e = &mut s.sim.elms[i];
-    let (no_diagonal, bx, by) = {
-        let b = e.base();
-        (b.no_diagonal, b.x, b.y)
-    };
-    let (nx, ny) = if no_diagonal {
-        if (bx - sx).abs() < (by - sy).abs() {
-            (bx, sy)
-        } else {
-            (sx, by)
-        }
-    } else {
-        (sx, sy)
-    };
-    {
-        let b = e.base_mut();
-        b.x2 = nx;
-        b.y2 = ny;
-    }
-    e.set_points();
+    let grid = s.sim.st.grid_size;
+    s.sim.elms[i].drag(grid, sx, sy);
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +733,41 @@ mod tests {
             s.dl.ops().len() > before.len(),
             "a dragged-out transformer draws",
         );
+        mouse_up(&mut s, x1, y1);
+        assert_eq!(s.element_count(), n + 1);
+    }
+
+    #[test]
+    fn a_transformer_dragged_straight_down_is_refused_as_it_was_in_the_original() {
+        // `TransformerElm.drag` collapses a vertical drag to zero size, so
+        // releasing there must discard the part instead of saving the
+        // `T x y x y+16` line whose flattened primary divides its coil
+        // geometry by zero and paints a chain out to (0, 0).
+        let mut s = session(DIVIDER);
+        render(&mut s);
+        let frame_before = s.dl.ops().to_vec();
+        let n = s.element_count();
+        assert!(s.start_add("TransformerElm"));
+        let (x0, y0) = s.view.to_screen(300.0, 300.0);
+        mouse_down(&mut s, x0, y0, 0);
+        let g = 16.0 * s.view.scale();
+        for step in 1..=3 {
+            mouse_drag(&mut s, x0, y0 + g * step as f64);
+            render(&mut s);
+            assert_eq!(
+                s.dl.ops(),
+                frame_before.as_slice(),
+                "a vertical drag may not put anything on the canvas",
+            );
+        }
+        mouse_up(&mut s, x0, y0 + 2.0 * g);
+        assert_eq!(s.element_count(), n, "the vertical transformer is refused");
+        // A diagonal drag is accepted (the original takes the vertical
+        // component as the winding gap), so the gesture still works.
+        assert!(s.start_add("TransformerElm"));
+        mouse_down(&mut s, x0, y0, 0);
+        let (x1, y1) = s.view.to_screen(364.0, 348.0);
+        mouse_drag(&mut s, x1, y1);
         mouse_up(&mut s, x1, y1);
         assert_eq!(s.element_count(), n + 1);
     }

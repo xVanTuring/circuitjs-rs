@@ -25,6 +25,7 @@ use crate::sim::State;
 use crate::units;
 
 pub mod analog;
+pub mod arduino;
 pub mod digital;
 pub mod discrete;
 pub mod logic;
@@ -205,6 +206,9 @@ pub enum ElmKind {
     Ammeter,
     DataRecorder,
     StopTrigger,
+
+    // microcontroller (original to this port, no Java counterpart)
+    ArduinoUno,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -300,6 +304,11 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
 
         // --- measurement ----------------------------------------------------
         Probe | TestPoint | Ammeter | DataRecorder | StopTrigger => CircuitElm,
+
+        // --- microcontroller ------------------------------------------------
+        // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
+        // so none of the chip special-cases (clocking, power pins) apply.
+        ArduinoUno => CircuitElm,
     })
 }
 
@@ -340,6 +349,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::DcMotor, ElmKind::ThermistorNtc, ElmKind::Ldr, ElmKind::AudioOutput,
     ElmKind::Lamp, ElmKind::Output, ElmKind::Probe, ElmKind::TestPoint,
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
+    ElmKind::ArduinoUno,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
@@ -913,6 +923,21 @@ pub trait Elm {
         b.curcount = 0.0;
     }
 
+    /// Load Intel HEX firmware into an element that can execute it.
+    ///
+    /// Only the microcontroller elements override this; everything else
+    /// refuses, so the host (wasm) can offer "upload sketch" on any element
+    /// and surface the error.
+    fn load_firmware_hex(&mut self, _hex: &str) -> Result<(), String> {
+        Err("element cannot run firmware".to_string())
+    }
+
+    /// One-line firmware status for panels and tooltips, when the element
+    /// carries a program.
+    fn firmware_info(&self) -> Option<String> {
+        None
+    }
+
     /// Hook used by `LabeledNodeElm` to see the whole element list.
     fn set_parent_list(&mut self, _elms: &[Box<dyn Elm>]) {}
 
@@ -1416,6 +1441,43 @@ pub trait Elm {
     fn creation_failed(&self) -> bool {
         let b = self.base();
         b.x == b.x2 && b.y == b.y2
+    }
+
+    /// Port of `CircuitElm.drag` and its overrides: the add-element gesture
+    /// moves the far post to the pointer, `(x, y)` already snapped to the grid
+    /// by the caller (the original snapped inside `drag`). The base class
+    /// obeys [`Base::no_diagonal`]; subclasses that overrode `drag` override
+    /// this too.
+    ///
+    /// The transformer family is why this is a hook and not view-layer
+    /// arithmetic: `TransformerElm` flattens its primary onto `point1.y`, so
+    /// an element dragged straight up or down would have coincident posts,
+    /// and dividing its coil geometry by that zero distance saturates to the
+    /// circuit origin — a line (and a chain of coil arcs) drawn from the part
+    /// out to (0, 0). `TransformerElm.drag` therefore collapses a vertical
+    /// drag to zero size so `creation_failed` refuses it, exactly as the
+    /// original did.
+    fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
+        let _ = grid_size;
+        let (bx, by, no_diagonal) = {
+            let b = self.base();
+            (b.x, b.y, b.no_diagonal)
+        };
+        let (nx, ny) = if no_diagonal {
+            if (bx - x).abs() < (by - y).abs() {
+                (bx, y)
+            } else {
+                (x, by)
+            }
+        } else {
+            (x, y)
+        };
+        {
+            let b = self.base_mut();
+            b.x2 = nx;
+            b.y2 = ny;
+        }
+        self.set_points();
     }
 
     fn is_selected(&self) -> bool {

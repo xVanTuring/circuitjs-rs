@@ -743,6 +743,27 @@ impl Elm for TransformerElm {
         self.dots = dots;
     }
 
+    fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
+        // `TransformerElm.drag`: the vertical component of the drag becomes
+        // the gap between the windings (`width = max(32, |yy - y|)`, computed
+        // before the collapse below, as in the original), and a drag that
+        // never leaves the starting column collapses the element to zero size
+        // — the primary is forced onto `point1.y`, so a "vertical"
+        // transformer has coincident posts and divides its geometry by zero.
+        let (bx, by) = {
+            let b = self.base();
+            (b.x, b.y)
+        };
+        self.width = 32.max((y - by).abs());
+        let (nx, ny) = if x == bx { (bx, by) } else { (x, y) };
+        {
+            let b = self.base_mut();
+            b.x2 = nx;
+            b.y2 = ny;
+        }
+        self.set_points();
+    }
+
     fn reset(&mut self) {
         // The current-source values are cleared too: `calculateCurrent` can run
         // (through `setNodeVoltage`) while analysing the circuit, before
@@ -998,8 +1019,14 @@ pub struct TappedTransformerElm {
 
 impl TappedTransformerElm {
     pub fn new(x: i32, y: i32) -> Self {
+        let mut base = crate::elm::Base::at(x, y);
+        // `noDiagonal = true`, as both Java constructors set it: the element
+        // supports any axis-aligned orientation (vertical included), but the
+        // creation drag must lock onto one axis or `set_points` divides by a
+        // zero-distance diagonal it never sees in the original.
+        base.no_diagonal = true;
         TappedTransformerElm {
-            base: crate::elm::Base::at(x, y),
+            base,
             inductance: 4.0,
             ratio: 1.0,
             coupling_coef: 0.99,
@@ -1017,6 +1044,7 @@ impl TappedTransformerElm {
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let mut e = TappedTransformerElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.inductance = toks.next_f64()?;
         e.ratio = toks.next_f64()?;
         e.current[0] = toks.next_f64()?;
@@ -1068,7 +1096,12 @@ impl Elm for TappedTransformerElm {
 
     fn set_points(&mut self) {
         self.base_set_points();
-        self.base.point2.y = self.base.point1.y;
+        // Unlike the plain transformer the original does not flatten
+        // `point2` onto `point1.y`: a centre-tapped transformer supports all
+        // four orientations, and `no_diagonal` (set by both constructors)
+        // keeps the drag on one axis, so `dn` is never zero. Flattening here
+        // turned a vertical element into coincident posts, and the division
+        // by their distance then painted coil lines out to the origin.
         let (point1, point2) = (self.base.point1, self.base.point2);
         let hs = 32i32;
         let mut pt_ends = [Point::new(0, 0); 5];
@@ -1664,6 +1697,26 @@ impl Elm for CustomTransformerElm {
         }
     }
 
+    fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
+        // `CustomTransformerElm.drag`: the same refusal as the plain
+        // transformer. Its `set_points` flattens the windings onto
+        // `point1.y` and measures `dn` from the x difference alone, so a
+        // drag that never left the starting column would give every post
+        // the same point and divide the coil layout by zero. (The width
+        // line the plain class has is commented out in the original.)
+        let (bx, by) = {
+            let b = self.base();
+            (b.x, b.y)
+        };
+        let (nx, ny) = if x == bx { (bx, by) } else { (x, y) };
+        {
+            let b = self.base_mut();
+            b.x2 = nx;
+            b.y2 = ny;
+        }
+        self.set_points();
+    }
+
     fn reset(&mut self) {
         for v in self.coil_currents.iter_mut() {
             *v = 0.0;
@@ -2132,6 +2185,26 @@ impl Elm for TransLineElm {
         // unconnected end attaches to ground first.
         self.posts = [p3, p4, point1, point2];
         self.inner = [p7, p8, p5, p6];
+    }
+
+    fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
+        // `TransLineElm.drag`: the line snaps to whichever axis the drag
+        // travelled further, and the rail separation `width` takes the other
+        // offset, at least one grid square.
+        let (bx, by) = {
+            let b = self.base();
+            (b.x, b.y)
+        };
+        let w1 = grid_size.max((y - by).abs());
+        let w2 = grid_size.max((x - bx).abs());
+        let (nx, ny) = if w1 > w2 { (bx, y) } else { (x, by) };
+        self.width = if w1 > w2 { w2 } else { w1 };
+        {
+            let b = self.base_mut();
+            b.x2 = nx;
+            b.y2 = ny;
+        }
+        self.set_points();
     }
 
     fn reset(&mut self) {
