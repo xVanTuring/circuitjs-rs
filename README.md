@@ -169,14 +169,18 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   should raise `max_time_step` or `cycles_per_step`. This keeps results
   reproducible and independent of the host frame rate, exactly like the rest
   of the port.
-- **Timer/counters 0, 1 and 2 and their interrupts are modelled**, which is
-  what makes real sketches run: `millis()`/`micros()`/`delay()` ride on the
-  Timer0 overflow interrupt, and `analogWrite()`/`tone()` on the compare
-  units (D5/D6/D9/D10/D11/D3). A `blink.ino` compiled by the real
-  `arduino-cli` toolchain is part of the test suite, and its `delay(500)`
-  lands on the step the cycle arithmetic predicts. Not modelled yet: ADC,
-  UART, external/pin-change interrupts and EEPROM. The 2.5 V logic threshold
-  is the simulator's, not the datasheet's `V_IH`/`V_IL`.
+- **The peripherals real sketches use are modelled**: the three
+  timer/counters and their interrupts (`millis()`/`delay()`/
+  `analogWrite()`/`tone()`), the ADC (`analogRead()`), the external and
+  pin-change interrupts (`attachInterrupt()`), a kilobyte of EEPROM with the
+  chip's write timing, and USART0 (the `Serial` console, both directions).
+  Six sketches compiled by the real `arduino-cli` toolchain are part of the
+  test suite, each asserting hand-derived timing or bit patterns — a
+  blinking LED, an analog threshold, an interrupt counter, an EEPROM
+  round-trip, and a serial greeting plus echo. Not modelled: SPI, TWI, the
+  temperature sensor, input capture, and EEPROM self-programming (`SPM` is a
+  no-op). The 2.5 V logic threshold is the simulator's, not the datasheet's
+  `V_IH`/`V_IL`.
 
 ## Layout
 

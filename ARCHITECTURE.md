@@ -180,11 +180,24 @@ through `Avr::pin_level`, which folds a compare output into the port latch, so
 a sketch's PWM reaches the circuit as a square wave instead of being lost
 behind `PORTx`.
 
-**What a front-end provides, and what is still missing.** Firmware still
-arrives through `Elm::load_firmware_hex`; a UART console, a pin monitor and a
-file picker remain presentation. On the core side the gaps are ADC, UART,
-external and pin-change interrupts, input capture, and EEPROM (reads return 0;
-`SPM` is a no-op).
+**The rest of the chip, and what it cost.** Around that core sit the
+peripherals a sketch reaches for: the ADC (channel and reference selection,
+the 13-clock conversion the core's `while (bit_is_set(ADCSRA, ADSC));` waits
+out, `ADLAR`, and the write-one-to-clear flag), the external and pin-change
+interrupts (edge detection happens where the element samples the pins, so a
+`sync_pins` call is what raises `INTFn`/`PCIFn`; a low-level `ISCn` request is
+a level, not a flag, and cannot be dismissed), 1 KiB of EEPROM with the
+datasheet's erase-and-write time and the `EEMPE`→`EEPE` window that guards
+it, and USART0 — a two-deep transmitter, ten bits a frame at
+`16 * (UBRR0 + 1)` cycles, and a receive queue the host fills.
+
+**What a front-end provides, and what is still missing.** Firmware arrives
+through `Elm::load_firmware_hex`, and the serial console is a drain-and-append
+pair (`take_serial`/`serial_input`) that `web-next`'s console panel uses; the
+`web/` reference front-end has no console yet, so a sketch's output is only
+visible there through a scope or a recorder. On the core side the gaps are
+SPI, TWI, the temperature sensor, input capture, and EEPROM self-programming
+(`SPM` is a no-op).
 
 ## What a macOS front-end needs
 
