@@ -598,6 +598,18 @@ function drawGrid(
   ctx.restore();
 }
 
+/**
+ * One trace, as the envelope the ring actually holds: a min/max pair per
+ * column. The band between the columns' extremes is filled as a single closed
+ * polygon, so its edges read as one continuous anti-aliased line; a row of
+ * separate 1px ticks — or joins from a column's bottom to the next column's
+ * top — puts sawtooth spikes along the envelope instead.
+ *
+ * A centre-line stroke goes on top afterwards, as wide as a column: where the
+ * signal is steady (min == max) the band has no height, and the stroke is
+ * what keeps the trace a continuous line there. Being the average of the two
+ * edges, it never pokes outside the band where the band is thick.
+ */
 function drawTrace(
   ctx: CanvasRenderingContext2D,
   plot: ScopePlotInfo,
@@ -612,18 +624,57 @@ function drawTrace(
   const stepX = rect.w / pairs;
   ctx.save();
   ctx.strokeStyle = plot.color;
-  ctx.lineWidth = 1;
+  ctx.fillStyle = plot.color;
+  ctx.lineWidth = Math.max(1, stepX);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
   ctx.setLineDash([]);
-  ctx.beginPath();
+
+  // Contiguous runs of finite columns; a non-finite sample ends the band.
+  const xs: number[] = [];
+  const tops: number[] = [];
+  const bots: number[] = [];
+  const flush = (): void => {
+    const n = xs.length;
+    if (n === 0) return;
+    if (n === 1) {
+      // A lone column has no band to close; a round-capped tick draws it.
+      ctx.beginPath();
+      ctx.moveTo(xs[0]!, tops[0]!);
+      ctx.lineTo(xs[0]!, bots[0]!);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(xs[0]!, tops[0]!);
+      for (let i = 1; i < n; i++) ctx.lineTo(xs[i]!, tops[i]!);
+      for (let i = n - 1; i >= 0; i--) ctx.lineTo(xs[i]!, bots[i]!);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const y = ((tops[i]! + bots[i]!) / 2);
+        if (i === 0) ctx.moveTo(xs[0]!, y);
+        else ctx.lineTo(xs[i]!, y);
+      }
+      ctx.stroke();
+    }
+    xs.length = 0;
+    tops.length = 0;
+    bots.length = 0;
+  };
+
   for (let k = 0; k < pairs; k++) {
-    const px = rect.x + k * stepX;
     const lo = plot.data[k * 2];
     const hi = plot.data[k * 2 + 1];
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
-    ctx.moveTo(px, midY - ((lo - scale.offset) / scale.gridMax) * halfH);
-    ctx.lineTo(px, midY - ((hi - scale.offset) / scale.gridMax) * halfH);
+    if (lo === undefined || hi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+      flush();
+      continue;
+    }
+    xs.push(rect.x + (k + 0.5) * stepX);
+    tops.push(midY - ((hi - scale.offset) / scale.gridMax) * halfH);
+    bots.push(midY - ((lo - scale.offset) / scale.gridMax) * halfH);
   }
-  ctx.stroke();
+  flush();
   ctx.restore();
 }
 

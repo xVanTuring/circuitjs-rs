@@ -185,43 +185,7 @@
       g.stroke();
     }
 
-    // The ring holds one min/max pair per column, so a column is a vertical stroke.
-    // Two things make that read as a continuous trace, and both are needed:
-    //
-    //   * each column is joined to the next, because a fast signal's columns do not
-    //     overlap vertically — without the join the trace is dashed exactly where it
-    //     is steepest;
-    //   * the stroke is as wide as the column, because the ring can be coarser than
-    //     the canvas (right after a resize, or while the dock is being dragged).
-    for (const trace of list) {
-      const pairs = Math.floor(trace.data.length / 2);
-      if (pairs < 1) continue;
-      const stepX = w / pairs;
-      g.strokeStyle = trace.plot.color;
-      g.lineWidth = Math.max(1, stepX);
-      g.lineJoin = 'round';
-      g.lineCap = 'round';
-      g.beginPath();
-      let penDown = false;
-      for (let k = 0; k < pairs; k++) {
-        const lo = trace.data[k * 2];
-        const hi = trace.data[k * 2 + 1];
-        if (lo === undefined || hi === undefined) continue;
-        if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-          penDown = false;
-          continue;
-        }
-        const x = (k + 0.5) * stepX;
-        const top = valueToY(hi, trace.scale, midY, halfH);
-        const bottom = valueToY(lo, trace.scale, midY, halfH);
-        // Continue the previous column's stroke into this one, then cover it.
-        if (penDown) g.lineTo(x, top);
-        else g.moveTo(x, top);
-        g.lineTo(x, bottom);
-        penDown = true;
-      }
-      g.stroke();
-    }
+    for (const trace of list) drawTraceBand(g, trace, w, midY, halfH);
 
     if (hoverX !== null) drawCrosshair(g, scope, list, hoverX, w, h, midY, halfH);
     g.restore();
@@ -231,6 +195,77 @@
       g.lineWidth = 1;
       g.strokeRect(0.5, 0.5, w - 1, h - 1);
     }
+  }
+
+  /**
+   * One trace, as the envelope the ring actually holds: a min/max pair per
+   * column. The band between the columns' extremes is filled as a single
+   * closed polygon, so its edges are one continuous anti-aliased line;
+   * stroking each column separately — or joining a column's bottom to the
+   * next column's top — puts sawtooth spikes along the envelope instead.
+   *
+   * A centre-line stroke goes on top afterwards, as wide as a column: where
+   * the signal is steady (min == max) the band has no height, and the stroke
+   * is what keeps the trace a continuous line there. Being the average of
+   * the two edges, it never pokes outside the band where the band is thick.
+   */
+  function drawTraceBand(g: CanvasRenderingContext2D, trace: Trace, w: number, midY: number, halfH: number): void {
+    const pairs = Math.floor(trace.data.length / 2);
+    if (pairs < 1) return;
+    const stepX = w / pairs;
+
+    // Contiguous runs of finite columns; a NaN ends the current band.
+    const xs: number[] = [];
+    const tops: number[] = [];
+    const bots: number[] = [];
+    const flush = (): void => {
+      const n = xs.length;
+      if (n === 0) return;
+      g.beginPath();
+      if (n === 1) {
+        g.moveTo(xs[0] as number, tops[0] as number);
+        g.lineTo(xs[0] as number, bots[0] as number);
+        g.lineWidth = Math.max(1, stepX);
+        g.lineCap = 'round';
+        g.stroke();
+      } else {
+        g.moveTo(xs[0] as number, tops[0] as number);
+        for (let i = 1; i < n; i++) g.lineTo(xs[i] as number, tops[i] as number);
+        for (let i = n - 1; i >= 0; i--) g.lineTo(xs[i] as number, bots[i] as number);
+        g.closePath();
+        g.fill();
+        // The centre line, which lies strictly inside the band wherever the
+        // band is at least as tall as the stroke.
+        g.beginPath();
+        for (let i = 0; i < n; i++) {
+          const y = ((tops[i] as number) + (bots[i] as number)) / 2;
+          if (i === 0) g.moveTo(xs[0] as number, y);
+          else g.lineTo(xs[i] as number, y);
+        }
+        g.lineWidth = Math.max(1, stepX);
+        g.lineJoin = 'round';
+        g.lineCap = 'round';
+        g.stroke();
+      }
+      xs.length = 0;
+      tops.length = 0;
+      bots.length = 0;
+    };
+
+    g.strokeStyle = trace.plot.color;
+    g.fillStyle = trace.plot.color;
+    for (let k = 0; k < pairs; k++) {
+      const lo = trace.data[k * 2];
+      const hi = trace.data[k * 2 + 1];
+      if (lo === undefined || hi === undefined || !Number.isFinite(lo) || !Number.isFinite(hi)) {
+        flush();
+        continue;
+      }
+      xs.push((k + 0.5) * stepX);
+      tops.push(valueToY(hi, trace.scale, midY, halfH));
+      bots.push(valueToY(lo, trace.scale, midY, halfH));
+    }
+    flush();
   }
 
   /**
