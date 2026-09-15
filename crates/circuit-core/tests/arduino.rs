@@ -298,3 +298,23 @@ fn a_real_sketch_counts_external_interrupts() {
         "seven rising edges on D2 must be counted exactly once each"
     );
 }
+
+
+/// `ee.ino` compiled by the same toolchain: it reads EEPROM byte 0 (a
+/// factory-fresh part reads 0xFF), turns that into 1, writes it back, and
+/// reads it again — the read-back has to wait out the 3.4 ms write before it
+/// can see the new byte. The result goes onto D8..D13.
+const EEPROM_UNO_HEX: &str = include_str!("fixtures/eeprom_uno.hex");
+
+#[test]
+fn a_real_sketch_writes_and_reads_back_the_eeprom() {
+    // A 0xFF cell becomes 1, so the low six bits must read 0b000001. If the
+    // write never landed, the read-back would still be 0xFF -> 0b111111.
+    let body = format!("{}\n{}", uno_line(EEPROM_UNO_HEX), port_b_loads());
+    let mut c = Circuit::new(&body);
+    c.run(1200); // the write is 3.4 ms: 54_400 cycles ≈ 680 timesteps
+    c.assert_clean();
+    assert_eq!(read_port_b(&c), 1, "the written byte must be readable back");
+    c.run(200);
+    assert_eq!(read_port_b(&c), 1, "and stay put");
+}

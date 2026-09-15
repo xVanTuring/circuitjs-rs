@@ -1,0 +1,15 @@
+#include <EEPROM.h>
+
+void setup() {
+  DDRB = 0x3F;              // D8..D13 are outputs
+  int n = EEPROM.read(0);   // a factory-fresh part reads 0xFF
+  if (n == 0xFF) {
+    n = 0;
+  }
+  n = (n + 1) & 0x3F;
+  EEPROM.write(0, n);
+  PORTB = EEPROM.read(0) & 0x3F;   // read back: the read waits out the write
+}
+
+void loop() {
+}
