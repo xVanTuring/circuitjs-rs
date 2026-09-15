@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus an original Arduino Uno element (`217`, no Java counterpart) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 599 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips) and 65 in `circuit-wasm` |
+| Tests | 600+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 65 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -145,6 +145,36 @@ Where the port *diverges*, it is deliberate and documented at the site:
   (8192) `(x, y)` pairs and a UI draws them all — the same trace, with a bounded
   and reproducible length, cleared on the same events (`Scope::xy_clear`).
 
+The one **addition** with no Java counterpart is the **Arduino Uno**
+(`elm/arduino.rs` + `avr.rs`), built on the datasheet rather than on a port:
+
+- **It is a fifth element family, not a `ChipElm`.** `ElmKind::ArduinoUno`
+  hangs off `CircuitElm`, so none of the 74-series chip special cases (clocks,
+  fixed pin configurations) apply to it. Its `23` programmable pins reuse the
+  chip family's *tri-state* pattern instead: one voltage source per pin into an
+  internal node, switched between a 1 Ω drive, a 40 kΩ pull-up (PORT bit set on
+  an input), and a 1e8 Ω release, so writing `DDRx` mid-run never changes the
+  matrix topology.
+- **The firmware travels inside the circuit file.** `Avr::parse_hex` consumes
+  the Intel HEX the Arduino toolchain emits and the element dumps the raw
+  program bytes as one base64 token — the same single-token carrier as
+  `CustomLogicModel`'s escaped program — so save/load, undo, clipboard and
+  `?ctz=` deep links carry the sketch without a second file channel. The
+  alphabet is URL-safe (`-`/`_`) because the file tokenizer splits on `+`.
+- **Time is simulation time, so firmware runs in slow motion.** `cycles_per_step`
+  cycles execute per accepted timestep (default 80 ≈ 16 MHz at the default
+  5 µs step, and it is an editable field), rather than the core chasing the
+  host's wall clock. The solver advances ~1000× slower than real time, so a
+  `delay(1000)` sketch takes many real seconds; firmware-centric circuits
+  should raise `max_time_step` or `cycles_per_step`. This keeps results
+  reproducible and independent of the host frame rate, exactly like the rest
+  of the port.
+- **Peripherals start at GPIO.** Timer/PWM, ADC, UART and interrupts are
+  planned (the core exposes the whole vector table and `irq_raise`); today
+  `IN`/`OUT`/`SBI`/`CBI`/`SBIC`/`SBIS` on `PINB`/`PINC`/`PIND` are live, the
+  RESET pin holds and re-arms the core, and the 2.5 V logic threshold is the
+  simulator's, not the datasheet's `V_IH`/`V_IL`.
+
 ## Layout
 
 | Path | Contents |
@@ -154,7 +184,9 @@ Where the port *diverges*, it is deliberate and documented at the site:
 | `crates/circuit-core/src/editor.rs` | view transform, hit-testing, selection, undo, render, info panel |
 | `crates/circuit-core/src/matrix.rs` | dense matrix + the original's LU |
 | `crates/circuit-core/src/sim.rs` | node analysis, stamping, the time-stepping loop |
+| `crates/circuit-core/src/avr.rs` | ATmega328P-class core: instruction decoder, memory map, interrupt plumbing, Intel HEX, base64 |
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
+| `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |
 | `crates/circuit-core/src/models.rs` | named diode/transistor/logic/subcircuit models |
 | `crates/circuit-core/src/expr.rs` | the expression evaluator for controlled sources |

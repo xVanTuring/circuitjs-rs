@@ -124,6 +124,55 @@ hints, plus the escape/unescape rules. Because the format is complete:
   inductor current affecting 32 circuits; three subclasses writing their parent's
   type code).
 
+## The Arduino Uno: a CPU inside the solver
+
+The reference simulator has no microcontroller, so this is the one part of the
+port with no Java source to follow. It is split in two on purpose:
+
+- **`avr.rs` is a pure ATmega328P core.** A flat `[u8; 0x900]` data space
+  (register file, I/O window, SRAM) makes `LD`/`ST`/`IN`/`OUT`/`PUSH`/`POP`
+  share one path with no `unsafe`; the decoder is an ordered mask chain in
+  datasheet order, with cycle counts from the 328P instruction summary. It has
+  no reference to the simulator at all, which is what lets its tests be
+  exhaustive (decode, flags, stack, vectors, HEX, base64) and lets the
+  encodings be cross-checked against `avr-as`/`avr-objdump`.
+- **`elm/arduino.rs` is the bridge.** One element owns the core and presents
+  the 28 header posts to the solver.
+
+**Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
+builds a *fixed* set of output voltage sources at analysis time, but on an AVR
+every pin's direction changes at runtime with `DDRx`. A source count that
+changed would invalidate the matrix mid-run, so instead each driven pin keeps
+one source into an *internal* node and switches the series resistor that
+connects it to the post: 1 Ω when driven, 40 kΩ when a pulled-up input, 1e8 Ω
+when released. That is the same trick the port already uses for tri-state
+custom logic and SRAM data pins; it keeps the topology constant while the
+element reports `non_linear() == true` and re-stamps the changing resistors in
+`do_step`.
+
+**Why the CPU runs in `step_finished`, never in `do_step`.** `do_step` is
+called once per Newton sub-iteration and must be idempotent given the same
+inputs; `step_finished` is called exactly once per accepted timestep. The
+element therefore samples the solver's pin voltages and executes
+`cycles_per_step` instructions at the step boundary, and only reads the
+resulting `PORTx`/`DDRx` bytes in `do_step`. Inputs are sampled through
+`Avr::sync_pins`, which deliberately bypasses the "a program store to `PINx`
+is ignored" rule that `write_data` enforces — the hardware separates those
+two paths too.
+
+**What a front-end provides.** The element is a normal `Elm`; drawing,
+hit-testing and the edit dialogs come from the core. Firmware arrives through
+`Elm::load_firmware_hex` (Intel HEX, parsed with checksums in the core) and
+status is read back with `Elm::firmware_info`. Anything richer — a UART
+console, a pin monitor, a "upload sketch" file picker — is presentation and
+belongs to the front-end (the same split as `TextMetrics`: the core computes,
+the host shows).
+
+**What is not there yet.** Timer/PWM, ADC, UART and external interrupts; the
+core already carries the vector table and `Avr::irq_raise`, so those are
+peripheral models rather than core surgery. EEPROM reads return zero and
+self-programming (`SPM`) is a no-op.
+
 ## What a macOS front-end needs
 
 Nothing new in the core. A Swift front-end supplies:
