@@ -1,0 +1,24 @@
+// SPI in master mode. The emulator's shift register is looped back to
+// itself, so every byte transferred comes straight back.
+#include <SPI.h>
+
+void setup() {
+  Serial.begin(9600);
+  SPI.begin();
+  Serial.println(SPCR, HEX); // 50: master + enabled, divider 4
+
+  for (uint8_t v = 1; v <= 3; v++) {
+    Serial.print(v, HEX);
+    Serial.print(' ');
+    Serial.println(SPI.transfer(v), HEX);
+  }
+  Serial.println(SPI.transfer(0xA5), HEX);
+
+  SPI.setClockDivider(SPI_CLOCK_DIV2); // SPI2X: divider 2
+  Serial.println(SPI.transfer(0x5A), HEX);
+
+  SPI.end();
+  Serial.println(SPCR, HEX); // 10: SPE cleared, MSTR left set
+}
+
+void loop() {}

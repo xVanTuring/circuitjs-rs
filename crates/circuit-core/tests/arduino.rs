@@ -350,3 +350,39 @@ fn a_real_sketch_prints_and_echoes_over_serial() {
     let echo = c.sim.elms[i].take_serial().unwrap();
     assert_eq!(String::from_utf8(echo).unwrap(), "hi", "the sketch echoed its input");
 }
+
+
+/// `spi.ino` compiled by the same toolchain: `setup()` opens the SPI in
+/// master mode, prints `SPCR`, transfers four bytes through `SPI.transfer`,
+/// switches to the double-speed divider, transfers one more, and shuts the
+/// peripheral down. Every transfer goes through the Arduino core's
+/// busy-wait on `SPIF`, so a transfer that never completes hangs the sketch
+/// and the console simply stops.
+const SPI_UNO_HEX: &str = include_str!("fixtures/spi_uno.hex");
+
+#[test]
+fn a_real_sketch_talks_to_the_spi_shift_register() {
+    let mut c = Circuit::new(&uno_line(SPI_UNO_HEX));
+    let i = c.elm(ElmKind::ArduinoUno);
+
+    // `SPI.begin()` leaves SPCR = MSTR|SPE = 0x50 (master, enabled, and with
+    // SPR1:SPR0 = 00 a divider of 4). The sketch prints that byte before its
+    // first transfer: four 9600-baud frames of 16_720 cycles = 66_880 by
+    // cycle 80_000 — 1000 timesteps of the default 80 cycles.
+    c.run(1000);
+    c.assert_clean();
+    let head = c.sim.elms[i].take_serial().expect("the Uno has a console");
+    assert_eq!(String::from_utf8(head).unwrap(), "50\r\n");
+
+    // Each `SPI.transfer(x)` now costs 8 bit times — 32 cycles at the
+    // divider of 4, 16 after `setClockDivider(SPI_CLOCK_DIV2)` — and returns
+    // the byte the looped-back shift register received, which is the byte
+    // sent. `SPI.end()` clears SPE but leaves MSTR, so its `SPCR` reads 0x10.
+    c.run(9000);
+    c.assert_clean();
+    let rest = c.sim.elms[i].take_serial().unwrap();
+    assert_eq!(
+        String::from_utf8(rest).unwrap(),
+        "1 1\r\n2 2\r\n3 3\r\nA5\r\n5A\r\n10\r\n"
+    );
+}
