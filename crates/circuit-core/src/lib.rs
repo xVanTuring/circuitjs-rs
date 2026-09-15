@@ -31,6 +31,7 @@
 //! This is a derivative work of CircuitJS1, which is GPL-2.0-or-later.
 //! See `COPYING.txt` in the repository root.
 
+pub mod avr;
 pub mod color;
 pub mod draw;
 pub mod editor;

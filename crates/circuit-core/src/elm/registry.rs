@@ -51,6 +51,7 @@ pub fn create_ce(
     }
     try_family!(crate::elm::analog::create_ce);
     try_family!(crate::elm::digital::create_ce);
+    try_family!(crate::elm::arduino::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -129,6 +130,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     }
     try_family!(crate::elm::analog::construct_element);
     try_family!(crate::elm::digital::construct_element);
+    try_family!(crate::elm::arduino::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -190,6 +192,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
 pub fn is_ported(tint: i32) -> bool {
     if crate::elm::analog::is_ported(tint)
         || crate::elm::digital::is_ported(tint)
+        || crate::elm::arduino::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
@@ -220,6 +223,7 @@ pub fn type_name(tint: i32) -> String {
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     if let Some(k) = crate::elm::analog::kind_for_type(tint)
         .or_else(|| crate::elm::digital::kind_for_type(tint))
+        .or_else(|| crate::elm::arduino::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {

@@ -793,6 +793,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Cc2Neg, ElmKind::Comparator, ElmKind::Ota, ElmKind::Optocoupler,
     ElmKind::OpAmpReal, ElmKind::CustomComposite, ElmKind::DcMotor, ElmKind::ThermistorNtc,
     ElmKind::Ldr, ElmKind::AudioOutput, ElmKind::Lamp, ElmKind::Output,
+    ElmKind::ArduinoUno,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

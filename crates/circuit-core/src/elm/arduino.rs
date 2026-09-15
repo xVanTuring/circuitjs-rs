@@ -1,0 +1,638 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The Arduino Uno: an ATmega328P core behind the Uno's 28 header pins.
+//!
+//! CircuitJS1 (the reference this project ports) has **no microcontroller
+//! element** — this file and [`crate::avr`] are original additions, so there
+//! is no Java source to follow. The design deliberately reuses the port's
+//! established machinery for digital chips instead of inventing new
+//! plumbing:
+//!
+//! * Every programmable pin is a voltage source driving an internal node
+//!   through a series resistor (the tri-state pattern from `ChipElm`'s custom
+//!   logic and `SRAMElm`). The source count never changes, so a `DDRx` write
+//!   cannot invalidate the matrix mid-run: an output closes the resistor
+//!   (1 Ω, the SRAM precedent), an input opens it to 1e8 Ω, and an input with
+//!   the PORT bit set — the AVR's pull-up — sits at 40 kΩ to 5 V.
+//! * Logic thresholds are the simulator's existing 2.5 V, matching gates and
+//!   chips, not the datasheet's VIH/VIL.
+//! * The core advances exactly once per accepted timestep in
+//!   [`Elm::step_finished`] — `do_step` runs many times per timestep when the
+//!   solver iterates, and the CPU must not. [`Elm::do_step`] only re-reads
+//!   the (stable) PORT/DDRx bytes, so it stays idempotent per iteration.
+//! * Simulation time is the time base: `cycles_per_step` cycles run per
+//!   timestep. At the default 5 µs timestep that is 80 cycles ≈ the real
+//!   16 MHz *in simulation time*; since the simulator itself runs far slower
+//!   than wall-clock, firmware looks slow-motion against the user's clock —
+//!   raise `max_time_step` or `cycles_per_step` for firmware-centric circuits.
+//!   This is a deliberate deviation, recorded in README/ARCHITECTURE.
+//!
+//! The firmware travels in the circuit file itself as a single base64 token
+//! (same carrier as `CustomLogicModel`'s escaped program text), so save,
+//! load, deep links, undo and clipboard all carry the sketch's machine code
+//! through the one existing file-format path.
+
+use crate::avr::{self, Avr, DATA_DDR, DATA_PORT, HexImage};
+use crate::draw::{DisplayList, DrawCtx};
+use crate::elm::{Base, Elm, ElmKind, Point};
+use crate::models::ModelStore;
+use crate::parse::Tokens;
+use crate::sim::State;
+
+/// Reserved by upstream CircuitJS for `OhmMeterElm` in Java, but this port
+/// never used it; new types must not reuse an existing code, and this one is
+/// free on both sides.
+pub const ARDUINO_UNO_DUMP_TYPE: i32 = 217;
+
+/// Uno header pins, in element order: the 14 digital pins on the left edge,
+/// then the analog and power pins on the right edge (matching the physical
+/// board's two long headers).
+pub const POST_COUNT: usize = 28;
+/// Driven pins: the 20 I/O pins plus RESET's pull-up. Each owns one voltage
+/// source and one internal node.
+const N_DRIVE: usize = 21;
+const PITCH: i32 = 16;
+const BOARD_W: i32 = 176;
+const BOARD_H: i32 = 240;
+
+/// `5V` logic level, as everywhere in the simulator's digital family.
+const HIGH_V: f64 = 5.0;
+/// The simulator's universal logic threshold (see `GateElm`).
+const THRESHOLD: f64 = 2.5;
+/// Series resistances of the pin model: driven / pull-up / released.
+const R_DRIVE: f64 = 1.0;
+const R_PULLUP: f64 = 40_000.0;
+const R_RESET_PULLUP: f64 = 20_000.0;
+const R_FLOAT: f64 = 1e8;
+
+/// Default firmware execution rate: 16 MHz against the default 5 µs
+/// maximum timestep.
+pub const DEFAULT_CYCLES_PER_STEP: i64 = 80;
+
+/// (port index 0=B 1=C 2=D, bit) for each of the first 20 drive pins, in
+/// drive order — Uno D0..D13 then A0..A5.
+const DRIVE_IO: [(usize, u8); N_DRIVE - 1] = [
+    (2, 0), // D0  PD0
+    (2, 1), // D1  PD1
+    (2, 2), // D2  PD2
+    (2, 3), // D3  PD3
+    (2, 4), // D4  PD4
+    (2, 5), // D5  PD5
+    (2, 6), // D6  PD6
+    (2, 7), // D7  PD7
+    (0, 0), // D8  PB0
+    (0, 1), // D9  PB1
+    (0, 2), // D10 PB2
+    (0, 3), // D11 PB3
+    (0, 4), // D12 PB4
+    (0, 5), // D13 PB5
+    (1, 0), // A0  PC0
+    (1, 1), // A1  PC1
+    (1, 2), // A2  PC2
+    (1, 3), // A3  PC3
+    (1, 4), // A4  PC4
+    (1, 5), // A5  PC5
+];
+
+/// Which header post each drive pin sits on (drive 20 is RESET, the 23rd
+/// post). All other posts are passive (power/AREF/IOREF/VIN) and not wired
+/// into the model yet.
+const DRIVE_POST: [usize; N_DRIVE] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22,
+];
+
+/// Post order: 14 digital pins, then the right-hand headers.
+const PIN_LABELS: [&str; POST_COUNT] = [
+    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "AREF", "A0", "A1",
+    "A2", "A3", "A4", "A5", "IOREF", "RST", "3V3", "5V", "GND", "GND", "VIN",
+];
+
+/// One header pin's drawn geometry, recomputed by [`ArduinoElm::set_points`].
+#[derive(Clone, Copy)]
+struct PinGeom {
+    post: Point,
+    stub: Point,
+    label: Point,
+}
+
+/// An Arduino Uno carrying an ATmega328P.
+pub struct ArduinoElm {
+    pub base: Base,
+    pub avr: Avr,
+    /// The firmware as carried in the circuit file: raw program bytes and
+    /// the flash byte address they load at. `dump` writes this verbatim, so
+    /// it — not the live flash — is the round-trip fixed point.
+    pub image: Vec<u8>,
+    pub image_start: u32,
+    /// Instruction cycles executed per accepted timestep.
+    pub cycles_per_step: i64,
+    pins: Vec<PinGeom>,
+    /// Source index (from the analyzer) per drive pin.
+    drive_vs: [i32; N_DRIVE],
+    /// Solved current through each drive pin's source, and the running
+    /// current-dot count for the drawing.
+    drive_current: [f64; N_DRIVE],
+    drive_curcount: [f64; N_DRIVE],
+    /// Latched reset: the core holds (and re-arms) while RESET is below 1 V.
+    in_reset: bool,
+}
+
+impl ArduinoElm {
+    pub fn new(x: i32, y: i32) -> Self {
+        let mut e = ArduinoElm {
+            base: Base::at(x, y),
+            avr: Avr::new(),
+            image: Vec::new(),
+            image_start: 0,
+            cycles_per_step: DEFAULT_CYCLES_PER_STEP,
+            pins: vec![PinGeom { post: Point { x: 0, y: 0 }, stub: Point { x: 0, y: 0 }, label: Point { x: 0, y: 0 } }; POST_COUNT],
+            drive_vs: [-1; N_DRIVE],
+            drive_current: [0.0; N_DRIVE],
+            drive_curcount: [0.0; N_DRIVE],
+            in_reset: false,
+        };
+        e.base.no_diagonal = true;
+        e.avr.reset_cpu();
+        e.set_points();
+        e.alloc_nodes();
+        e
+    }
+
+    #[allow(clippy::too_many_arguments)] // mirrors the original's argument list
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let mut e = ArduinoElm {
+            base: Base::at_points(x1, y1, x2, y2, f),
+            avr: Avr::new(),
+            image: Vec::new(),
+            image_start: 0,
+            cycles_per_step: DEFAULT_CYCLES_PER_STEP,
+            pins: vec![PinGeom { post: Point { x: 0, y: 0 }, stub: Point { x: 0, y: 0 }, label: Point { x: 0, y: 0 } }; POST_COUNT],
+            drive_vs: [-1; N_DRIVE],
+            drive_current: [0.0; N_DRIVE],
+            drive_curcount: [0.0; N_DRIVE],
+            in_reset: false,
+        };
+        e.base.no_diagonal = true;
+        // Tail fields, each optional: older or hand-trimmed lines fall back
+        // to the defaults instead of skipping the element.
+        if let Some(c) = toks.next_i32() {
+            e.cycles_per_step = i64::from(c).max(0);
+        }
+        if let Some(s) = toks.next_i32() {
+            e.image_start = u32::try_from(s).unwrap_or(0);
+        }
+        if let Some(t) = toks.next() {
+            if t != "-" {
+                if let Some(bytes) = avr::b64_decode(&t) {
+                    e.image = bytes;
+                }
+            }
+        }
+        e.avr.reset_cpu();
+        if !e.image.is_empty() {
+            e.avr.load_program(&HexImage {
+                start: e.image_start,
+                bytes: e.image.clone(),
+            });
+        }
+        e.set_points();
+        Some(e)
+    }
+
+    /// Parse Intel HEX and make it the element's program, replacing any
+    /// previous firmware. This is the host's (wasm's) entry point for
+    /// "upload a sketch".
+    pub fn set_firmware_hex(&mut self, hex: &str) -> Result<(), String> {
+        let img = avr::parse_hex(hex).map_err(|e| e.to_string())?;
+        self.image_start = img.start;
+        self.image = img.bytes;
+        self.avr.load_program(&HexImage {
+            start: self.image_start,
+            bytes: self.image.clone(),
+        });
+        Ok(())
+    }
+
+    pub fn firmware_loaded(&self) -> bool {
+        !self.image.is_empty()
+    }
+
+    /// The drive state of every programmable pin, as (high, driven) pairs in
+    /// drive order — for tests and the web inspector.
+    pub fn pin_debug(&self) -> [(bool, bool); N_DRIVE] {
+        let mut out = [(false, false); N_DRIVE];
+        for i in 0..N_DRIVE - 1 {
+            let (port, bit) = DRIVE_IO[i];
+            let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+            let high = self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0;
+            out[i] = (high, ddr);
+        }
+        out
+    }
+
+    /// The solver voltage currently applied to header post `p` (for tests).
+    fn post_volts(&self, p: usize) -> f64 {
+        self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+}
+
+impl Elm for ArduinoElm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+
+    fn kind(&self) -> ElmKind {
+        ElmKind::ArduinoUno
+    }
+
+    fn dump_type(&self) -> i32 {
+        ARDUINO_UNO_DUMP_TYPE
+    }
+
+    fn dump(&self) -> String {
+        let payload = if self.image.is_empty() {
+            "-".to_string()
+        } else {
+            avr::b64_encode(&self.image)
+        };
+        format!(
+            "{} {} {} {payload}",
+            self.dump_base(),
+            self.cycles_per_step,
+            self.image_start
+        )
+    }
+
+    fn post_count(&self) -> usize {
+        POST_COUNT
+    }
+
+    fn internal_node_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn voltage_source_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn post(&self, n: usize) -> Point {
+        self.pins.get(n).map(|p| p.post).unwrap_or(self.base.point1)
+    }
+
+    fn set_points(&mut self) {
+        let x = self.base.x;
+        let y = self.base.y;
+        for i in 0..POST_COUNT {
+            let side = (i / 14) as i32; // 0 = left column, 1 = right column
+            let row = (i % 14) as i32;
+            let px = x + side * BOARD_W;
+            let py = y + PITCH + row * PITCH;
+            let into = if side == 0 { 1 } else { -1 };
+            self.pins[i] = PinGeom {
+                post: Point { x: px, y: py },
+                stub: Point { x: px + into * (PITCH - 4), y: py },
+                label: Point { x: px + into * (PITCH + 6), y: py },
+            };
+        }
+        self.base.point1 = self.pins[0].post;
+        self.base.point2 = self.pins[POST_COUNT - 1].post;
+        self.base.x2 = x + BOARD_W;
+        self.base.y2 = y + BOARD_H;
+        self.set_bbox(x + 8, y, x + BOARD_W - 8, y + BOARD_H);
+    }
+
+    /// Drive pins always own their sources; the analyzer numbers them in
+    /// post order, which for a fixed drive set is drive order.
+    fn set_voltage_source(&mut self, j: usize, vs: i32) {
+        if let Some(slot) = self.drive_vs.get_mut(j) {
+            *slot = vs;
+        }
+    }
+
+    fn connection(&self, _n1: usize, _n2: usize) -> bool {
+        false
+    }
+
+    fn has_ground_connection(&self, n1: usize) -> bool {
+        DRIVE_POST.contains(&n1)
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        match DRIVE_POST.iter().position(|&p| p == n) {
+            Some(i) => self.drive_current[i],
+            None => 0.0,
+        }
+    }
+
+    fn set_current(&mut self, vn: i32, c: f64) {
+        for i in 0..N_DRIVE {
+            if self.drive_vs[i] == vn {
+                self.drive_current[i] = c;
+            }
+        }
+    }
+
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        // Every drive pin: a voltage source from ground into the internal
+        // node, marked as changing so the simplifier leaves the rows alone.
+        let vs = self.drive_vs;
+        for (i, &vs) in vs.iter().enumerate() {
+            if vs < 0 {
+                continue;
+            }
+            let post = DRIVE_POST[i];
+            st.stamp_voltage_source_dynamic(0, self.base.nodes[POST_COUNT + i], vs as usize);
+            st.stamp_non_linear(self.base.nodes[POST_COUNT + i]);
+            st.stamp_non_linear(self.base.nodes[post]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        for i in 0..N_DRIVE {
+            let (v, r) = if i < N_DRIVE - 1 {
+                let (port, bit) = DRIVE_IO[i];
+                let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+                let high = self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0;
+                if ddr {
+                    (if high { HIGH_V } else { 0.0 }, R_DRIVE)
+                } else if high {
+                    (HIGH_V, R_PULLUP) // input with the AVR pull-up enabled
+                } else {
+                    (0.0, R_FLOAT)
+                }
+            } else {
+                (HIGH_V, R_RESET_PULLUP) // RESET: weak pull-up, always
+            };
+            let vs = self.drive_vs[i];
+            if vs < 0 {
+                continue;
+            }
+            let post = DRIVE_POST[i];
+            let internal = self.base.nodes[POST_COUNT + i];
+            st.update_voltage_source(0, internal, vs as usize, v);
+            st.stamp_resistor(internal, self.base.nodes[post], r);
+        }
+    }
+
+    fn step_finished(&mut self, _st: &mut State) {
+        // Sample the solver's pin voltages into the port input registers.
+        for i in 0..N_DRIVE - 1 {
+            let (port, bit) = DRIVE_IO[i];
+            let post = DRIVE_POST[i];
+            if self.post_volts(post) > THRESHOLD {
+                let cur = self.avr.read_data(crate::avr::DATA_PIN[port]);
+                self.avr.sync_pins(port, cur | (1 << bit));
+            } else {
+                let cur = self.avr.read_data(crate::avr::DATA_PIN[port]);
+                self.avr.sync_pins(port, cur & !(1 << bit));
+            }
+        }
+        // The reset line: hold the core while it is driven below 1 V, and
+        // re-arm it on the falling edge exactly as the chip's RESET does.
+        let held = self.post_volts(DRIVE_POST[N_DRIVE - 1]) < 1.0;
+        if held && !self.in_reset {
+            self.avr.reset_cpu();
+            self.in_reset = true;
+        } else if !held {
+            self.in_reset = false;
+        }
+        if self.firmware_loaded() && !held && self.cycles_per_step > 0 {
+            self.avr.run(self.cycles_per_step as u64);
+        }
+    }
+
+    fn calculate_current(&mut self, _st: &mut State) {
+        // Drive-pin currents arrive through `set_current` from the solved
+        // source branch; passive pins carry nothing.
+    }
+
+    fn reset(&mut self) {
+        self.avr.reset_cpu();
+        self.in_reset = false;
+        for i in 0..N_DRIVE {
+            self.drive_current[i] = 0.0;
+            self.drive_curcount[i] = 0.0;
+        }
+        let n = self.base.volts.len();
+        self.base.volts[..n].fill(0.0);
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let x = self.base.x;
+        let y = self.base.y;
+
+        // The PCB.
+        d.set_color(&crate::color::Color::rgb(0, 104, 138));
+        d.fill_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        let c = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&c);
+        d.draw_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+
+        // Header stubs, current dots, posts and labels.
+        let curcounts = self.drive_curcount;
+        for (i, g) in self.pins.iter().enumerate() {
+            let col = ctx.voltage_color(self.post_volts(i), hl);
+            d.set_color(&col);
+            crate::elm::draw_thick_line(d, g.stub, g.post);
+            if let Some(di) = DRIVE_POST.iter().position(|&p| p == i) {
+                let cur = self.drive_current[di];
+                self.drive_curcount[di] = crate::elm::dot_count_add(cur, curcounts[di], ctx.s);
+            }
+            let white = ctx.s.white_color.clone();
+            d.set_color(&white);
+            crate::elm::draw_post(d, g.post, &white);
+            d.set_font(9.0, false);
+            let w = ctx.measure(PIN_LABELS[i], 9.0, false);
+            let lx = g.label.x - (w / 2.0) as i32;
+            d.draw_string(PIN_LABELS[i], lx, g.label.y + 3);
+        }
+
+        // Driven outputs get a marker at the board edge.
+        for i in 0..N_DRIVE - 1 {
+            let (high, driven) = {
+                let (port, bit) = DRIVE_IO[i];
+                (
+                    self.avr.read_data(DATA_PORT[port]) & (1 << bit) != 0,
+                    self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0,
+                )
+            };
+            if driven && high {
+                let g = self.pins[DRIVE_POST[i]];
+                d.set_color(&crate::color::Color::RED);
+                d.fill_rect(g.post.x - 2, g.post.y - 2, 4, 4);
+            }
+        }
+
+        // Board label and firmware status.
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(12.0, true);
+        d.draw_string("Arduino Uno", x + BOARD_W / 2 - 38, y + BOARD_H / 2 - 8);
+        d.set_font(9.0, false);
+        let status = if self.firmware_loaded() {
+            format!("{} B firmware", self.image.len())
+        } else {
+            "no firmware".to_string()
+        };
+        d.draw_string(&status, x + BOARD_W / 2 - 30, y + BOARD_H / 2 + 8);
+    }
+
+    fn load_firmware_hex(&mut self, hex: &str) -> Result<(), String> {
+        self.set_firmware_hex(hex)
+    }
+
+    fn firmware_info(&self) -> Option<String> {
+        self.firmware_loaded().then(|| {
+            format!(
+                "{} bytes @ {:#06x}, {} cycles",
+                self.image.len(),
+                self.image_start,
+                self.avr.cycles
+            )
+        })
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "Arduino Uno".to_string();
+        arr[1] = if self.firmware_loaded() {
+            format!(
+                "firmware: {} bytes @ {:#06x}",
+                self.image.len(),
+                self.image_start
+            )
+        } else {
+            "no firmware loaded".to_string()
+        };
+        arr[2] = format!("cycles: {}", self.avr.cycles);
+        arr[3] = format!("PC {:#06x} SP {:#05x}", self.avr.pc, self.avr.sp());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Construction and dispatch (the fifth family entry point)
+// ---------------------------------------------------------------------------
+
+/// Type codes this module builds.
+pub const OWNED_TYPES: &[i32] = &[ARDUINO_UNO_DUMP_TYPE];
+
+/// Class names this module's `construct_element` builds, listed for menus.
+pub const OWNED_CLASSES: &[&str] = &["ArduinoUnoElm"];
+
+/// Does this module build `tint`?
+pub fn is_ported(tint: i32) -> bool {
+    OWNED_TYPES.contains(&tint)
+}
+
+/// Kind for a type code this module owns.
+pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
+    (tint == ARDUINO_UNO_DUMP_TYPE).then_some(ElmKind::ArduinoUno)
+}
+
+#[allow(clippy::too_many_arguments)] // mirrors the original's argument list
+pub fn create_ce(
+    tint: i32,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    f: i32,
+    toks: &mut Tokens,
+    _models: &mut ModelStore,
+    _grid_size: i32,
+) -> Option<Box<dyn Elm>> {
+    if tint != ARDUINO_UNO_DUMP_TYPE {
+        return None;
+    }
+    let e = ArduinoElm::undump(x1, y1, x2, y2, f, toks)?;
+    Some(Box::new(e))
+}
+
+pub fn construct_element(
+    name: &str,
+    x1: i32,
+    y1: i32,
+    _models: &mut ModelStore,
+) -> Option<Box<dyn Elm>> {
+    if name != "ArduinoUnoElm" {
+        return None;
+    }
+    Some(Box::new(ArduinoElm::new(x1, y1)))
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elm::{is_a, ALL_KINDS};
+
+    #[test]
+    fn it_is_its_own_kind_and_not_a_java_chip() {
+        let e = ArduinoElm::new(0, 0);
+        assert_eq!(e.kind(), ElmKind::ArduinoUno);
+        // There is no Arduino in the Java class hierarchy, so it must not
+        // masquerade as a ChipElm (which would pull it into every
+        // instanceof-driven special case).
+        assert!(!is_a(ElmKind::ArduinoUno, ElmKind::ChipElm));
+        assert!(is_a(ElmKind::ArduinoUno, ElmKind::CircuitElm));
+        assert!(ALL_KINDS.contains(&ElmKind::ArduinoUno));
+    }
+
+    #[test]
+    fn geometry_uses_the_whole_28_pin_layout() {
+        let e = ArduinoElm::new(100, 64);
+        assert_eq!(e.post_count(), 28);
+        assert_eq!(e.internal_node_count(), 21);
+        assert_eq!(e.voltage_source_count(), 21);
+        // left column: D0 at (100, 80), D13 at (100, 288)
+        assert_eq!((e.post(0).x, e.post(0).y), (100, 80));
+        assert_eq!((e.post(13).x, e.post(13).y), (100, 288));
+        // right column: AREF at 276, VIN (last post) at 276, row 13
+        assert_eq!((e.post(14).x, e.post(14).y), (276, 80));
+        assert_eq!((e.post(27).x, e.post(27).y), (276, 288));
+        // D13 (drive 13) and RESET (drive 20) are wired; AREF is not.
+        assert!(e.has_ground_connection(13));
+        assert!(e.has_ground_connection(22));
+        assert!(!e.has_ground_connection(14));
+    }
+
+    #[test]
+    fn empty_board_dumps_and_reloads_as_a_fixed_point() {
+        let e = ArduinoElm::new(32, 48);
+        let line = e.dump();
+        assert!(line.starts_with("217 32 48 208 288 0 80 0 -"), "{line}");
+    }
+
+    #[test]
+    fn firmware_round_trips_through_the_dump() {
+        let mut e = ArduinoElm::new(0, 0);
+        let hex = crate::avr::b64_encode(&[0x0C, 0x94, 0x34, 0x00]);
+        // build the image the way a loaded HEX file would leave it
+        e.image = vec![0x0C, 0x94, 0x34, 0x00];
+        e.image_start = 0;
+        e.avr.load_program(&HexImage { start: 0, bytes: e.image.clone() });
+        let line = e.dump();
+        assert!(line.ends_with(&format!(" {hex}")), "{line}");
+        // undump path: split the line like the file parser would.
+        let parts: Vec<&str> = line.splitn(7, ' ').collect();
+        assert_eq!(parts.len(), 7, "{line}");
+        let mut t = crate::parse::Tokens::new(parts[6]);
+        let e2 = ArduinoElm::undump(0, 0, 0, 0, 0, &mut t).expect("undumps");
+        assert_eq!(e2.image, e.image);
+        assert_eq!(e2.dump(), line);
+    }
+}
