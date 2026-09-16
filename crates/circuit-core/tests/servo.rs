@@ -100,3 +100,39 @@ fn a_sketchs_pulses_are_timed_from_the_pin_trace() {
     c.assert_clean();
     assert!((142.3..143.2).contains(&angle(&c)), "{:?}", info(&c));
 }
+
+/// `servo_lib_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7) against Servo 1.3.0: `attach(9)`, then
+/// `write(0)`, `write(90)` and `write(180)` half a second apart.
+const SERVO_LIB_HEX: &str = include_str!("fixtures/servo_lib_uno.hex");
+
+#[test]
+fn the_servo_library_puts_the_horn_where_write_asked() {
+    // The library's pulses come from Timer1's compare interrupt, and it trims
+    // them for the interrupt's own latency, so the widths land on the cycle:
+    // stepped once at 65536 cycles a step (122 steps to half a second), 0.544
+    // ms from step 14, 1.472 ms (now and then 1.473) from step 126 and 2.400
+    // ms from step 248.
+    let img = avr::parse_hex(SERVO_LIB_HEX).expect("the fixture parses");
+    let body = format!(
+        "217 0 0 176 240 0 65536 {} {}\n\
+         223 -160 160 -48 192 0\n\
+         w 0 160 -160 160 0\n\
+         R -160 176 -208 176 0 0 40 5 0 0 0.5\n\
+         g -160 192 -208 192 0\n",
+        img.start,
+        avr::b64_encode(&img.bytes)
+    );
+    let mut c = Circuit::new(&body);
+    let mut done = 0;
+    for (until, expected) in [(80, 0.0), (200, 90.0), (320, 180.0)] {
+        c.run(until - done);
+        done = until;
+        c.assert_clean();
+        assert!(
+            (angle(&c) - expected).abs() <= 0.1,
+            "write({expected}) at step {until}: {:?}",
+            info(&c)
+        );
+    }
+}

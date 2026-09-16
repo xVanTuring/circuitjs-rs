@@ -1,0 +1,17 @@
+// The LiquidCrystal library (1.0.7) on a 16x2 panel in 4-bit wiring, the way
+// its own examples wire it: RS D12, E D11, D4..D7 on D5, D4, D3, D2, RW tied
+// low. Everything happens in setup(), so the panel's final state is fixed:
+//   line 1: "hello, world!"
+//   line 2: "LiquidCrystal"
+#include <LiquidCrystal.h>
+
+LiquidCrystal lcd(12, 11, 5, 4, 3, 2);
+
+void setup() {
+  lcd.begin(16, 2);
+  lcd.print("hello, world!");
+  lcd.setCursor(0, 1);
+  lcd.print("LiquidCrystal");
+}
+
+void loop() {}

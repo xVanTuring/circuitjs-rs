@@ -1,0 +1,21 @@
+// The LiquidCrystal library (1.0.7) on a 20x4 panel, wired as its examples
+// wire a 16x2: RS D12, E D11, D4..D7 on D5, D4, D3, D2, RW tied low.
+// begin(20, 4) sets the row offsets 0x00, 0x40, 0x14, 0x54, so each
+// setCursor below lands on its own line of the panel:
+//   "LiquidCrystal", "on a 20x4 panel", "row 2", "row 3"
+#include <LiquidCrystal.h>
+
+LiquidCrystal lcd(12, 11, 5, 4, 3, 2);
+
+void setup() {
+  lcd.begin(20, 4);
+  lcd.print("LiquidCrystal");
+  lcd.setCursor(0, 1);
+  lcd.print("on a 20x4 panel");
+  lcd.setCursor(0, 2);
+  lcd.print("row 2");
+  lcd.setCursor(0, 3);
+  lcd.print("row 3");
+}
+
+void loop() {}

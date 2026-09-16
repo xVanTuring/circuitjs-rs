@@ -535,26 +535,28 @@ fn a_parallel_module_with_no_supply_ignores_its_pins() {
 /// `LiquidCrystal` sends it, with E strobed high for `delayMicroseconds(1)`.
 const LCD4BIT_HEX: &str = include_str!("fixtures/lcd4bit_uno.hex");
 
-#[test]
-fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
-    // At 8000 cycles a step E is high for a few dozen cycles of each 8000:
-    // the circuit's own voltage never sees it. The module hears every strobe
-    // through the board's pin traces, whichever of the two comes first in the
-    // file. Wired as the LiquidCrystal examples wire it — RS D12, E D11, D4..D7
-    // on D5..D2 — through labelled nets.
-    let img = circuit_core::avr::parse_hex(LCD4BIT_HEX).expect("the fixture parses");
+/// A Uno running `hex` at 8000 cycles a step and a parallel module (`lcd`, a
+/// line anchored at (-400, 0)) wired as the `LiquidCrystal` examples wire it —
+/// RS D12, E D11, D4..D7 on D5..D2, RW to ground — through labelled nets, with
+/// the board's line first in the file or the module's.
+fn uno_with_parallel_lcd(hex: &str, lcd: &str, uno_first: bool) -> String {
+    let img = circuit_core::avr::parse_hex(hex).expect("the fixture parses");
     let uno = format!(
         "217 0 0 176 240 0 8000 {} {}",
         img.start,
         circuit_core::avr::b64_encode(&img.bytes)
     );
-    let lcd = "224 -400 0 -144 94 0".to_string();
-    let mut nets = vec![
+    let mut parts = if uno_first {
+        vec![uno, lcd.to_string()]
+    } else {
+        vec![lcd.to_string(), uno]
+    };
+    parts.extend([
         "R 400 0 440 0 0 0 40 5 0 0 0.5".to_string(),
         "207 400 0 400 16 0 VCC".to_string(),
         "g 400 64 400 80 0".to_string(),
         "207 400 64 400 48 0 GND".to_string(),
-    ];
+    ]);
     for (x, name) in [
         (-400, "GND"),
         (-384, "VCC"),
@@ -568,20 +570,36 @@ fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
         (-176, "VCC"),
         (-160, "GND"),
     ] {
-        nets.push(format!("207 {x} 0 {x} -16 0 {name}"));
+        parts.push(format!("207 {x} 0 {x} -16 0 {name}"));
     }
     for (y, name) in [(48, "D7"), (64, "D6"), (80, "D5"), (96, "D4"), (192, "E"), (208, "RS")] {
-        nets.push(format!("207 0 {y} -16 {y} 0 {name}"));
+        parts.push(format!("207 0 {y} -16 {y} 0 {name}"));
     }
+    parts.join("\n")
+}
 
+/// Every text line of a module's info rows, unbracketed.
+fn lines(c: &Circuit, elm: usize, count: usize) -> Vec<String> {
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[elm].get_info(&mut info);
+    info[3..3 + count]
+        .iter()
+        .map(|l| l.trim_matches(|ch| ch == '[' || ch == ']').to_string())
+        .collect()
+}
+
+#[test]
+fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
+    // At 8000 cycles a step E is high for a few dozen cycles of each 8000:
+    // the circuit's own voltage never sees it. The module hears every strobe
+    // through the board's pin traces, whichever of the two comes first in the
+    // file.
     for first_uno in [true, false] {
-        let mut parts = if first_uno {
-            vec![uno.clone(), lcd.clone()]
-        } else {
-            vec![lcd.clone(), uno.clone()]
-        };
-        parts.extend(nets.iter().cloned());
-        let mut c = Circuit::new(&parts.join("\n"));
+        let mut c = Circuit::new(&uno_with_parallel_lcd(
+            LCD4BIT_HEX,
+            "224 -400 0 -144 94 0",
+            first_uno,
+        ));
         assert!(c.sim.bad_connection_list.is_empty(), "{:?}", c.sim.bad_connection_list);
         let module = c.elm(ElmKind::Lcd1602);
 
@@ -597,5 +615,46 @@ fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
             vec!["4-bit, E pulses ", "of about 1 us   "],
             "uno first: {first_uno}"
         );
+    }
+}
+
+/// `liquidcrystal_1602_uno.ino.txt` and `liquidcrystal_2004_uno.ino.txt`,
+/// compiled by arduino-cli (`arduino:avr:uno` 1.8.8, avr-gcc
+/// 7.3.0-atmel3.6.1-arduino7) against LiquidCrystal 1.0.7.
+const LIQUIDCRYSTAL_1602_HEX: &str = include_str!("fixtures/liquidcrystal_1602_uno.hex");
+const LIQUIDCRYSTAL_2004_HEX: &str = include_str!("fixtures/liquidcrystal_2004_uno.hex");
+
+#[test]
+fn the_liquidcrystal_library_drives_both_parallel_modules() {
+    // The library itself, not a transcription: its constructor already runs
+    // `begin(16, 1)` before setup(), then setup's `begin` initialises the
+    // panel again, each time through 0x3, 0x3, 0x3, 0x2 in the 8-bit
+    // interface. Stepped once, the 16x2's text was complete at step 71 and
+    // the 20x4's at step 79.
+    let cases: [(&str, &str, ElmKind, &[&str]); 2] = [
+        (
+            LIQUIDCRYSTAL_1602_HEX,
+            "224 -400 0 -144 94 0",
+            ElmKind::Lcd1602,
+            &["hello, world!   ", "LiquidCrystal   "],
+        ),
+        (
+            LIQUIDCRYSTAL_2004_HEX,
+            "225 -400 0 -118 134 0",
+            ElmKind::Lcd2004,
+            &[
+                "LiquidCrystal       ",
+                "on a 20x4 panel     ",
+                "row 2               ",
+                "row 3               ",
+            ],
+        ),
+    ];
+    for (hex, line, kind, expected) in cases {
+        let mut c = Circuit::new(&uno_with_parallel_lcd(hex, line, true));
+        let module = c.elm(kind);
+        c.run(150);
+        c.assert_clean();
+        assert_eq!(lines(&c, module, expected.len()), expected, "{kind:?}");
     }
 }

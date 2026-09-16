@@ -18,7 +18,7 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 551 + arduino e2e 15 + 示例 5 + 显示 13 + LED 5 + 595 4 + 舵机 3 + 语料库等，共 20 个桶、841 个测试）
+cargo test -p circuit-core          # 期望：全绿（lib 551 + arduino e2e 15 + 示例 5 + 显示 14 + LED 5 + 595 4 + 舵机 4 + 语料库等，共 20 个桶、843 个测试）
 cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -62,11 +62,11 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 舵机 | `crates/circuit-core/src/elm/servo.rs` | 舵机（**223**）：按跳变记录测脉宽，按 `Servo` 库默认范围换算角度 |
 | 并口 LCD | `crates/circuit-core/src/elm/display.rs` | LCD 16x2 / 20x4 并口版（**224** / **225**）：E 下降沿锁存，四位/八位接口 |
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 15 个：9 组 `arduino-cli` 固件（含引脚跳变记录）+ 3 段手写汇编 + 空板/上传等 |
-| 显示测试 | `crates/circuit-core/tests/display.rs` | 13 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源，以及手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序） |
+| 显示测试 | `crates/circuit-core/tests/display.rs` | 14 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源、手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序），以及 `LiquidCrystal` 真实库驱动 16x2 与 20x4 |
 | LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
 | 595 测试 | `crates/circuit-core/tests/shift.rs` | 4 个：手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序） |
-| 舵机测试 | `crates/circuit-core/tests/servo.rs` | 3 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时） |
-| fixture | `crates/circuit-core/tests/fixtures/` | 15 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit）+ 1 段手写汇编（lcd_i2c） |
+| 舵机测试 | `crates/circuit-core/tests/servo.rs` | 4 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时）、`Servo` 真实库的 `write(0/90/180)` |
+| fixture | `crates/circuit-core/tests/fixtures/` | 18 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -240,8 +240,8 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 （含 `begin(baud, config)`）、`SPI.begin/transfer/setClockDivider/end`（回环，见上）、
 `Wire.begin/beginTransmission/write/endTransmission/requestFrom`（接了从设备就应答，否则返回 2）、
 `LiquidCrystal_I2C`（LCD1602 / LCD2004 I2C 模块，地址 0x27/0x3F）、
-并口 LCD 的四位/八位协议（`LiquidCrystal` 的写法；库本身的测试待安装 `LiquidCrystal`）、
-`shiftOut` 到 74HC595（含级联）、舵机脉冲（`Servo` 库的测试待安装 `Servo`）、
+`LiquidCrystal`（LCD 16x2 / 20x4 并口模块，四位接线）、
+`shiftOut` 到 74HC595（含级联）、`Servo`（`attach`/`write`，脉宽落在周期上：0°/90°/180° 实测 0.544/1.472/2.400 ms）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
 
 不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
@@ -395,7 +395,6 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
 | **A4988 / 步进电机** | 已有通路：A4988 的 STEP 脉冲只有几微秒，照 `ServoElm` 用 `LogicInputs` 数上升沿，DIR 决定方向；线圈直驱的步进电机按四根线的电平顺序判断步进。 |
 | **74HC165 / 红外接收 / DHT22 / HC-SR04** | 方向相反：器件要在一个时间步**内**把引脚驱动回板子（`shiftIn` 读 Q7、`pulseIn` 测回波、单总线应答）。现在板子只在步边界读引脚电平，需要给核心加"按周期排好的外部输入事件"，让 `sync_pins` 在指定周期生效。 |
-| **`LiquidCrystal` / `Servo` 真实库的固件测试** | 元件已经用手写协议的固件测过；两个库装好（`arduino-cli lib install "Servo@1.3.0" "LiquidCrystal@1.0.7"`）后补上用库本身编译的 fixture。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
@@ -448,6 +447,7 @@ GCC=~/Library/Arduino15/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7
 
 # 用到的第三方库（安装由用户执行）
 $CLI lib install "LiquidCrystal_I2C@2.0.0"            # 装在 ~/Documents/Arduino/libraries/
+$CLI lib install "LiquidCrystal@1.0.7" "Servo@1.3.0"  # 并口 LCD 与舵机的库测试 fixture
 
 # 编译一个 sketch（--output-dir 里会出 .hex；sketch 必须在同名目录里）
 mkdir -p /tmp/unofw/foo && cp foo.ino /tmp/unofw/foo/
@@ -489,13 +489,13 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/pin_trace.rs` | 引脚跳变分发：`watch` / `announce` / `publish` / `read`（带游标）/ `join`（标签节点分组）/ `begin_step` / `clear`；接收端 `LogicInputs`（按周期对齐回放）、发布端 `OutputTraces` |
 | `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、共用的 `draw_glass`、`LcdI2cElm`（218 / 219）与 `LcdParallelElm`（224 / 225），由 `LcdPanel` 区分尺寸 |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
-| `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：接线/供电/地址/往返/改地址，以及三段固件全链路（含 20x4） |
+| `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：I2C 模块的接线/供电/地址/往返/改地址与三段固件全链路（含 20x4）；并口模块的 E 锁存、无电源、手写 4 位协议与 `LiquidCrystal` 真实库 |
 | `crates/circuit-core/src/elm/leds.rs` | LED 封装元件：`Channel`（一个管芯 + 按帧平均）、`RgbLedElm`（220）、`LedBarGraphElm`（221） |
 | `crates/circuit-core/tests/leds.rs` | LED 封装元件在真实电路里：共阴/共阳、按帧平均、条形图分段、Uno 的 `analogWrite` 调光 |
 | `crates/circuit-core/src/elm/shift.rs` | 74HC595：`Hc595` 寄存器逻辑、`Hc595Elm` 元件（222），回放输入并发布输出跳变 |
 | `crates/circuit-core/src/elm/servo.rs` | 舵机：脉宽测量与角度换算、`ServoElm` 元件（223） |
 | `crates/circuit-core/tests/shift.rs` | 74HC595 在真实电路里：手动时钟、并联时钟、无电源、Uno 驱动两片级联（四种元件顺序） |
-| `crates/circuit-core/tests/servo.rs` | 舵机在真实电路里：方波源、无电源、Uno 手写脉冲 |
+| `crates/circuit-core/tests/servo.rs` | 舵机在真实电路里：方波源、无电源、Uno 手写脉冲、`Servo` 真实库 |
 | `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
 | `crates/circuit-core/tests/fixtures/` | 11 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
