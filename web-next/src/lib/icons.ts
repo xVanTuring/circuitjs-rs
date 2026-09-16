@@ -227,6 +227,7 @@ const BY_CLASS: Record<string, string> = {
   FullAdderElm: 'chip',
   HalfAdderElm: 'chip',
   SRAMElm: 'chip',
+  Hc595Elm: 'chip',
   TimerElm: 'chip',
   PhaseCompElm: 'chip',
   VCOElm: 'chip',
@@ -242,6 +243,7 @@ const BY_CLASS: Record<string, string> = {
   // indicators, machines and measurement
   LampElm: 'lamp',
   DCMotorElm: 'motor',
+  ServoElm: 'motor',
   AmmeterElm: 'meter',
   ProbeElm: 'probe',
   TestPointElm: 'test-point',

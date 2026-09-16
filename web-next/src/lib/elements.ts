@@ -186,8 +186,12 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'ArduinoUnoElm', label: 'Add Arduino Uno' },
       { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
       { className: 'Lcd2004I2cElm', label: 'Add LCD 20x4 (I2C)' },
+      { className: 'Lcd1602Elm', label: 'Add LCD 16x2' },
+      { className: 'Lcd2004Elm', label: 'Add LCD 20x4' },
       { className: 'RgbLedElm', label: 'Add RGB LED' },
       { className: 'LedBarGraphElm', label: 'Add LED Bar Graph' },
+      { className: 'Hc595Elm', label: 'Add 74HC595 Shift Register' },
+      { className: 'ServoElm', label: 'Add Servo' },
     ],
   },
 ];

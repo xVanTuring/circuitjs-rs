@@ -37,6 +37,8 @@ pub mod passive;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
+pub mod servo;
+pub mod shift;
 pub mod sources;
 pub mod switches;
 
@@ -214,9 +216,14 @@ pub enum ElmKind {
     ArduinoUno,
     Lcd1602I2c,
     Lcd2004I2c,
+    Lcd1602,
+    Lcd2004,
     // parts with several LEDs in one package (also original to this port)
     RgbLed,
     LedBarGraph,
+    // chips that replay a board's pin traces (also original to this port)
+    Hc595,
+    Servo,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -317,10 +324,12 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
-        ArduinoUno | Lcd1602I2c | Lcd2004I2c => CircuitElm,
+        ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
+        // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
+        Hc595 | Servo => CircuitElm,
     })
 }
 
@@ -361,8 +370,8 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::DcMotor, ElmKind::ThermistorNtc, ElmKind::Ldr, ElmKind::AudioOutput,
     ElmKind::Lamp, ElmKind::Output, ElmKind::Probe, ElmKind::TestPoint,
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
-    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c,
-    ElmKind::RgbLed, ElmKind::LedBarGraph,
+    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
+    ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

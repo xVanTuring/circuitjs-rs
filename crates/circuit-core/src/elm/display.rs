@@ -122,6 +122,17 @@ impl Hd44780 {
         }
     }
 
+    /// E's falling edge on a parallel-wired panel: the controller takes the
+    /// data lines D7..D0 as a byte in 8-bit mode, and D7..D4 as the next
+    /// nibble in 4-bit mode.
+    pub fn latch(&mut self, rs: bool, bus: u8) {
+        if self.four_bit {
+            self.write_nibble(rs, bus >> 4);
+        } else {
+            self.write_byte(rs, bus);
+        }
+    }
+
     /// Feed the controller a whole byte: an instruction when `rs` is clear,
     /// character data when it is set.
     pub fn write_byte(&mut self, rs: bool, value: u8) {
@@ -583,6 +594,33 @@ pub const LCD2004: LcdPanel = LcdPanel {
 
 const PANELS: [LcdPanel; 2] = [LCD1602, LCD2004];
 
+/// Free after the servo (223).
+pub const LCD1602_DUMP_TYPE: i32 = 224;
+pub const LCD2004_DUMP_TYPE: i32 = 225;
+
+/// The same glass wired straight to the controller's pins.
+pub const LCD1602_PARALLEL: LcdPanel = LcdPanel {
+    cols: 16,
+    lines: 2,
+    dump_type: LCD1602_DUMP_TYPE,
+    kind: ElmKind::Lcd1602,
+    class: "Lcd1602Elm",
+    title: "LCD 16x2",
+    silkscreen: "LCD1602",
+};
+
+pub const LCD2004_PARALLEL: LcdPanel = LcdPanel {
+    cols: 20,
+    lines: 4,
+    dump_type: LCD2004_DUMP_TYPE,
+    kind: ElmKind::Lcd2004,
+    class: "Lcd2004Elm",
+    title: "LCD 20x4",
+    silkscreen: "LCD2004",
+};
+
+const PARALLEL_PANELS: [LcdPanel; 2] = [LCD1602_PARALLEL, LCD2004_PARALLEL];
+
 impl LcdPanel {
     fn glass_w(&self) -> i32 {
         self.cols as i32 * CELL_PITCH_X + 10
@@ -725,6 +763,63 @@ impl LcdI2cElm {
         Point {
             x: self.base.x,
             y: self.base.y + PITCH + (n as i32) * PITCH,
+        }
+    }
+}
+
+/// The glass of a character LCD at `at`, with its text and cursor: the part
+/// every module shares, whatever its interface. Lit it is the familiar
+/// blue-with-backlight, dimmer without the backlight, and the grey of a panel
+/// with no supply when not lit at all.
+#[allow(clippy::too_many_arguments)] // one drawing, its inputs spelled out
+fn draw_glass(
+    d: &mut DisplayList,
+    ctx: &DrawCtx,
+    lcd: &Hd44780,
+    panel: LcdPanel,
+    at: Point,
+    lit: bool,
+    backlight: bool,
+    sim_time: f64,
+) {
+    use crate::color::Color;
+    let (glass_w, glass_h) = (panel.glass_w(), panel.glass_h());
+    let (glass, ink) = if lit && backlight {
+        (Color::rgb(0, 60, 160), Color::rgb(210, 230, 255))
+    } else if lit {
+        (Color::rgb(30, 50, 70), Color::rgb(150, 180, 210))
+    } else {
+        (Color::rgb(40, 45, 45), Color::rgb(60, 66, 66))
+    };
+    d.set_color(&glass);
+    d.fill_rect(at.x, at.y, glass_w, glass_h);
+    d.set_color(&ctx.s.light_gray_color.clone());
+    d.draw_rect(at.x, at.y, glass_w, glass_h);
+    if !lit {
+        return;
+    }
+
+    d.set_color(&ink);
+    // Centre the character block in the glass. Its real height is one pitch
+    // per line minus the trailing row gap, so splitting the leftover evenly
+    // is not the same as the horizontal inset.
+    let block_h = panel.lines as i32 * CELL_PITCH_Y - DOT * 2;
+    let ox = at.x + 5;
+    let oy = at.y + (glass_h - block_h) / 2;
+    for (rx, ry, rw, rh) in dot_runs(lcd, panel, ox, oy) {
+        d.fill_rect(rx, ry, rw, rh);
+    }
+    // The cursor, drawn the way the controller shows it: an underline on the
+    // eighth row, and the block that alternates with it when blinking. Blink
+    // phase follows simulation time, not wall clock.
+    if let Some((col, line)) = lcd.cursor_at(panel.cols, panel.lines) {
+        let cx = ox + col as i32 * CELL_PITCH_X;
+        let cy = oy + line as i32 * CELL_PITCH_Y;
+        if lcd.cursor_on() {
+            d.fill_rect(cx, cy + (CELL_H as i32 - 1) * DOT, CELL_W as i32 * DOT, DOT);
+        }
+        if lcd.blink_on() && sim_time.rem_euclid(1.0) < 0.5 {
+            d.fill_rect(cx, cy, CELL_W as i32 * DOT, CELL_H as i32 * DOT);
         }
     }
 }
@@ -912,7 +1007,6 @@ impl Elm for LcdI2cElm {
         let y = self.base.y;
         let panel = self.panel;
         let (board_w, board_h) = (panel.board_w(), panel.board_h());
-        let (glass_w, glass_h) = (panel.glass_w(), panel.glass_h());
 
         // The module's PCB.
         d.set_color(&crate::color::Color::rgb(20, 60, 30));
@@ -925,54 +1019,17 @@ impl Elm for LcdI2cElm {
         d.set_color(&edge);
         d.draw_rect(x + PITCH / 2, y, board_w - PITCH / 2, board_h);
 
-        // The glass. Lit it is the familiar blue-with-backlight; dark it is
-        // the grey of a panel with no supply.
-        let (glass, ink) = if self.lit() && self.backlight() {
-            (
-                crate::color::Color::rgb(0, 60, 160),
-                crate::color::Color::rgb(210, 230, 255),
-            )
-        } else if self.lit() {
-            (
-                crate::color::Color::rgb(30, 50, 70),
-                crate::color::Color::rgb(150, 180, 210),
-            )
-        } else {
-            (
-                crate::color::Color::rgb(40, 45, 45),
-                crate::color::Color::rgb(60, 66, 66),
-            )
-        };
-        d.set_color(&glass);
-        d.fill_rect(x + GLASS_X, y + GLASS_Y, glass_w, glass_h);
-        d.set_color(&ctx.s.light_gray_color.clone());
-        d.draw_rect(x + GLASS_X, y + GLASS_Y, glass_w, glass_h);
-
-        if self.lit() {
-            d.set_color(&ink);
-            // Centre the character block in the glass. Its real height is one
-            // pitch per line minus the trailing row gap, so splitting the
-            // leftover evenly is not the same as the horizontal inset.
-            let block_h = panel.lines as i32 * CELL_PITCH_Y - DOT * 2;
-            let ox = x + GLASS_X + 5;
-            let oy = y + GLASS_Y + (glass_h - block_h) / 2;
-            for (rx, ry, rw, rh) in dot_runs(&self.bp.lcd, panel, ox, oy) {
-                d.fill_rect(rx, ry, rw, rh);
-            }
-            // The cursor, drawn the way the controller shows it: an underline
-            // on the eighth row, and the block that alternates with it when
-            // blinking. Blink phase follows simulation time, not wall clock.
-            if let Some((col, line)) = self.bp.lcd.cursor_at(panel.cols, panel.lines) {
-                let cx = ox + col as i32 * CELL_PITCH_X;
-                let cy = oy + line as i32 * CELL_PITCH_Y;
-                if self.bp.lcd.cursor_on() {
-                    d.fill_rect(cx, cy + (CELL_H as i32 - 1) * DOT, CELL_W as i32 * DOT, DOT);
-                }
-                if self.bp.lcd.blink_on() && self.sim_time.rem_euclid(1.0) < 0.5 {
-                    d.fill_rect(cx, cy, CELL_W as i32 * DOT, CELL_H as i32 * DOT);
-                }
-            }
-        }
+        let lit = self.lit();
+        draw_glass(
+            d,
+            ctx,
+            &self.bp.lcd,
+            panel,
+            Point { x: x + GLASS_X, y: y + GLASS_Y },
+            lit,
+            lit && self.backlight(),
+            self.sim_time,
+        );
 
         // Header stubs and labels.
         d.set_color(&edge);
@@ -997,14 +1054,287 @@ impl Elm for LcdI2cElm {
 }
 
 // ---------------------------------------------------------------------------
+// The parallel-wired modules
+// ---------------------------------------------------------------------------
+
+/// Header pins along the top edge, in the module's own order.
+const PAR_POSTS: usize = 16;
+const PAR_VSS: usize = 0;
+const PAR_VDD: usize = 1;
+const PAR_V0: usize = 2;
+const PAR_A: usize = 14;
+const PAR_K: usize = 15;
+const PAR_LABELS: [&str; PAR_POSTS] = [
+    "VSS", "VDD", "V0", "RS", "RW", "E", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A", "K",
+];
+
+/// The logic inputs in replay order: RS, RW and the data lines before E, so
+/// data set on the same cycle as E falls is on the lines when it latches.
+const PAR_INPUT_POSTS: [usize; 11] = [3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 5];
+const PAR_IN_RS: usize = 0;
+const PAR_IN_RW: usize = 1;
+const PAR_IN_D0: usize = 2;
+const PAR_IN_E: usize = 10;
+
+/// Where the glass sits below the header and its labels.
+const PAR_BOARD_TOP: i32 = 8;
+const PAR_GLASS_Y: i32 = 28;
+
+/// The controller's logic supply draws a couple of milliamps; the backlight
+/// is an LED across A and K, drawn here as the load it presents.
+const PAR_SUPPLY_R: f64 = 2500.0;
+const PAR_BACKLIGHT_R: f64 = 150.0;
+const PAR_BACKLIGHT_MIN_V: f64 = 2.0;
+
+impl LcdPanel {
+    fn parallel_board_w(&self) -> i32 {
+        (PITCH * PAR_POSTS as i32).max(self.glass_w() + 32)
+    }
+    fn parallel_board_h(&self) -> i32 {
+        PAR_GLASS_Y + self.glass_h() + 16
+    }
+}
+
+/// A character LCD wired to its HD44780 directly — the "LCD 1602" and
+/// "LCD 2004" modules `LiquidCrystal` drives, in 4-bit or 8-bit wiring.
+///
+/// The enable strobe that latches each nibble lasts about a microsecond, far
+/// inside one timestep, so the module replays the pins from a board's pin
+/// traces ([`crate::pin_trace`]) and latches on every falling edge of E in
+/// cycle order; pins no board drives are read as voltages. Reads (RW high)
+/// drive nothing back: the libraries tie RW low and time their commands
+/// instead of polling the busy flag. V0, the contrast input, is not modelled.
+pub struct LcdParallelElm {
+    panel: LcdPanel,
+    base: Base,
+    lcd: Hd44780,
+    inputs: crate::pin_trace::LogicInputs,
+    levels: [bool; PAR_INPUT_POSTS.len()],
+    powered: bool,
+    backlight: bool,
+    sim_time: f64,
+}
+
+impl LcdParallelElm {
+    pub fn new(panel: LcdPanel, x: i32, y: i32) -> Self {
+        let mut e = LcdParallelElm {
+            panel,
+            base: Base::at(x, y),
+            lcd: Hd44780::default(),
+            inputs: crate::pin_trace::LogicInputs::new(PAR_INPUT_POSTS.len()),
+            levels: [false; PAR_INPUT_POSTS.len()],
+            powered: false,
+            backlight: false,
+            sim_time: 0.0,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    #[allow(clippy::too_many_arguments)] // the panel, then the usual undump list
+    pub fn undump(
+        panel: LcdPanel,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        _toks: &mut Tokens,
+    ) -> Option<Self> {
+        let mut e = LcdParallelElm::new(panel, x1, y1);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn text(&self) -> Vec<String> {
+        self.lcd.text(self.panel.cols, self.panel.lines)
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        Point {
+            x: self.base.x + n as i32 * PITCH,
+            y: self.base.y,
+        }
+    }
+
+    fn lit(&self) -> bool {
+        self.powered && self.lcd.display_on()
+    }
+}
+
+impl Elm for LcdParallelElm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        self.panel.kind
+    }
+    fn dump_type(&self) -> i32 {
+        self.panel.dump_type
+    }
+    fn post_count(&self) -> usize {
+        PAR_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(PAR_POSTS - 1))
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        let (w, h) = (self.panel.parallel_board_w(), self.panel.parallel_board_h());
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(PAR_POSTS - 1);
+        self.base.x2 = x + w;
+        self.base.y2 = y + h;
+        self.set_bbox(x - PITCH / 2, y - 4, x + w, y + h);
+    }
+
+    fn get_current_into_node(&self, _n: usize) -> f64 {
+        0.0
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let vss = self.base.nodes[PAR_VSS];
+        st.stamp_resistor(self.base.nodes[PAR_VDD], vss, PAR_SUPPLY_R);
+        st.stamp_resistor(self.base.nodes[PAR_A], self.base.nodes[PAR_K], PAR_BACKLIGHT_R);
+        st.stamp_resistor(self.base.nodes[PAR_V0], vss, INPUT_R);
+        for p in PAR_INPUT_POSTS {
+            st.stamp_resistor(self.base.nodes[p], vss, INPUT_R);
+        }
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        let nodes = PAR_INPUT_POSTS.map(|p| self.base.nodes[p]);
+        crate::pin_trace::LogicInputs::watch(&mut st.pin_traces, &nodes);
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        self.sim_time = st.t;
+        let vss = self.base.volts[PAR_VSS];
+        let supply = self.base.volts[PAR_VDD] - vss;
+        let powered = supply > SUPPLY_MIN_V;
+        if powered != self.powered {
+            // Power-on reset, datasheet "Initializing by Internal Reset Circuit".
+            self.lcd.reset();
+            self.powered = powered;
+        }
+        self.backlight = self.base.volts[PAR_A] - self.base.volts[PAR_K] > PAR_BACKLIGHT_MIN_V;
+
+        let threshold = if powered { supply / 2.0 } else { 2.5 };
+        let nodes = PAR_INPUT_POSTS.map(|p| self.base.nodes[p]);
+        let volts = PAR_INPUT_POSTS.map(|p| self.base.volts[p] - vss);
+        let edges = self.inputs.step(&mut st.pin_traces, &nodes, &volts, threshold);
+        for e in edges {
+            let falling_e = e.input == PAR_IN_E && !e.high && self.levels[PAR_IN_E];
+            self.levels[e.input] = e.high;
+            if falling_e && self.powered && !self.levels[PAR_IN_RW] {
+                let bus = (0..8).fold(0u8, |acc, bit| {
+                    acc | (u8::from(self.levels[PAR_IN_D0 + bit]) << bit)
+                });
+                self.lcd.latch(self.levels[PAR_IN_RS], bus);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.lcd.reset();
+        self.inputs = crate::pin_trace::LogicInputs::new(PAR_INPUT_POSTS.len());
+        self.levels = [false; PAR_INPUT_POSTS.len()];
+        self.powered = false;
+        self.backlight = false;
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = self.panel.title.to_string();
+        arr[1] = if self.lcd.four_bit {
+            "4-bit interface".to_string()
+        } else {
+            "8-bit interface".to_string()
+        };
+        arr[2] = if !self.powered {
+            "unpowered".to_string()
+        } else if !self.lcd.display_on() {
+            "display off".to_string()
+        } else {
+            format!("backlight {}", if self.backlight { "on" } else { "off" })
+        };
+        for (i, line) in self.text().iter().enumerate() {
+            if let Some(slot) = arr.get_mut(3 + i) {
+                *slot = format!("[{line}]");
+            }
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        let panel = self.panel;
+        let (board_w, board_h) = (panel.parallel_board_w(), panel.parallel_board_h());
+
+        d.set_color(&crate::color::Color::rgb(20, 60, 30));
+        d.fill_rect(x - PITCH / 2, y + PAR_BOARD_TOP, board_w, board_h - PAR_BOARD_TOP);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x - PITCH / 2, y + PAR_BOARD_TOP, board_w, board_h - PAR_BOARD_TOP);
+
+        let glass_x = x - PITCH / 2 + (board_w - panel.glass_w()) / 2;
+        let lit = self.lit();
+        draw_glass(
+            d,
+            ctx,
+            &self.lcd,
+            panel,
+            Point {
+                x: glass_x,
+                y: y + PAR_GLASS_Y,
+            },
+            lit,
+            lit && self.backlight,
+            self.sim_time,
+        );
+
+        let white = ctx.s.white_color.clone();
+        d.set_font(7.0, false);
+        for (n, label) in PAR_LABELS.iter().enumerate() {
+            let p = self.post_point(n);
+            let c = ctx.voltage_color(self.base.volts[n], hl);
+            d.set_color(&c);
+            d.draw_line(p.x, p.y, p.x, y + PAR_BOARD_TOP + 2);
+            d.set_color(&white);
+            let w = ctx.measure(label, 7.0, false) as i32;
+            d.draw_string(label, p.x - w / 2, y + PAR_BOARD_TOP + 11);
+            crate::elm::draw_post(d, p, &white);
+        }
+        d.set_font(9.0, false);
+        d.draw_string(panel.silkscreen, glass_x, y + board_h - 4);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (the display family's entry points)
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[LCD1602_I2C_DUMP_TYPE, LCD2004_I2C_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[
+    LCD1602_I2C_DUMP_TYPE,
+    LCD2004_I2C_DUMP_TYPE,
+    LCD1602_DUMP_TYPE,
+    LCD2004_DUMP_TYPE,
+];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["Lcd1602I2cElm", "Lcd2004I2cElm"];
+pub const OWNED_CLASSES: &[&str] = &["Lcd1602I2cElm", "Lcd2004I2cElm", "Lcd1602Elm", "Lcd2004Elm"];
 
 /// Does this module build `tint`?
 pub fn is_ported(tint: i32) -> bool {
@@ -1013,7 +1343,11 @@ pub fn is_ported(tint: i32) -> bool {
 
 /// Kind for a type code this module owns.
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
-    PANELS.iter().find(|p| p.dump_type == tint).map(|p| p.kind)
+    PANELS
+        .iter()
+        .chain(PARALLEL_PANELS.iter())
+        .find(|p| p.dump_type == tint)
+        .map(|p| p.kind)
 }
 
 pub fn construct_element(
@@ -1022,8 +1356,11 @@ pub fn construct_element(
     y1: i32,
     _models: &mut ModelStore,
 ) -> Option<Box<dyn Elm>> {
-    let panel = PANELS.iter().find(|p| p.class == name)?;
-    Some(Box::new(LcdI2cElm::new(*panel, x1, y1)))
+    if let Some(panel) = PANELS.iter().find(|p| p.class == name) {
+        return Some(Box::new(LcdI2cElm::new(*panel, x1, y1)));
+    }
+    let panel = PARALLEL_PANELS.iter().find(|p| p.class == name)?;
+    Some(Box::new(LcdParallelElm::new(*panel, x1, y1)))
 }
 
 /// Family entry point for [`crate::elm::registry`].
@@ -1039,8 +1376,11 @@ pub fn create_ce(
     _models: &mut ModelStore,
     _grid_size: i32,
 ) -> Option<Box<dyn Elm>> {
-    let panel = PANELS.iter().find(|p| p.dump_type == tint)?;
-    Some(Box::new(LcdI2cElm::undump(*panel, x1, y1, x2, y2, f, toks)?))
+    if let Some(panel) = PANELS.iter().find(|p| p.dump_type == tint) {
+        return Some(Box::new(LcdI2cElm::undump(*panel, x1, y1, x2, y2, f, toks)?));
+    }
+    let panel = PARALLEL_PANELS.iter().find(|p| p.dump_type == tint)?;
+    Some(Box::new(LcdParallelElm::undump(*panel, x1, y1, x2, y2, f, toks)?))
 }
 
 #[cfg(test)]
@@ -1133,6 +1473,26 @@ mod hd44780_tests {
             vec!["Hello           ", "   World        "]
         );
         assert_eq!(bp.lcd.cursor_at(COLS, LINES), Some((8, 1)));
+    }
+
+    #[test]
+    fn the_parallel_bus_is_a_byte_in_eight_bit_mode_and_a_nibble_in_four() {
+        // What E's falling edge hands the controller from D0..D7. Out of
+        // reset the interface is eight bits wide; `LiquidCrystal`'s 4-bit
+        // wiring leaves D0..D3 low, which is how 0x30/0x20 get through.
+        let mut lcd = Hd44780::default();
+        lcd.latch(false, 0x38); // function set: 8-bit, two lines
+        lcd.latch(false, 0x0C); // display on
+        lcd.latch(true, b'A');
+        assert_eq!(lcd.text(16, 2)[0], "A               ");
+
+        lcd.latch(false, 0x20); // function set: 4-bit, one line (high nibble only)
+        assert!(lcd.four_bit);
+        // From here a byte takes two falling edges, high nibble first; the
+        // low data lines are ignored.
+        lcd.latch(true, 0x4F); // 'B' = 0x42: high nibble 4 (low lines junk)
+        lcd.latch(true, 0x2A); // low nibble 2
+        assert_eq!(lcd.text(16, 2)[0], "AB              ");
     }
 
     /// `LiquidCrystal_I2C::setCursor`'s row offsets: a four-line panel has no
@@ -1356,13 +1716,32 @@ mod element_tests {
         let e = registry::construct_element("Lcd1602I2cElm", 32, 48)
             .expect("the menu entry builds a module");
         assert_eq!(e.kind(), ElmKind::Lcd1602I2c);
-        assert_eq!(OWNED_CLASSES, ["Lcd1602I2cElm", "Lcd2004I2cElm"]);
+        assert_eq!(OWNED_CLASSES, ["Lcd1602I2cElm", "Lcd2004I2cElm", "Lcd1602Elm", "Lcd2004Elm"]);
         // ...and the dump type is what a saved circuit carries.
         assert!(registry::is_ported(LCD1602_I2C_DUMP_TYPE));
         assert_eq!(
             registry::kind_for_type(LCD1602_I2C_DUMP_TYPE),
             Some(ElmKind::Lcd1602I2c)
         );
+    }
+
+    #[test]
+    fn the_parallel_modules_are_their_own_kinds_with_the_header_along_the_top() {
+        for (class, tint, kind, dump) in [
+            ("Lcd1602Elm", LCD1602_DUMP_TYPE, ElmKind::Lcd1602, "224 0 0 256 94 0"),
+            ("Lcd2004Elm", LCD2004_DUMP_TYPE, ElmKind::Lcd2004, "225 0 0 282 134 0"),
+        ] {
+            let e = registry::construct_element(class, 0, 0).expect("constructible");
+            assert_eq!(e.kind(), kind);
+            assert!(registry::is_ported(tint));
+            assert_eq!(registry::kind_for_type(tint), Some(kind));
+            assert!(ALL_KINDS.contains(&kind));
+            assert!(!is_a(kind, ElmKind::ChipElm));
+            assert_eq!(e.post_count(), 16);
+            assert_eq!((e.post(5).x, e.post(5).y), (80, 0), "E");
+            assert_eq!((e.post(15).x, e.post(15).y), (240, 0), "K");
+            assert_eq!(e.dump(), dump);
+        }
     }
 
     #[test]

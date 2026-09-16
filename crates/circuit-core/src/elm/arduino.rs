@@ -465,6 +465,14 @@ impl Elm for ArduinoElm {
         }
     }
 
+    fn start_iteration(&mut self, st: &mut State) {
+        // Every I/O pin's trace is published every step (for whoever watches
+        // it), so a reader can wait for it rather than read the voltage.
+        for &post in &DRIVE_POST[..N_DRIVE - 1] {
+            st.pin_traces.announce(self.base.nodes[post]);
+        }
+    }
+
     fn step_finished(&mut self, st: &mut State) {
         // Where this step's pin traces start: before a reset below, so the
         // pins it releases are part of the span.

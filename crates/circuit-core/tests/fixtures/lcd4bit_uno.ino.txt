@@ -1,0 +1,67 @@
+// A 16x2 LCD in 4-bit wiring driven without a library, the way
+// LiquidCrystal's begin() and write() do it: RS on D12, E on D11, D4..D7 on
+// D5, D4, D3, D2 (the pins the LiquidCrystal examples use), RW tied low.
+//
+// Each nibble goes out as the four data pins, then E low, high for
+// delayMicroseconds(1), low again - a strobe of about a microsecond, far
+// inside one timestep. The panel ends up showing:
+//   line 1: "4-bit, E pulses"
+//   line 2: "of about 1 us"
+const int RS = 12;
+const int E = 11;
+const int DATA[4] = {5, 4, 3, 2};  // D4, D5, D6, D7
+
+void pulseEnable() {
+  digitalWrite(E, LOW);
+  delayMicroseconds(1);
+  digitalWrite(E, HIGH);
+  delayMicroseconds(1);
+  digitalWrite(E, LOW);
+  delayMicroseconds(100);
+}
+
+void write4bits(uint8_t value) {
+  for (int i = 0; i < 4; i++) {
+    digitalWrite(DATA[i], (value >> i) & 1);
+  }
+  pulseEnable();
+}
+
+void send(uint8_t value, bool rs) {
+  digitalWrite(RS, rs);
+  write4bits(value >> 4);
+  write4bits(value);
+}
+
+void print(const char *s) {
+  while (*s) {
+    send(*s++, true);
+  }
+}
+
+void setup() {
+  pinMode(RS, OUTPUT);
+  pinMode(E, OUTPUT);
+  for (int i = 0; i < 4; i++) {
+    pinMode(DATA[i], OUTPUT);
+  }
+  delayMicroseconds(50000);
+  // The datasheet's initialisation by instruction: 0x3 three times, then 0x2.
+  write4bits(0x03);
+  delayMicroseconds(4500);
+  write4bits(0x03);
+  delayMicroseconds(4500);
+  write4bits(0x03);
+  delayMicroseconds(150);
+  write4bits(0x02);
+  send(0x28, false);  // 4-bit, two lines
+  send(0x0C, false);  // display on
+  send(0x01, false);  // clear
+  delayMicroseconds(2000);
+  send(0x06, false);  // entry mode
+  print("4-bit, E pulses");
+  send(0x80 | 0x40, false);  // second line
+  print("of about 1 us");
+}
+
+void loop() {}

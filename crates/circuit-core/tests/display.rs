@@ -425,3 +425,177 @@ fn the_library_reaches_all_four_lines_of_a_20x4_module() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// The parallel-wired modules
+// ---------------------------------------------------------------------------
+
+/// A parallel LCD 16x2 at (0, 0): its sixteen header pins along the top edge
+/// on a 16 pitch in the module's order — VSS, VDD, V0, RS, RW, E, D0..D7,
+/// A, K — with ground and 5 V on the supply and backlight pins, and a logic
+/// input on RS, RW, E and each data line (listed in that order).
+fn parallel_bench(line: &str) -> String {
+    let mut parts = vec![
+        line.to_string(),
+        "g 0 0 0 -16 0".to_string(),
+        "R 16 0 16 -48 0 0 40 5 0 0 0.5".to_string(),
+    ];
+    for x in [48, 64, 80] {
+        parts.push(format!("L {x} 0 {x} -48 0 0 false 5 0"));
+    }
+    for bit in 0..8 {
+        let x = 96 + 16 * bit;
+        parts.push(format!("L {x} 0 {x} -48 0 0 false 5 0"));
+    }
+    parts.push("R 224 0 224 -48 0 0 40 5 0 0 0.5".to_string());
+    parts.push("g 240 0 240 -16 0".to_string());
+    parts.join("\n")
+}
+
+/// Drive the bench's logic inputs the way a sketch drives the pins: RS and
+/// the data lines first, then a pulse on E.
+struct ParallelBus {
+    levels: [bool; 11], // RS, RW, E, D0..D7 in `parallel_bench` order
+}
+
+impl ParallelBus {
+    fn set(&mut self, c: &mut Circuit, input: usize, high: bool) {
+        if self.levels[input] != high {
+            let elm = c.elms(ElmKind::LogicInput)[input];
+            assert!(circuit_core::editor::Editor::toggle_switch(&mut c.sim, elm));
+            c.sim.analyze_circuit();
+            c.run(1);
+            self.levels[input] = high;
+        }
+    }
+
+    fn write(&mut self, c: &mut Circuit, rs: bool, byte: u8) {
+        self.set(c, 0, rs);
+        for bit in 0..8 {
+            self.set(c, 3 + bit, byte & (1 << bit) != 0);
+        }
+        self.set(c, 2, true);
+        self.set(c, 2, false); // the controller latches on E's falling edge
+    }
+}
+
+#[test]
+fn a_parallel_module_latches_the_data_lines_on_es_falling_edge() {
+    let mut c = Circuit::new(&parallel_bench("224 0 0 256 94 0"));
+    assert!(c.sim.bad_connection_list.is_empty(), "{:?}", c.sim.bad_connection_list);
+    c.run(2);
+    let lcd = c.elm(ElmKind::Lcd1602);
+    let mut bus = ParallelBus { levels: [false; 11] };
+
+    // The 8-bit interface it powers up in: function set, display on, clear,
+    // entry mode, then two characters.
+    for cmd in [0x38, 0x0C, 0x01, 0x06] {
+        bus.write(&mut c, false, cmd);
+    }
+    // A rising E with new data on the lines latches nothing yet.
+    bus.set(&mut c, 0, true);
+    for bit in 0..8 {
+        bus.set(&mut c, 3 + bit, b'H' & (1 << bit) != 0);
+    }
+    bus.set(&mut c, 2, true);
+    assert_eq!(panel(&c, lcd)[0], "                ");
+    bus.set(&mut c, 2, false);
+    assert_eq!(panel(&c, lcd)[0], "H               ", "0x48 on the falling edge");
+    bus.write(&mut c, true, b'i');
+    c.assert_clean();
+
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[lcd].get_info(&mut info);
+    assert_eq!(info[0], "LCD 16x2");
+    assert_eq!(info[1], "8-bit interface");
+    assert_eq!(info[2], "backlight on");
+    assert_eq!(panel(&c, lcd), vec!["Hi              ", "                "]);
+}
+
+#[test]
+fn a_parallel_module_with_no_supply_ignores_its_pins() {
+    let unpowered =
+        parallel_bench("224 0 0 256 94 0").replace("R 16 0 16 -48 0 0 40 5 0 0 0.5", "g 16 0 16 -16 0");
+    let mut c = Circuit::new(&unpowered);
+    c.run(2);
+    let lcd = c.elm(ElmKind::Lcd1602);
+    let mut bus = ParallelBus { levels: [false; 11] };
+    for cmd in [0x38, 0x0C] {
+        bus.write(&mut c, false, cmd);
+    }
+    bus.write(&mut c, true, b'H');
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[lcd].get_info(&mut info);
+    assert_eq!(info[2], "unpowered");
+    assert_eq!(panel(&c, lcd)[0], "                ");
+}
+
+/// `lcd4bit_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): the 4-bit protocol written out the way
+/// `LiquidCrystal` sends it, with E strobed high for `delayMicroseconds(1)`.
+const LCD4BIT_HEX: &str = include_str!("fixtures/lcd4bit_uno.hex");
+
+#[test]
+fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
+    // At 8000 cycles a step E is high for a few dozen cycles of each 8000:
+    // the circuit's own voltage never sees it. The module hears every strobe
+    // through the board's pin traces, whichever of the two comes first in the
+    // file. Wired as the LiquidCrystal examples wire it — RS D12, E D11, D4..D7
+    // on D5..D2 — through labelled nets.
+    let img = circuit_core::avr::parse_hex(LCD4BIT_HEX).expect("the fixture parses");
+    let uno = format!(
+        "217 0 0 176 240 0 8000 {} {}",
+        img.start,
+        circuit_core::avr::b64_encode(&img.bytes)
+    );
+    let lcd = "224 -400 0 -144 94 0".to_string();
+    let mut nets = vec![
+        "R 400 0 440 0 0 0 40 5 0 0 0.5".to_string(),
+        "207 400 0 400 16 0 VCC".to_string(),
+        "g 400 64 400 80 0".to_string(),
+        "207 400 64 400 48 0 GND".to_string(),
+    ];
+    for (x, name) in [
+        (-400, "GND"),
+        (-384, "VCC"),
+        (-352, "RS"),
+        (-336, "GND"),
+        (-320, "E"),
+        (-240, "D4"),
+        (-224, "D5"),
+        (-208, "D6"),
+        (-192, "D7"),
+        (-176, "VCC"),
+        (-160, "GND"),
+    ] {
+        nets.push(format!("207 {x} 0 {x} -16 0 {name}"));
+    }
+    for (y, name) in [(48, "D7"), (64, "D6"), (80, "D5"), (96, "D4"), (192, "E"), (208, "RS")] {
+        nets.push(format!("207 0 {y} -16 {y} 0 {name}"));
+    }
+
+    for first_uno in [true, false] {
+        let mut parts = if first_uno {
+            vec![uno.clone(), lcd.clone()]
+        } else {
+            vec![lcd.clone(), uno.clone()]
+        };
+        parts.extend(nets.iter().cloned());
+        let mut c = Circuit::new(&parts.join("\n"));
+        assert!(c.sim.bad_connection_list.is_empty(), "{:?}", c.sim.bad_connection_list);
+        let module = c.elm(ElmKind::Lcd1602);
+
+        // setup() waits 50 ms (100 steps) and needs about 16 more to send
+        // everything.
+        c.run(200);
+        c.assert_clean();
+        let mut info = vec![String::new(); 10];
+        c.sim.elms[module].get_info(&mut info);
+        assert_eq!(info[1], "4-bit interface", "uno first: {first_uno}");
+        assert_eq!(
+            panel(&c, module),
+            vec!["4-bit, E pulses ", "of about 1 us   "],
+            "uno first: {first_uno}"
+        );
+    }
+}

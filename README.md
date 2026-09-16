@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`) and a 10-segment LED bar graph (`221`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`) and parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
@@ -253,6 +253,15 @@ channel's current averaged over the timesteps since the previous frame, so an
 `analogWrite` channel glows dimmer instead of flickering. The original's
 **push switch** (`PushSwitchElm`, a momentary `s` line) is in both front-ends'
 Draw menus; it closes while the mouse holds it and springs back on release.
+
+Three parts read pins faster than a timestep, through the pin traces described
+above: a **74HC595** (`elm/shift.rs`, `222`) that `shiftOut` fills and that
+traces its own serial output so a chain of them works in any placement order,
+a **servo** (`elm/servo.rs`, `223`) that times each pulse to the CPU cycle and
+maps it with the Servo library's 544–2400 µs defaults, and **parallel LCD
+16×2/20×4 modules** (`224`/`225`) that latch the data lines on E's falling edge,
+a strobe of about a microsecond, in 4-bit or 8-bit wiring. Driven by anything
+other than a board they read their pins as voltages, as any other part does.
 
 ## Layout
 

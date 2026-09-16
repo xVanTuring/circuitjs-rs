@@ -27,7 +27,9 @@
 | `elm/arduino.rs` | Arduino Uno（本仓库新增，无 Java 对应） |
 | `elm/display.rs` | I²C 字符液晶屏 16x2 / 20x4（本仓库新增） |
 | `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
+| `elm/shift.rs` | 74HC595 移位寄存器（本仓库新增，读引脚跳变记录） |
+| `elm/servo.rs` | 舵机（本仓库新增，读引脚跳变记录） |
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → display → leds → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → display → leds → shift → servo → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

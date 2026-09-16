@@ -487,6 +487,7 @@ fn a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle() {
     let unwatched = c.node_at(0, 224); // D13
 
     let mut traces: [Vec<PinTrace>; 3] = Default::default();
+    let mut cursors = [0u64; 3];
     let mut clock_high_at_a_step_end = false;
     for _ in 0..60 {
         for n in [data, clock, pulse] {
@@ -494,9 +495,10 @@ fn a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle() {
         }
         c.run(1);
         for (i, n) in [data, clock, pulse].into_iter().enumerate() {
-            traces[i].push(c.sim.st.pin_traces.take(n as i32).expect("a watched pin is traced"));
+            let trace = c.sim.st.pin_traces.read(n as i32, &mut cursors[i]);
+            traces[i].push(trace.expect("a watched pin is traced"));
         }
-        assert!(c.sim.st.pin_traces.take(unwatched as i32).is_none());
+        assert!(c.sim.st.pin_traces.read(unwatched as i32, &mut 0).is_none());
         clock_high_at_a_step_end |= c.v(0, 64) > 2.5;
     }
     c.assert_clean();

@@ -160,6 +160,19 @@ port with no Java source to follow. It is split in two on purpose:
   like the bus, so wiring decides who hears what, and cleared on analysis,
   because node numbers are handed out again.
 
+  The hard part is that element order is arbitrary: `step_finished` runs down
+  the list, so a reader can be a step behind one producer and two behind
+  another (the second 74HC595 of a chain, placed before the first, placed
+  before the board). Three rules keep replay in cycle order regardless.
+  Traces are *read* with a per-reader cursor rather than taken, so a clock line
+  can have many readers. Producers `announce` in `start_iteration`, which runs
+  for every element before any `step_finished`, so a reader knows which inputs
+  will be traced even before the first trace arrives. And `LogicInputs` only
+  releases edges up to the cycle every traced or announced input has reached,
+  holding the rest for a later step — conservative synchronisation, in
+  miniature. Labelled nodes, which join two node numbers through a 0 V source,
+  `join` them into one group so a trace crosses a label as the voltage does.
+
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR
 every pin's direction changes at runtime with `DDRx`. A source count that

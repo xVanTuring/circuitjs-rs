@@ -1,0 +1,23 @@
+// Two 74HC595s in a chain, the classic way to get sixteen outputs from three
+// pins: D11 is the data line into the first chip, whose Q7S feeds the second
+// chip's DS; D12 clocks both shift registers and D8 latches both.
+//
+// Everything happens in setup(), so the outputs' final state is fixed:
+//   the first byte shifted out (0x3C) is pushed on into the second chip,
+//   the second (0xA5) stays in the first,
+// and neither shows until the latch rises at the end.
+const int DATA = 11;
+const int CLOCK = 12;
+const int LATCH = 8;
+
+void setup() {
+  pinMode(DATA, OUTPUT);
+  pinMode(CLOCK, OUTPUT);
+  pinMode(LATCH, OUTPUT);
+  digitalWrite(LATCH, LOW);
+  shiftOut(DATA, CLOCK, MSBFIRST, 0x3C);
+  shiftOut(DATA, CLOCK, MSBFIRST, 0xA5);
+  digitalWrite(LATCH, HIGH);
+}
+
+void loop() {}
