@@ -695,6 +695,15 @@ impl Session {
         }
     }
 
+    /// Load a binary firmware image (an ESP32-C3 `.bin`: the merged flash or
+    /// the application alone) into the element at `i`.
+    pub fn upload_firmware_bin(&mut self, i: usize, bytes: &[u8]) -> Result<(), String> {
+        match self.sim.get_elm_mut(i) {
+            Some(e) => e.load_firmware_bin(bytes),
+            None => Err("no such element".to_string()),
+        }
+    }
+
     /// One line about the element's firmware, or `None` when it runs none.
     pub fn firmware_info(&self, i: usize) -> Option<String> {
         self.sim.get_elm(i)?.firmware_info()
@@ -1799,6 +1808,39 @@ p 48 32 48 48 1 0 0
         let mut plain = session(DIVIDER);
         assert_eq!(plain.take_arduino_serial(0), None);
         assert_eq!(plain.eeprom_hex(0), None);
+    }
+
+    /// `blink_serial.ino` built for the ESP32-C3 (see circuit-core's
+    /// `tests/esp32c3.rs` for how): prints a greeting, then blinks GPIO8.
+    const ESP32C3_BLINK: &[u8] =
+        include_bytes!("../../circuit-core/tests/fixtures/esp32c3/blink_serial.bin");
+
+    #[test]
+    fn an_esp32c3_takes_a_bin_upload_and_prints_to_the_host() {
+        // An empty board at half a millisecond of firmware per step.
+        let mut s = session("226 0 0 144 256 0 80000 -\n");
+        s.set_running(true);
+        let i = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::Esp32c3DevKit)
+            .expect("the board");
+        assert_eq!(s.firmware_info(i), None, "nothing loaded yet");
+
+        assert!(s.upload_firmware_bin(i, b"not an image").is_err());
+        assert_eq!(s.upload_firmware_bin(i, ESP32C3_BLINK), Ok(()));
+        assert!(s.firmware_info(i).is_some());
+        // The Uno's upload path refuses a board that takes binaries.
+        assert!(s.upload_firmware_hex(i, ":00000001FF\n").is_err());
+
+        let mut text = String::new();
+        for _ in 0..400 {
+            s.run(20.0);
+            text.push_str(&s.take_arduino_serial(i).expect("a console"));
+            if text.contains('\n') {
+                break;
+            }
+        }
+        assert!(text.starts_with("hello from esp32-c3\r\n"), "{text:?}");
+        assert!(s.upload_firmware_bin(9999, ESP32C3_BLINK).is_err());
     }
 
     #[test]

@@ -124,6 +124,7 @@ const ZH: Record<string, string> = {
   'no firmware': '未载入固件',
   'Type and press Enter': '输入后回车',
   'Upload a sketch (.hex)': '上传 sketch（.hex）',
+  'Upload firmware (.bin)': '上传固件（.bin）',
   'Select this element': '选中该元件',
 };
 

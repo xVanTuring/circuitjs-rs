@@ -543,6 +543,15 @@ impl Sim {
         self.s.upload_firmware_hex(i, hex).err()
     }
 
+    /// Load a binary firmware image — an ESP32-C3 `.bin`, either the whole
+    /// flash (`.ino.merged.bin`) or the application alone (`.ino.bin`) — into
+    /// the element at `i`. Returns the error to show, or `undefined` on
+    /// success.
+    #[wasm_bindgen(js_name = uploadFirmwareBin)]
+    pub fn upload_firmware_bin(&mut self, i: usize, bytes: &[u8]) -> Option<String> {
+        self.s.upload_firmware_bin(i, bytes).err()
+    }
+
     /// One line about the element's firmware — how many bytes, where they load
     /// and how many cycles have run — or `undefined` when it runs none.
     #[wasm_bindgen(js_name = arduinoFirmware)]

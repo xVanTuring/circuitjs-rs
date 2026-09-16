@@ -105,6 +105,8 @@ export interface SimLike {
   arduinoFirmware?(index: number): string;
   arduinoSerialInput?(index: number, text: string): void;
   uploadArduinoHex?(index: number, hex: string): string;
+  /** The ESP32-C3 board's upload: a `.bin` image, merged flash or application. */
+  uploadFirmwareBin?(index: number, bytes: Uint8Array): string;
   /** Put an element in the selection, as clicking it does. */
   selectElement?(index: number, additive: boolean): void;
 }

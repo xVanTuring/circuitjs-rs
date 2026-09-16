@@ -5,9 +5,10 @@
 /**
  * The serial console for firmware elements.
  *
- * A sketch on the Arduino Uno element talks to the world through USART0, which
- * the core captures: `takeArduinoSerial` hands out what it printed since the
- * last call and `arduinoSerialInput` feeds it what the keyboard typed. Without
+ * A sketch on the Arduino Uno element talks to the world through USART0 (on the
+ * ESP32-C3 board, UART0), which the core captures: `takeArduinoSerial` hands
+ * out what it printed since the last call and `arduinoSerialInput` feeds it
+ * what the keyboard typed. Without
  * this panel those bytes have nowhere to go, which makes every interactive
  * sketch — anything past a blinking LED — unobservable in this front-end.
  *
@@ -32,18 +33,33 @@ const LOG_LIMIT = 8000;
 
 interface Board {
   index: number;
+  /** The element kind: `ArduinoUno` or `Esp32c3DevKit`. */
+  kind: string;
   /** The firmware status line, or '' when the board has none. */
   firmware: string;
   /** What the sketch has printed, oldest first. */
   log: string;
 }
 
-/** The wasm module's optional Arduino surface; absent on an older `pkg/`. */
+/** Element kinds that carry firmware and a console. */
+const BOARD_KINDS = ['ArduinoUno', 'Esp32c3DevKit'];
+
+/** The ESP32-C3 board takes a binary image; the Uno takes Intel HEX. */
+function isBinaryBoard(kind: string): boolean {
+  return kind === 'Esp32c3DevKit';
+}
+
+function boardName(board: Board): string {
+  return `${isBinaryBoard(board.kind) ? 'ESP32-C3' : 'Arduino Uno'} #${board.index}`;
+}
+
+/** The wasm module's optional firmware surface; absent on an older `pkg/`. */
 type ArduinoSim = SimLike & {
   takeArduinoSerial?: (index: number) => string;
   arduinoFirmware?: (index: number) => string;
   arduinoSerialInput?: (index: number, text: string) => void;
   uploadArduinoHex?: (index: number, hex: string) => string | undefined | null;
+  uploadFirmwareBin?: (index: number, bytes: Uint8Array) => string | undefined | null;
 };
 
 /**
@@ -147,16 +163,18 @@ export class SerialConsole {
       } catch {
         continue; // not a well-formed element line: not a board either
       }
-      if (kind !== 'ArduinoUno') continue;
+      if (!BOARD_KINDS.includes(kind)) continue;
       found.push({
         index: i,
+        kind,
         firmware: arduino.arduinoFirmware?.(i) ?? '',
         log: this.boards.find((b) => b.index === i)?.log ?? '',
       });
     }
     this.lastCount = count;
     const same =
-      found.length === this.boards.length && found.every((b, i) => b.index === this.boards[i].index);
+      found.length === this.boards.length &&
+      found.every((b, i) => b.index === this.boards[i].index && b.kind === this.boards[i].kind);
     this.boards = found;
     if (same) {
       // The same boards, in the same places: only their status lines can have
@@ -189,7 +207,7 @@ export class SerialConsole {
     const title = document.createElement('button');
     title.type = 'button';
     title.className = 'console-title';
-    title.textContent = `Arduino Uno #${board.index}`;
+    title.textContent = boardName(board);
     title.title = t('Select this element');
     title.addEventListener('click', () => {
       // The board follows the selection, the way clicking an element does.
@@ -224,10 +242,11 @@ export class SerialConsole {
     const upload = document.createElement('label');
     upload.className = 'console-button';
     upload.textContent = t('Upload');
-    upload.title = t('Upload a sketch (.hex)');
+    const binary = isBinaryBoard(board.kind);
+    upload.title = binary ? t('Upload firmware (.bin)') : t('Upload a sketch (.hex)');
     const file = document.createElement('input');
     file.type = 'file';
-    file.accept = '.hex,.txt';
+    file.accept = binary ? '.bin' : '.hex,.txt';
     file.dataset.testid = 'serial-upload';
     file.addEventListener('change', () => void this.upload(board.index, file));
     upload.appendChild(file);
@@ -259,8 +278,11 @@ export class SerialConsole {
     const file = input.files?.[0];
     input.value = ''; // so picking the same file again still fires
     if (file === undefined) return;
-    const text = await file.text();
-    const error = (this.sim as ArduinoSim).uploadArduinoHex?.(index, text);
+    const sim = this.sim as ArduinoSim;
+    const kind = this.boards.find((b) => b.index === index)?.kind ?? '';
+    const error = isBinaryBoard(kind)
+      ? sim.uploadFirmwareBin?.(index, new Uint8Array(await file.arrayBuffer()))
+      : sim.uploadArduinoHex?.(index, await file.text());
     if (error !== undefined && error !== null && error !== '') {
       this.error(index, String(error));
       return;
