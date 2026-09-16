@@ -37,18 +37,22 @@
 //! the same inputs replay the same instruction sequence everywhere.
 
 mod flash;
+pub mod flash_chip;
 pub mod image;
 pub mod intc;
 mod rom;
 pub mod rtc_cntl;
+pub mod spi_mem;
 pub mod timg;
 pub mod uart;
 pub mod usj;
 
 pub use flash::{Mmu, DEFAULT_FLASH_SIZE, ERASED, MMU_ENTRIES, MMU_INVALID, PAGE_SIZE};
 pub use image::{AppImage, ImageError, Partition, Segment};
+pub use flash_chip::FlashChip;
 pub use intc::Intc;
 pub use rtc_cntl::RtcCntl;
+pub use spi_mem::SpiMem;
 pub use timg::Timg;
 pub use uart::Uart;
 pub use usj::UsbSerialJtag;
@@ -71,6 +75,11 @@ pub const SRAM_SIZE: usize = (SRAM_DBUS_HIGH - SRAM_DBUS_LOW) as usize;
 /// The mask ROM's code window (`SOC_IROM_MASK_LOW/HIGH`).
 pub const ROM_LOW: u32 = 0x4000_0000;
 pub const ROM_HIGH: u32 = 0x4006_0000;
+/// The mask ROM's data window (`SOC_DROM_MASK_LOW/HIGH`). Only the parts the
+/// application reads are filled in (see `rom::seed_rom_data`); the rest
+/// reads as zero.
+pub const ROM_DATA_LOW: u32 = 0x3FF0_0000;
+pub const ROM_DATA_HIGH: u32 = 0x3FF2_0000;
 /// Flash-mapped code (`SOC_IROM_LOW`/`SOC_IROM_HIGH`).
 pub const IROM_LOW: u32 = 0x4200_0000;
 pub const IROM_HIGH: u32 = 0x4280_0000;
@@ -103,6 +112,9 @@ pub enum Halt {
     RomAccessFault { function: u32, addr: u32 },
     /// A software reset found no bootable image in flash.
     BootFailed(ImageError),
+    /// A program function a ROM function called back did not return: the
+    /// ROM function and the callback.
+    CallbackRunaway { function: u32, callback: u32 },
 }
 
 impl std::fmt::Display for Halt {
@@ -113,6 +125,10 @@ impl std::fmt::Display for Halt {
                 write!(f, "ROM function {function:#010x} faulted at {addr:#010x}")
             }
             Halt::BootFailed(e) => write!(f, "reset, and flash no longer boots: {e}"),
+            Halt::CallbackRunaway { function, callback } => write!(
+                f,
+                "ROM function {function:#010x} called {callback:#010x}, which never returned"
+            ),
         }
     }
 }
@@ -130,9 +146,13 @@ pub struct Unmodelled {
 pub struct SocBus {
     sram: Vec<u8>,
     rtc_ram: Vec<u8>,
+    rom_data: Vec<u8>,
     flash: Vec<u8>,
+    pub flash_chip: FlashChip,
     pub mmu: Mmu,
     pub intc: Intc,
+    /// SPI0 (the cache's controller) and SPI1 (software's flash access).
+    pub spi_mem: [SpiMem; 2],
     pub rtc: RtcCntl,
     pub timg: [Timg; 2],
     pub uart: [Uart; 2],
@@ -187,9 +207,12 @@ impl SocBus {
         SocBus {
             sram: vec![0; SRAM_SIZE],
             rtc_ram: vec![0; (RTC_RAM_HIGH - RTC_RAM_LOW) as usize],
+            rom_data: vec![0; (ROM_DATA_HIGH - ROM_DATA_LOW) as usize],
             flash: vec![ERASED; DEFAULT_FLASH_SIZE],
+            flash_chip: FlashChip::default(),
             mmu: Mmu::default(),
             intc: Intc::default(),
+            spi_mem: [SpiMem::spi0(), SpiMem::spi1()],
             rtc: RtcCntl::default(),
             timg: [Timg::default(), Timg::default()],
             uart: [Uart::rom_console(), Uart::default()],
@@ -300,6 +323,8 @@ impl SocBus {
             uart::UART0_BASE => self.uart[0].read(off),
             uart::UART1_BASE => self.uart[1].read(off),
             usj::BASE => self.usj.read(off),
+            spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
+            spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => Some(self.mmu.entry((off / 4) as usize)),
             _ => None,
         };
@@ -327,6 +352,8 @@ impl SocBus {
             uart::UART0_BASE => self.uart[0].write(off, v, now),
             uart::UART1_BASE => self.uart[1].write(off, v, now),
             usj::BASE => self.usj.write(off, v),
+            spi_mem::SPI0_BASE => self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash),
+            spi_mem::SPI1_BASE => self.spi_mem[1].write(off, v, &mut self.flash_chip, &mut self.flash),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => {
                 self.mmu.set_entry((off / 4) as usize, v);
                 true
@@ -382,6 +409,9 @@ impl Bus for SocBus {
         }
         if (RTC_RAM_LOW..RTC_RAM_HIGH - (width as u32 - 1)).contains(&addr) {
             return Ok(le_get(&self.rtc_ram, (addr - RTC_RAM_LOW) as usize, width));
+        }
+        if (ROM_DATA_LOW..ROM_DATA_HIGH - (width as u32 - 1)).contains(&addr) {
+            return Ok(le_get(&self.rom_data, (addr - ROM_DATA_LOW) as usize, width));
         }
         if (PERIPH_LOW..PERIPH_HIGH).contains(&addr) {
             return Ok(self.mmio_read(addr, width));
@@ -479,6 +509,9 @@ impl Esp32c3 {
         let old = std::mem::replace(&mut self.bus, SocBus::new());
         self.bus.now = old.now;
         self.bus.flash = old.flash;
+        // The flash chip is a separate part: its non-volatile status bits
+        // survive, as its contents do.
+        self.bus.flash_chip = old.flash_chip;
         self.bus.console = old.console;
         if retain_rtc {
             self.bus.rtc_ram = old.rtc_ram;
@@ -509,6 +542,7 @@ impl Esp32c3 {
                     .map_err(|_| ImageError::Truncated)?;
             }
         }
+        self.seed_rom_data();
         self.hart.pc = app.entry;
         self.hart.set_x(2, ROM_STACK_START);
         Ok(app)

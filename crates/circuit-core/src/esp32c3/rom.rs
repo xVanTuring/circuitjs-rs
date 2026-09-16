@@ -68,6 +68,7 @@ pub const STRCAT: u32 = 0x4000_03D8;
 pub const STRCHR: u32 = 0x4000_03E0;
 pub const STRLCPY: u32 = 0x4000_03F0;
 pub const DIV: u32 = 0x4000_0428;
+pub const QSORT: u32 = 0x4000_0434;
 pub const ITOA: u32 = 0x4000_0448;
 // esp32c3.rom.newlib.ld
 pub const STRTOUL: u32 = 0x4000_0458;
@@ -132,6 +133,35 @@ const ANALOG_DONE: [((u8, u8, u8), u8); 2] = [((0x61, 0, 3), 0x09), ((0x66, 0, 8
 /// The flat cost of a call, before any per-byte work.
 const CALL_TICKS: u64 = 16;
 
+// ROM variables in the ROM's own RAM (esp32c3.rom.ld), which the ROM fills
+// in while it boots and the application reads.
+/// `esp_rom_spiflash_legacy_data_t *rom_spiflash_legacy_data`.
+pub const ROM_SPIFLASH_LEGACY_DATA: u32 = 0x3FCD_FFF0;
+/// `g_usb_print` and `g_uart_print`: which consoles the ROM prints to.
+pub const G_USB_PRINT: u32 = 0x3FCD_FFD0;
+pub const G_UART_PRINT: u32 = 0x3FCD_FFD1;
+/// Where the model keeps the structure `rom_spiflash_legacy_data` points
+/// at: ROM-owned RAM (above the application's DRAM, `memory.ld`) that no
+/// ROM symbol claims.
+pub const LEGACY_DATA_AT: u32 = 0x3FCD_FE00;
+/// `const ets_rom_layout_t *ets_rom_layout_p`, in the ROM's data window, and
+/// where the model puts the table.
+pub const ETS_ROM_LAYOUT_P: u32 = 0x3FF1_FFFC;
+pub const ROM_LAYOUT_AT: u32 = 0x3FF1_F000;
+/// Where the ROM's reserved RAM begins: the application's DRAM ends there
+/// (`dram0_0_seg` in `memory.ld` stops at 0x403C_E710 on the instruction
+/// bus, 0x3FCC_E710 on the data bus).
+pub const ROM_RESERVED_START: u32 = 0x3FCC_E710;
+/// The ROM's stack: `SOC_ROM_STACK_START` less `SOC_ROM_STACK_SIZE`.
+pub const ROM_STACK_BOTTOM: u32 = 0x3FCD_C710;
+
+/// A return address in the ROM window that no ROM function occupies: a
+/// program function called back from a ROM function (`qsort`'s comparator)
+/// returns here, and the model takes over again.
+pub const CALLBACK_RETURN: u32 = 0x4005_FFF0;
+/// Instructions a callback may run before the model gives up on it.
+const CALLBACK_LIMIT: u64 = 10_000_000;
+
 const A0: usize = 10;
 const RA: usize = 1;
 const SP: usize = 2;
@@ -142,6 +172,57 @@ fn is_space(c: u8) -> bool {
 }
 
 impl Esp32c3 {
+    /// Fill in the ROM variables the ROM and the second-stage bootloader
+    /// leave for the application.
+    ///
+    /// `rom_spiflash_legacy_data` points at the flash parameters
+    /// (`esp_rom_spiflash.h`): `esp_rom_spiflash_chip_t` — device ID
+    /// (manufacturer << 16 | type << 8 | capacity, as
+    /// `bootloader_read_flash_id` assembles it), chip size, 64 KiB block,
+    /// 4 KiB sector, 256-byte page, status mask 0xFFFF — then the three
+    /// `dummy_len_plus` bytes (no extra dummy cycles) and `sig_matrix`.
+    pub(super) fn seed_rom_data(&mut self) {
+        let [mfr, kind, cap] = flash_chip::JEDEC_ID;
+        let device_id = (mfr as u32) << 16 | (kind as u32) << 8 | cap as u32;
+        let chip = [
+            device_id,
+            self.bus.flash.len() as u32,
+            0x1_0000,
+            0x1000,
+            0x100,
+            0xFFFF,
+        ];
+        let at = LEGACY_DATA_AT;
+        for (i, v) in chip.iter().enumerate() {
+            let _ = self.bus.write(at + 4 * i as u32, Width::Word, *v);
+        }
+        let _ = self.bus.write(at + 24, Width::Word, 0);
+        let _ = self.bus.write(ROM_SPIFLASH_LEGACY_DATA, Width::Word, at);
+        let _ = self.bus.write(G_USB_PRINT, Width::Byte, 1);
+        let _ = self.bus.write(G_UART_PRINT, Width::Byte, 1);
+
+        // `ets_rom_layout_t` (`rom/rom_layout.h`) starts with the shared
+        // stack area, the start of the ROM's reserved RAM, and the stack's
+        // sentry and top for each core; the heap only reads the second.
+        let layout = [
+            ROM_STACK_BOTTOM,
+            ROM_RESERVED_START,
+            ROM_STACK_BOTTOM,
+            ROM_STACK_START,
+            ROM_STACK_BOTTOM,
+            ROM_STACK_START,
+        ];
+        let rom = &mut self.bus.rom_data;
+        let put = |rom: &mut Vec<u8>, addr: u32, v: u32| {
+            let off = (addr - ROM_DATA_LOW) as usize;
+            rom[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        for (i, v) in layout.iter().enumerate() {
+            put(rom, ROM_LAYOUT_AT + 4 * i as u32, *v);
+        }
+        put(rom, ETS_ROM_LAYOUT_P, ROM_LAYOUT_AT);
+    }
+
     /// Carry out the ROM function at `addr` and return to `ra`, or halt.
     pub(super) fn rom_call(&mut self, addr: u32) {
         if addr == SOFTWARE_RESET || addr == SOFTWARE_RESET_CPU {
@@ -474,6 +555,7 @@ impl Esp32c3 {
                 }
             }
             STRTOUL => return self.rom_strtoul(),
+            QSORT => return self.rom_qsort(),
             ASHLDI3 => {
                 let v = self.arg64(0) << (self.arg(2) & 63);
                 self.ret64(v);
@@ -544,6 +626,94 @@ impl Esp32c3 {
             _ => return Err(Halt::UnimplementedRom(addr)),
         }
         Ok(CALL_TICKS)
+    }
+
+    /// Call the program's function at `func` with `args` in a0.., as a ROM
+    /// function calling back would, and return its a0. The hart's registers
+    /// and `pc` are put back afterwards, so the ROM function in progress is
+    /// undisturbed. The callback runs with interrupts held off — it is a
+    /// short helper like a comparator — and it may call the ROM in turn.
+    fn call_guest(&mut self, function: u32, func: u32, args: &[u32]) -> Result<u32, Halt> {
+        let saved: Vec<u32> = (0..32).map(|i| self.hart.x(i)).collect();
+        let saved_pc = self.hart.pc;
+        for (i, a) in args.iter().enumerate() {
+            self.hart.set_x(A0 + i, *a);
+        }
+        self.hart.set_x(RA, CALLBACK_RETURN);
+        self.hart.pc = func;
+        let mut steps = 0;
+        while self.hart.pc != CALLBACK_RETURN {
+            if self.halt.is_some() {
+                return Err(self.halt.take().unwrap_or(Halt::UnimplementedRom(func)));
+            }
+            if steps >= CALLBACK_LIMIT {
+                return Err(Halt::CallbackRunaway {
+                    function,
+                    callback: func,
+                });
+            }
+            steps += 1;
+            if self.bus.now >= self.bus.next_event {
+                self.bus.service();
+            }
+            let pc = self.hart.pc;
+            if (ROM_LOW..ROM_HIGH).contains(&pc) {
+                self.rom_call(pc);
+            } else {
+                self.hart.step(&mut self.bus);
+                self.bus.now += 1;
+            }
+        }
+        let result = self.hart.x(A0);
+        for (i, v) in saved.iter().enumerate() {
+            self.hart.set_x(i, *v);
+        }
+        self.hart.pc = saved_pc;
+        Ok(result)
+    }
+
+    /// `void qsort(void *base, size_t nmemb, size_t size, int (*compar)(const
+    /// void *, const void *))`, as a binary insertion sort. The order of
+    /// elements that compare equal may differ from newlib's quicksort;
+    /// nothing else can, since `qsort` promises nothing about them.
+    fn rom_qsort(&mut self) -> Result<u64, Halt> {
+        let f = QSORT;
+        let (base, n, size, compar) = (self.arg(0), self.arg(1), self.arg(2), self.arg(3));
+        if n < 2 || size == 0 {
+            return Ok(CALL_TICKS);
+        }
+        let elem = |i: u32| base.wrapping_add(i * size);
+        let mut tmp = vec![0u8; size as usize];
+        for i in 1..n {
+            // Find where element i goes among 0..i.
+            let (mut lo, mut hi) = (0u32, i);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let c = self.call_guest(f, compar, &[elem(i), elem(mid)])? as i32;
+                if c < 0 {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            if lo == i {
+                continue;
+            }
+            for (k, t) in tmp.iter_mut().enumerate() {
+                *t = self.peek8(f, elem(i) + k as u32)?;
+            }
+            // Shift lo..i up by one element, from the top down.
+            let mut at = elem(i) + size - 1;
+            while at >= elem(lo) + size {
+                let b = self.peek8(f, at - size)?;
+                self.poke8(f, at, b)?;
+                at -= 1;
+            }
+            for (k, t) in tmp.iter().enumerate() {
+                self.poke8(f, elem(lo) + k as u32, *t)?;
+            }
+        }
+        Ok(CALL_TICKS + (n * size) as u64)
     }
 
     fn double(&self, i: usize) -> f64 {
@@ -1343,6 +1513,58 @@ mod tests {
         // A constant input (past the last pad) does not go through the matrix.
         call(&mut soc, GPIO_MATRIX_IN, &[0x1F, 7, 0]);
         assert_eq!(rd(&mut soc, GPIO_FUNC0_IN_SEL_CFG + 4 * 7), 0x1F);
+    }
+
+    #[test]
+    fn qsort_calls_the_programs_comparator_and_leaves_the_caller_intact() {
+        use crate::rv32::testutil::{jalr, load, op};
+        let mut soc = chip();
+        // int cmp(const void *a, const void *b) { return *(u32 *)a - *(u32 *)b; }
+        let cmp = 0x4038_0000;
+        let code = [
+            load(2, 5, 10, 0),   // lw  t0, 0(a0)
+            load(2, 6, 11, 0),   // lw  t1, 0(a1)
+            op(0x20, 0, 10, 5, 6), // sub a0, t0, t1
+            jalr(0, 1, 0),       // ret
+        ];
+        for (i, w) in code.iter().enumerate() {
+            soc.bus.write(cmp + 4 * i as u32, Width::Word, *w).unwrap();
+        }
+        let values = [5u32, 3, 9, 1, 3, 7];
+        for (i, v) in values.iter().enumerate() {
+            soc.bus.write(BUF + 4 * i as u32, Width::Word, *v).unwrap();
+        }
+        soc.hart.set_x(8, 0xABCD); // s0, which the caller expects back
+        call(&mut soc, QSORT, &[BUF, values.len() as u32, 4, cmp]);
+        let sorted: Vec<u32> = (0..values.len() as u32)
+            .map(|i| soc.bus.read(BUF + 4 * i, Width::Word).unwrap())
+            .collect();
+        assert_eq!(sorted, [1, 3, 3, 5, 7, 9]);
+        assert_eq!(soc.hart.x(8), 0xABCD);
+        assert!(soc.bus.now > 0, "the comparator's instructions took time");
+    }
+
+    #[test]
+    fn a_callback_that_never_returns_halts() {
+        use crate::rv32::testutil::jal;
+        let mut soc = chip();
+        let spin = 0x4038_0000;
+        soc.bus.write(spin, Width::Word, jal(0, 0)).unwrap();
+        for i in 0..2u32 {
+            soc.bus.write(BUF + 4 * i, Width::Word, 2 - i).unwrap();
+        }
+        soc.hart.set_x(A0, BUF);
+        soc.hart.set_x(A0 + 1, 2);
+        soc.hart.set_x(A0 + 2, 4);
+        soc.hart.set_x(A0 + 3, spin);
+        soc.rom_call(QSORT);
+        assert_eq!(
+            soc.halt(),
+            Some(&Halt::CallbackRunaway {
+                function: QSORT,
+                callback: spin
+            })
+        );
     }
 
     #[test]
