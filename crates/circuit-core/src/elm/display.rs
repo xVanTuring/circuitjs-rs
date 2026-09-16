@@ -232,13 +232,18 @@ impl Hd44780 {
 
     /// What the panel shows: `cols` × `lines` characters, taking the display
     /// shift into account.
+    ///
+    /// The controller has two 40-character lines however many the glass has.
+    /// A four-line panel shows each of them twice over: its lines three and
+    /// four are the continuation of lines one and two, `cols` characters on.
     pub fn visible(&self, cols: usize, lines: usize) -> Vec<Vec<u8>> {
         (0..lines)
             .map(|row| {
-                let base = if row == 0 { 0u8 } else { LINE2_BASE };
+                let base = if row % 2 == 0 { 0u8 } else { LINE2_BASE };
+                let start = (row / 2) * cols;
                 (0..cols)
                     .map(|col| {
-                        let offset = (self.shift as usize + col) % 40;
+                        let offset = (self.shift as usize + start + col) % 40;
                         let addr = base + offset as u8;
                         ddram_index(addr).map_or(b' ', |i| self.ddram[i])
                     })
@@ -294,18 +299,18 @@ impl Hd44780 {
         if self.ac_cgram {
             return None;
         }
-        let (row, offset) = if self.ac <= LINE1_END {
+        let (line, offset) = if self.ac <= LINE1_END {
             (0usize, self.ac as usize)
         } else if (LINE2_BASE..=LINE2_END).contains(&self.ac) {
             (1usize, (self.ac - LINE2_BASE) as usize)
         } else {
             return None;
         };
-        if row >= lines {
-            return None;
-        }
-        let col = (offset + 40 - self.shift as usize) % 40;
-        (col < cols).then_some((col, row))
+        // Where on its 40-character line the counter sits, as the window
+        // sees it; past `cols` that is the panel's next row but one.
+        let along = (offset + 40 - self.shift as usize) % 40;
+        let row = line + 2 * (along / cols);
+        (row < lines).then_some((along % cols, row))
     }
 
     /// Power-on reset, for the element's own reset.
@@ -532,6 +537,7 @@ fn font_rows(code: u8) -> [u8; CELL_H] {
 /// Free on both sides: Java's dump types stop at 216 in this range, and 217
 /// is this port's Arduino Uno. New displays continue from here.
 pub const LCD1602_I2C_DUMP_TYPE: i32 = 218;
+pub const LCD2004_I2C_DUMP_TYPE: i32 = 219;
 
 /// Posts, in the order the module's header pins run: GND, VCC, SDA, SCL.
 const LCD_POSTS: usize = 4;
@@ -541,8 +547,56 @@ const POST_SDA: usize = 2;
 const POST_SCL: usize = 3;
 const POST_LABELS: [&str; LCD_POSTS] = ["GND", "VCC", "SDA", "SCL"];
 
-const COLS: usize = 16;
-const LINES: usize = 2;
+/// Which character LCD module an element is. The two sold on I²C backpacks
+/// differ only in their glass: the controller, the backpack, the header and
+/// the library are the same, so one element serves both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LcdPanel {
+    pub cols: usize,
+    pub lines: usize,
+    dump_type: i32,
+    kind: ElmKind,
+    class: &'static str,
+    title: &'static str,
+    silkscreen: &'static str,
+}
+
+pub const LCD1602: LcdPanel = LcdPanel {
+    cols: 16,
+    lines: 2,
+    dump_type: LCD1602_I2C_DUMP_TYPE,
+    kind: ElmKind::Lcd1602I2c,
+    class: "Lcd1602I2cElm",
+    title: "LCD 16x2 (I2C)",
+    silkscreen: "LCD1602 I2C",
+};
+
+pub const LCD2004: LcdPanel = LcdPanel {
+    cols: 20,
+    lines: 4,
+    dump_type: LCD2004_I2C_DUMP_TYPE,
+    kind: ElmKind::Lcd2004I2c,
+    class: "Lcd2004I2cElm",
+    title: "LCD 20x4 (I2C)",
+    silkscreen: "LCD2004 I2C",
+};
+
+const PANELS: [LcdPanel; 2] = [LCD1602, LCD2004];
+
+impl LcdPanel {
+    fn glass_w(&self) -> i32 {
+        self.cols as i32 * CELL_PITCH_X + 10
+    }
+    fn glass_h(&self) -> i32 {
+        self.lines as i32 * CELL_PITCH_Y + 10
+    }
+    fn board_w(&self) -> i32 {
+        GLASS_X + self.glass_w() + 16
+    }
+    fn board_h(&self) -> i32 {
+        GLASS_Y + self.glass_h() + 16
+    }
+}
 
 /// Geometry, in circuit units. One LCD pixel is drawn `DOT` units square with
 /// a one-unit gap, which is what makes the character cells read as a dot
@@ -555,10 +609,6 @@ const CELL_PITCH_Y: i32 = (CELL_H as i32) * DOT + DOT * 2;
 /// it, so nothing is drawn over the display itself.
 const GLASS_X: i32 = 44;
 const GLASS_Y: i32 = 20;
-const GLASS_W: i32 = COLS as i32 * CELL_PITCH_X + 10;
-const GLASS_H: i32 = LINES as i32 * CELL_PITCH_Y + 10;
-const BOARD_W: i32 = GLASS_X + GLASS_W + 16;
-const BOARD_H: i32 = GLASS_Y + GLASS_H + 16;
 const PITCH: i32 = 16;
 
 /// What the module draws from the supply before it will run. A real one takes
@@ -573,13 +623,15 @@ const SUPPLY_MIN_V: f64 = 3.0;
 /// an unwired module does not leave its two posts floating.
 const INPUT_R: f64 = 1e8;
 
-/// A 16×2 character LCD on a PCF8574 backpack — the "LCD 1602 I2C" module.
+/// A character LCD on a PCF8574 backpack — the "LCD 1602 I2C" module, or its
+/// 20×4 sibling "LCD 2004 I2C".
 ///
 /// Four wires: power, ground, and the two bus lines. Everything the sketch
 /// sends arrives as I²C traffic through [`crate::i2c`]; the backpack turns
 /// each byte into a port state, and E's falling edge clocks nibbles into the
 /// [`Hd44780`] behind it.
-pub struct Lcd1602I2cElm {
+pub struct LcdI2cElm {
+    panel: LcdPanel,
     base: Base,
     bp: Backpack,
     /// The address the backpack answers to: 0x27 for a PCF8574, 0x3F for a
@@ -596,9 +648,10 @@ pub struct Lcd1602I2cElm {
     sim_time: f64,
 }
 
-impl Lcd1602I2cElm {
-    pub fn new(x: i32, y: i32) -> Self {
-        let mut e = Lcd1602I2cElm {
+impl LcdI2cElm {
+    pub fn new(panel: LcdPanel, x: i32, y: i32) -> Self {
+        let mut e = LcdI2cElm {
+            panel,
             base: Base::at(x, y),
             bp: Backpack::default(),
             addr: ADDR_PCF8574,
@@ -611,8 +664,18 @@ impl Lcd1602I2cElm {
         e
     }
 
-    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
-        let mut e = Lcd1602I2cElm {
+    #[allow(clippy::too_many_arguments)] // the panel, then the usual undump list
+    pub fn undump(
+        panel: LcdPanel,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        toks: &mut Tokens,
+    ) -> Option<Self> {
+        let mut e = LcdI2cElm {
+            panel,
             base: Base::at_points(x1, y1, x2, y2, f),
             bp: Backpack::default(),
             addr: ADDR_PCF8574,
@@ -633,7 +696,11 @@ impl Lcd1602I2cElm {
 
     /// The panel's text, for tests and the info panel.
     pub fn text(&self) -> Vec<String> {
-        self.bp.lcd.text(COLS, LINES)
+        self.bp.lcd.text(self.panel.cols, self.panel.lines)
+    }
+
+    pub fn panel(&self) -> LcdPanel {
+        self.panel
     }
 
     /// The controller behind the backpack, for tests.
@@ -671,9 +738,9 @@ impl Lcd1602I2cElm {
 /// so a run that carried on into the next character would paint the gap —
 /// and the first version, which did, also sized the run by counting dots
 /// rather than measuring distance, which shifted every dot after the jump.
-fn dot_runs(lcd: &Hd44780, ox: i32, oy: i32) -> Vec<(i32, i32, i32, i32)> {
+fn dot_runs(lcd: &Hd44780, panel: LcdPanel, ox: i32, oy: i32) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
-    for (line, row) in lcd.visible(COLS, LINES).iter().enumerate() {
+    for (line, row) in lcd.visible(panel.cols, panel.lines).iter().enumerate() {
         let cy = oy + line as i32 * CELL_PITCH_Y;
         for (col, &code) in row.iter().enumerate() {
             let cx = ox + col as i32 * CELL_PITCH_X;
@@ -699,7 +766,7 @@ fn dot_runs(lcd: &Hd44780, ox: i32, oy: i32) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
-impl Elm for Lcd1602I2cElm {
+impl Elm for LcdI2cElm {
     fn base(&self) -> &Base {
         &self.base
     }
@@ -707,10 +774,10 @@ impl Elm for Lcd1602I2cElm {
         &mut self.base
     }
     fn kind(&self) -> ElmKind {
-        ElmKind::Lcd1602I2c
+        self.panel.kind
     }
     fn dump_type(&self) -> i32 {
-        LCD1602_I2C_DUMP_TYPE
+        self.panel.dump_type
     }
     fn dump(&self) -> String {
         format!("{} {}", self.dump_base(), self.addr)
@@ -729,9 +796,10 @@ impl Elm for Lcd1602I2cElm {
         let y = self.base.y;
         self.base.point1 = self.post_point(0);
         self.base.point2 = self.post_point(LCD_POSTS - 1);
-        self.base.x2 = x + BOARD_W;
-        self.base.y2 = y + BOARD_H;
-        self.set_bbox(x, y, x + BOARD_W, y + BOARD_H);
+        let (w, h) = (self.panel.board_w(), self.panel.board_h());
+        self.base.x2 = x + w;
+        self.base.y2 = y + h;
+        self.set_bbox(x, y, x + w, y + h);
     }
 
     fn get_current_into_node(&self, _n: usize) -> f64 {
@@ -796,7 +864,7 @@ impl Elm for Lcd1602I2cElm {
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
-        arr[0] = "LCD 16x2 (I2C)".to_string();
+        arr[0] = self.panel.title.to_string();
         arr[1] = format!("address {:#04x}", self.addr);
         arr[2] = if !self.powered {
             "unpowered".to_string()
@@ -805,9 +873,11 @@ impl Elm for Lcd1602I2cElm {
         } else {
             format!("backlight {}", if self.backlight() { "on" } else { "off" })
         };
-        let text = self.text();
-        arr[3] = format!("[{}]", text[0]);
-        arr[4] = format!("[{}]", text[1]);
+        for (i, line) in self.text().iter().enumerate() {
+            if let Some(slot) = arr.get_mut(3 + i) {
+                *slot = format!("[{line}]");
+            }
+        }
     }
 
     fn edit_info(&self, n: usize) -> Option<EditInfo> {
@@ -840,17 +910,20 @@ impl Elm for Lcd1602I2cElm {
         let hl = ctx.needs_highlight(self.base.selected);
         let x = self.base.x;
         let y = self.base.y;
+        let panel = self.panel;
+        let (board_w, board_h) = (panel.board_w(), panel.board_h());
+        let (glass_w, glass_h) = (panel.glass_w(), panel.glass_h());
 
         // The module's PCB.
         d.set_color(&crate::color::Color::rgb(20, 60, 30));
-        d.fill_rect(x + PITCH / 2, y, BOARD_W - PITCH / 2, BOARD_H);
+        d.fill_rect(x + PITCH / 2, y, board_w - PITCH / 2, board_h);
         let edge = if hl {
             ctx.s.select_color.clone()
         } else {
             ctx.s.light_gray_color.clone()
         };
         d.set_color(&edge);
-        d.draw_rect(x + PITCH / 2, y, BOARD_W - PITCH / 2, BOARD_H);
+        d.draw_rect(x + PITCH / 2, y, board_w - PITCH / 2, board_h);
 
         // The glass. Lit it is the familiar blue-with-backlight; dark it is
         // the grey of a panel with no supply.
@@ -871,25 +944,25 @@ impl Elm for Lcd1602I2cElm {
             )
         };
         d.set_color(&glass);
-        d.fill_rect(x + GLASS_X, y + GLASS_Y, GLASS_W, GLASS_H);
+        d.fill_rect(x + GLASS_X, y + GLASS_Y, glass_w, glass_h);
         d.set_color(&ctx.s.light_gray_color.clone());
-        d.draw_rect(x + GLASS_X, y + GLASS_Y, GLASS_W, GLASS_H);
+        d.draw_rect(x + GLASS_X, y + GLASS_Y, glass_w, glass_h);
 
         if self.lit() {
             d.set_color(&ink);
             // Centre the character block in the glass. Its real height is one
             // pitch per line minus the trailing row gap, so splitting the
             // leftover evenly is not the same as the horizontal inset.
-            let block_h = LINES as i32 * CELL_PITCH_Y - DOT * 2;
+            let block_h = panel.lines as i32 * CELL_PITCH_Y - DOT * 2;
             let ox = x + GLASS_X + 5;
-            let oy = y + GLASS_Y + (GLASS_H - block_h) / 2;
-            for (rx, ry, rw, rh) in dot_runs(&self.bp.lcd, ox, oy) {
+            let oy = y + GLASS_Y + (glass_h - block_h) / 2;
+            for (rx, ry, rw, rh) in dot_runs(&self.bp.lcd, panel, ox, oy) {
                 d.fill_rect(rx, ry, rw, rh);
             }
             // The cursor, drawn the way the controller shows it: an underline
             // on the eighth row, and the block that alternates with it when
             // blinking. Blink phase follows simulation time, not wall clock.
-            if let Some((col, line)) = self.bp.lcd.cursor_at(COLS, LINES) {
+            if let Some((col, line)) = self.bp.lcd.cursor_at(panel.cols, panel.lines) {
                 let cx = ox + col as i32 * CELL_PITCH_X;
                 let cy = oy + line as i32 * CELL_PITCH_Y;
                 if self.bp.lcd.cursor_on() {
@@ -919,7 +992,7 @@ impl Elm for Lcd1602I2cElm {
         // The module's name, along the bottom edge where the real one has its
         // silkscreen.
         d.set_font(9.0, false);
-        d.draw_string("LCD1602 I2C", x + GLASS_X, y + BOARD_H - 4);
+        d.draw_string(panel.silkscreen, x + GLASS_X, y + board_h - 4);
     }
 }
 
@@ -928,10 +1001,10 @@ impl Elm for Lcd1602I2cElm {
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[LCD1602_I2C_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[LCD1602_I2C_DUMP_TYPE, LCD2004_I2C_DUMP_TYPE];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["Lcd1602I2cElm"];
+pub const OWNED_CLASSES: &[&str] = &["Lcd1602I2cElm", "Lcd2004I2cElm"];
 
 /// Does this module build `tint`?
 pub fn is_ported(tint: i32) -> bool {
@@ -940,7 +1013,7 @@ pub fn is_ported(tint: i32) -> bool {
 
 /// Kind for a type code this module owns.
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
-    (tint == LCD1602_I2C_DUMP_TYPE).then_some(ElmKind::Lcd1602I2c)
+    PANELS.iter().find(|p| p.dump_type == tint).map(|p| p.kind)
 }
 
 pub fn construct_element(
@@ -949,10 +1022,8 @@ pub fn construct_element(
     y1: i32,
     _models: &mut ModelStore,
 ) -> Option<Box<dyn Elm>> {
-    if name != "Lcd1602I2cElm" {
-        return None;
-    }
-    Some(Box::new(Lcd1602I2cElm::new(x1, y1)))
+    let panel = PANELS.iter().find(|p| p.class == name)?;
+    Some(Box::new(LcdI2cElm::new(*panel, x1, y1)))
 }
 
 /// Family entry point for [`crate::elm::registry`].
@@ -968,10 +1039,8 @@ pub fn create_ce(
     _models: &mut ModelStore,
     _grid_size: i32,
 ) -> Option<Box<dyn Elm>> {
-    if tint != LCD1602_I2C_DUMP_TYPE {
-        return None;
-    }
-    Some(Box::new(Lcd1602I2cElm::undump(x1, y1, x2, y2, f, toks)?))
+    let panel = PANELS.iter().find(|p| p.dump_type == tint)?;
+    Some(Box::new(LcdI2cElm::undump(*panel, x1, y1, x2, y2, f, toks)?))
 }
 
 #[cfg(test)]
@@ -1064,6 +1133,66 @@ mod hd44780_tests {
             vec!["Hello           ", "   World        "]
         );
         assert_eq!(bp.lcd.cursor_at(COLS, LINES), Some((8, 1)));
+    }
+
+    /// `LiquidCrystal_I2C::setCursor`'s row offsets: a four-line panel has no
+    /// memory of its own for lines three and four, which are the far halves
+    /// of lines one and two.
+    const ROW_OFFSETS: [u8; 4] = [0x00, 0x40, 0x14, 0x54];
+
+    fn pad(s: &str, width: usize) -> String {
+        format!("{s:<width$}")
+    }
+
+    #[test]
+    fn a_four_line_panel_shows_the_far_halves_of_lines_one_and_two() {
+        let mut bp = Backpack::default();
+        begin(&mut bp);
+        for (row, text) in ["one", "two", "three", "four"].iter().enumerate() {
+            send(&mut bp, 0x80 | ROW_OFFSETS[row], false);
+            print(&mut bp, text);
+        }
+        assert_eq!(
+            bp.lcd.text(20, 4),
+            vec![pad("one", 20), pad("two", 20), pad("three", 20), pad("four", 20)]
+        );
+        assert_eq!(bp.lcd.cursor_at(20, 4), Some((4, 3)));
+
+        // The same memory behind a 16×2 panel: lines three and four start at
+        // column 20 of lines one and two, beyond its right edge.
+        assert_eq!(bp.lcd.text(16, 2), vec![pad("one", 16), pad("two", 16)]);
+        assert_eq!(bp.lcd.cursor_at(16, 2), None);
+    }
+
+    #[test]
+    fn text_that_runs_off_line_one_of_a_four_line_panel_goes_on_in_line_three() {
+        // The controller only knows its 40-character line: the address counter
+        // walks from 0x13 to 0x14, which a 20×4 panel shows as line three.
+        let mut bp = Backpack::default();
+        begin(&mut bp);
+        print(&mut bp, "ABCDEFGHIJKLMNOPQRSTUVWXY");
+        let text = bp.lcd.text(20, 4);
+        assert_eq!(text[0], "ABCDEFGHIJKLMNOPQRST");
+        assert_eq!(text[1], pad("", 20));
+        assert_eq!(text[2], pad("UVWXY", 20));
+        assert_eq!(bp.lcd.cursor_at(20, 4), Some((5, 2)));
+    }
+
+    #[test]
+    fn shifting_a_four_line_panel_moves_each_forty_character_line_as_one() {
+        let mut bp = Backpack::default();
+        begin(&mut bp);
+        print(&mut bp, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcd");
+        let text = bp.lcd.text(20, 4);
+        assert_eq!(text[0], "0123456789ABCDEFGHIJ");
+        assert_eq!(text[2], "KLMNOPQRSTUVWXYZabcd");
+
+        // `scrollDisplayLeft()`: line three takes line one's first character
+        // at its right end, because they are one line wrapped around.
+        send(&mut bp, 0x18, false);
+        let text = bp.lcd.text(20, 4);
+        assert_eq!(text[0], "123456789ABCDEFGHIJK");
+        assert_eq!(text[2], "LMNOPQRSTUVWXYZabcd0");
     }
 
     #[test]
@@ -1211,7 +1340,7 @@ mod element_tests {
 
     #[test]
     fn it_is_its_own_kind_and_not_a_java_chip() {
-        let e = Lcd1602I2cElm::new(0, 0);
+        let e = LcdI2cElm::new(LCD1602, 0, 0);
         assert_eq!(e.kind(), ElmKind::Lcd1602I2c);
         // Four header pins are not a chip's pin array, and claiming to be a
         // ChipElm would pull the module into every instanceof-driven special
@@ -1227,7 +1356,7 @@ mod element_tests {
         let e = registry::construct_element("Lcd1602I2cElm", 32, 48)
             .expect("the menu entry builds a module");
         assert_eq!(e.kind(), ElmKind::Lcd1602I2c);
-        assert_eq!(OWNED_CLASSES, ["Lcd1602I2cElm"]);
+        assert_eq!(OWNED_CLASSES, ["Lcd1602I2cElm", "Lcd2004I2cElm"]);
         // ...and the dump type is what a saved circuit carries.
         assert!(registry::is_ported(LCD1602_I2C_DUMP_TYPE));
         assert_eq!(
@@ -1237,8 +1366,63 @@ mod element_tests {
     }
 
     #[test]
+    fn the_20x4_module_is_its_own_kind_on_the_same_backpack() {
+        let e = registry::construct_element("Lcd2004I2cElm", 32, 48)
+            .expect("the menu entry builds a module");
+        assert_eq!(e.kind(), ElmKind::Lcd2004I2c);
+        assert!(!is_a(ElmKind::Lcd2004I2c, ElmKind::ChipElm));
+        assert!(is_a(ElmKind::Lcd2004I2c, ElmKind::CircuitElm));
+        assert!(ALL_KINDS.contains(&ElmKind::Lcd2004I2c));
+        assert!(registry::is_ported(LCD2004_I2C_DUMP_TYPE));
+        assert_eq!(
+            registry::kind_for_type(LCD2004_I2C_DUMP_TYPE),
+            Some(ElmKind::Lcd2004I2c)
+        );
+
+        // The same four header pins; the board grows with the glass, which
+        // holds twenty characters on four lines.
+        assert_eq!(e.post_count(), 4);
+        assert_eq!((e.post(0).x, e.post(0).y), (32, 64));
+        assert_eq!((e.post(3).x, e.post(3).y), (32, 112));
+        let line = e.dump();
+        assert_eq!(line, "219 32 48 342 174 0 39", "{line}");
+        let mut toks = crate::parse::Tokens::new("63");
+        let back = LcdI2cElm::undump(LCD2004, 32, 48, 342, 174, 0, &mut toks).expect("it reloads");
+        assert_eq!(back.dump(), "219 32 48 342 174 0 63");
+        assert_eq!(back.address(), ADDR_PCF8574A);
+    }
+
+    #[test]
+    fn the_20x4_info_panel_lists_all_four_lines() {
+        let mut e = LcdI2cElm::new(LCD2004, 0, 0);
+        e.powered = true;
+        let lcd = &mut e.bp.lcd;
+        lcd.write_byte(false, 0x38); // function set: 8-bit, two lines
+        lcd.write_byte(false, 0x0C); // display on
+        for (row, text) in ["one", "two", "three", "four"].iter().enumerate() {
+            lcd.write_byte(false, 0x80 | [0x00, 0x40, 0x14, 0x54][row]);
+            for &b in text.as_bytes() {
+                lcd.write_byte(true, b);
+            }
+        }
+        let mut info = vec![String::new(); crate::elm::INFO_LEN];
+        e.get_info(&mut info);
+        assert_eq!(info[0], "LCD 20x4 (I2C)");
+        assert_eq!(
+            info[3..7],
+            [
+                "[one                 ]",
+                "[two                 ]",
+                "[three               ]",
+                "[four                ]"
+            ]
+        );
+        assert_eq!(e.text().len(), 4);
+    }
+
+    #[test]
     fn geometry_is_four_posts_down_the_left_edge() {
-        let e = Lcd1602I2cElm::new(100, 64);
+        let e = LcdI2cElm::new(LCD1602, 100, 64);
         assert_eq!(e.post_count(), 4);
         assert_eq!(e.internal_node_count(), 0);
         assert_eq!(e.voltage_source_count(), 0);
@@ -1251,19 +1435,19 @@ mod element_tests {
 
     #[test]
     fn a_new_module_dumps_and_reloads_as_a_fixed_point() {
-        let e = Lcd1602I2cElm::new(32, 48);
+        let e = LcdI2cElm::new(LCD1602, 32, 48);
         let line = e.dump();
         assert_eq!(line, "218 32 48 294 134 0 39", "{line}");
 
         let mut toks = crate::parse::Tokens::new("39");
-        let back = Lcd1602I2cElm::undump(32, 48, 294, 134, 0, &mut toks).expect("it reloads");
+        let back = LcdI2cElm::undump(LCD1602, 32, 48, 294, 134, 0, &mut toks).expect("it reloads");
         assert_eq!(back.dump(), line);
         assert_eq!(back.address(), ADDR_PCF8574);
     }
 
     #[test]
     fn the_address_choice_is_the_two_chips_that_exist() {
-        let mut e = Lcd1602I2cElm::new(0, 0);
+        let mut e = LcdI2cElm::new(LCD1602, 0, 0);
         let ei = e.edit_info(0).expect("there is an address row");
         assert_eq!(ei.selected(), 0, "a new module is the plain PCF8574");
         assert!(e.edit_info(1).is_none(), "and that is the only row");
@@ -1303,7 +1487,7 @@ mod element_tests {
         }
 
         let (ox, oy) = (7, 11);
-        let runs = dot_runs(&lcd, ox, oy);
+        let runs = dot_runs(&lcd, LCD1602, ox, oy);
 
         let mut drawn = Vec::new();
         for &(x, y, w, h) in &runs {
@@ -1319,7 +1503,7 @@ mod element_tests {
         }
 
         let mut expected = Vec::new();
-        for (line, row) in lcd.visible(COLS, LINES).iter().enumerate() {
+        for (line, row) in lcd.visible(LCD1602.cols, LCD1602.lines).iter().enumerate() {
             for (col, &code) in row.iter().enumerate() {
                 for (r, bits) in lcd.glyph(code).iter().enumerate() {
                     for c in 0..CELL_W {
@@ -1348,7 +1532,7 @@ mod element_tests {
         // hand-trimmed line falls back to the common module rather than
         // failing to parse and dropping the element.
         let mut toks = crate::parse::Tokens::new("");
-        let e = Lcd1602I2cElm::undump(0, 0, 250, 86, 0, &mut toks).expect("it loads");
+        let e = LcdI2cElm::undump(LCD1602, 0, 0, 250, 86, 0, &mut toks).expect("it loads");
         assert_eq!(e.address(), ADDR_PCF8574);
     }
 }

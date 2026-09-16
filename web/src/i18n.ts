@@ -59,6 +59,7 @@ const ZH: Record<string, string> = {
   'Disable Editing': '禁止编辑',
   'Add Wire': '添加导线',
   'Add Resistor': '添加电阻',
+  'Add Push Switch': '添加按钮开关',
   'Passive Components': '无源元件',
   'Inputs and Sources': '输入与电源',
   'Outputs and Labels': '输出与标签',

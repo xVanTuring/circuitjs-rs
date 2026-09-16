@@ -45,6 +45,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'PolarCapacitorElm', label: 'Add Capacitor (polarized)' },
       { className: 'InductorElm', label: 'Add Inductor' },
       { className: 'SwitchElm', label: 'Add Switch' },
+      { className: 'PushSwitchElm', label: 'Add Push Switch' },
       { className: 'Switch2Elm', label: 'Add SPDT Switch' },
       { className: 'PotElm', label: 'Add Potentiometer' },
       { className: 'TransformerElm', label: 'Add Transformer' },
@@ -184,6 +185,9 @@ export const DRAW_MENU: MenuNode[] = [
     entries: [
       { className: 'ArduinoUnoElm', label: 'Add Arduino Uno' },
       { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
+      { className: 'Lcd2004I2cElm', label: 'Add LCD 20x4 (I2C)' },
+      { className: 'RgbLedElm', label: 'Add RGB LED' },
+      { className: 'LedBarGraphElm', label: 'Add LED Bar Graph' },
     ],
   },
 ];

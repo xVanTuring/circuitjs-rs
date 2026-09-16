@@ -1372,6 +1372,19 @@ mod tests {
     }
 
     #[test]
+    fn the_push_switch_menu_entry_builds_an_open_momentary_switch() {
+        // `PushSwitchElm` is a menu class only: `SwitchElm(xx, yy, true)`,
+        // saved through `getDumpClass()` as a plain `s` line.
+        use crate::elm::registry;
+        let mut e = registry::construct_element("PushSwitchElm", 0, 0).expect("constructible");
+        assert!(is_a(e.kind(), ElmKind::Switch));
+        assert!(e.momentary());
+        e.base_mut().x2 = 64;
+        e.set_points();
+        assert_eq!(e.dump(), "s 0 0 64 0 0 1 true", "open until pressed");
+    }
+
+    #[test]
     fn mbb_dump_round_trip_keeps_position_and_link() {
         // `super.dump()` in the original reached SwitchElm's, which reached
         // CircuitElm's overridden getDumpType — so the line is 416, the switch

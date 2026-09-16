@@ -795,7 +795,9 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Ldr, ElmKind::AudioOutput, ElmKind::Lamp, ElmKind::Output,
     // The Uno and the display it drives: both show what they are doing on the
     // canvas and in the info panel, but neither measures the circuit.
-    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c,
+    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c,
+    // LED packages light up like `LEDElm`, which does not measure either.
+    ElmKind::RgbLed, ElmKind::LedBarGraph,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

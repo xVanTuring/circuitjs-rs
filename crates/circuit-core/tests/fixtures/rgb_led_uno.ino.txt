@@ -1,0 +1,19 @@
+// An RGB LED's three channels on D9 (red), D10 (green) and D11 (blue), each
+// through its own resistor, set once in setup():
+//   red   analogWrite(9, 255): the core turns 255 into a plain HIGH
+//   green analogWrite(10, 64): Timer1's 8-bit phase-correct PWM on OC1B,
+//         high for 2 * 64 of its 510 counts, 25.1 % of each 32 640-cycle
+//         (490 Hz) period
+//   blue  analogWrite(11, 0): the core turns 0 into a plain LOW
+// The LED's displayed brightness is the average current, so green shows at
+// about a quarter of red.
+void setup() {
+  pinMode(9, OUTPUT);
+  pinMode(10, OUTPUT);
+  pinMode(11, OUTPUT);
+  analogWrite(9, 255);
+  analogWrite(10, 64);
+  analogWrite(11, 0);
+}
+
+void loop() {}

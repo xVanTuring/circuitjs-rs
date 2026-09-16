@@ -53,6 +53,7 @@ pub fn create_ce(
     try_family!(crate::elm::digital::create_ce);
     try_family!(crate::elm::arduino::create_ce);
     try_family!(crate::elm::display::create_ce);
+    try_family!(crate::elm::leds::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -133,6 +134,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::digital::construct_element);
     try_family!(crate::elm::arduino::construct_element);
     try_family!(crate::elm::display::construct_element);
+    try_family!(crate::elm::leds::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -141,6 +143,9 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
         "ResistorElm" => Box::new(ResistorElm::new(x1, y1)),
         "RailElm" => Box::new(RailElm::new(x1, y1, WF_DC)),
         "SwitchElm" => Box::new(SwitchElm::new(x1, y1)),
+        // `PushSwitchElm` exists only for the menu: a switch born momentary,
+        // saved as an ordinary `s` line.
+        "PushSwitchElm" => Box::new(SwitchElm::new_momentary(x1, y1, true)),
         "Switch2Elm" => Box::new(Switch2Elm::new(x1, y1)),
         "MBBSwitchElm" => Box::new(MbbSwitchElm::new(x1, y1)),
         "NTransistorElm" | "TransistorElm" => {
@@ -196,6 +201,7 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::digital::is_ported(tint)
         || crate::elm::arduino::is_ported(tint)
         || crate::elm::display::is_ported(tint)
+        || crate::elm::leds::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
@@ -228,6 +234,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::digital::kind_for_type(tint))
         .or_else(|| crate::elm::arduino::kind_for_type(tint))
         .or_else(|| crate::elm::display::kind_for_type(tint))
+        .or_else(|| crate::elm::leds::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {

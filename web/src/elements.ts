@@ -45,6 +45,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'PolarCapacitorElm', label: 'Add Capacitor (polarized)' },
       { className: 'InductorElm', label: 'Add Inductor' },
       { className: 'SwitchElm', label: 'Add Switch' },
+      { className: 'PushSwitchElm', label: 'Add Push Switch' },
       { className: 'Switch2Elm', label: 'Add SPDT Switch' },
       { className: 'PotElm', label: 'Add Potentiometer' },
       { className: 'TransformerElm', label: 'Add Transformer' },

@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus two original elements with no Java counterpart: an Arduino Uno (`217`) and a 16×2 I²C character LCD (`218`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`) and a 10-segment LED bar graph (`221`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
@@ -230,6 +230,20 @@ transaction-level I²C bus (`i2c.rs`) rather than over SDA and SCL:
   choice between the PCF8574's 0x27 and the PCF8574A's 0x3F — the two magic
   numbers every sketch carries one of, and the usual reason a real one shows
   nothing.
+- **The 20×4 module is the same element with bigger glass** (dump type `219`).
+  The controller still has two 40-character lines; the panel's lines three and
+  four are their far halves, which is why `setCursor(0, 2)` is address 0x14
+  and why text running off line one carries on in line three.
+
+Two LED parts sit beside it for the same line of sketches (`elm/leds.rs`): an
+**RGB LED** (`220`, legs R/COM/G/B, common cathode or common anode) and a
+**10-segment LED bar graph** (`221`, each segment its own anode and cathode, in
+five colours or green-yellow-red). Every channel is an ordinary LED junction.
+Unlike `LEDElm`, which shows the last timestep's current, they show each
+channel's current averaged over the timesteps since the previous frame, so an
+`analogWrite` channel glows dimmer instead of flickering. The original's
+**push switch** (`PushSwitchElm`, a momentary `s` line) is in both front-ends'
+Draw menus; it closes while the mouse holds it and springs back on release.
 
 ## Layout
 
@@ -243,7 +257,8 @@ transaction-level I²C bus (`i2c.rs`) rather than over SDA and SCL:
 | `crates/circuit-core/src/avr/` | ATmega328P-class core, one file per peripheral: instruction decoder, memory map, interrupt plumbing, timers/USART/SPI/TWI/EEPROM/ADC, Intel HEX, base64 |
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
 | `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
-| `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 1602 I2C element |
+| `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
+| `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |
 | `crates/circuit-core/src/i2c.rs` | the transaction-level I²C bus two wired elements talk over |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |
 | `crates/circuit-core/src/models.rs` | named diode/transistor/logic/subcircuit models |

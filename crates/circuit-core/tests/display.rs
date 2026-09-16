@@ -385,3 +385,43 @@ fn the_liquidcrystal_i2c_library_drives_the_module_through_wire() {
     let console = c.sim.elms[uno].take_serial().expect("the Uno has a console");
     assert_eq!(String::from_utf8(console).unwrap(), "0 2\r\n");
 }
+
+/// `liquidcrystal_i2c_2004_uno.ino.txt`, compiled like the 16×2 fixture above
+/// (arduino-cli, `arduino:avr:uno` 1.8.8, LiquidCrystal_I2C 2.0.0) with the
+/// library set up for 20 columns and 4 rows.
+const LIQUIDCRYSTAL_I2C_2004_HEX: &str = include_str!("fixtures/liquidcrystal_i2c_2004_uno.hex");
+
+#[test]
+fn the_library_reaches_all_four_lines_of_a_20x4_module() {
+    // The same board as the 16×2 test with the bigger module in its place.
+    // Its header is the same four pins in the same place relative to the
+    // anchor, so the same wires reach it.
+    const CYCLES: i64 = 65536;
+    let circuit = uno_and_lcd_with(LIQUIDCRYSTAL_I2C_2004_HEX, CYCLES)
+        .replace("218 400 48 662 134 0 39", "219 400 48 710 174 0 39");
+    let mut c = Circuit::new(&circuit);
+    let lcd = c.elm(ElmKind::Lcd2004I2c);
+
+    // init()'s power-up wait ends at step 256 as in the 16×2 test; the text
+    // after it is some fifty characters at six transactions each. Stepped
+    // once: the last character landed at step 278.
+    c.run(400);
+    c.assert_clean();
+
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[lcd].get_info(&mut info);
+    assert_eq!(info[0], "LCD 20x4 (I2C)");
+    assert_eq!(info[2], "backlight on");
+    // Lines three and four come from setCursor's 0x14 and 0x54, and "wrap"
+    // printed three columns before the end of line two carries on at the
+    // start of line four: on the controller they are one line.
+    assert_eq!(
+        info[3..7],
+        [
+            "[Hello, 20x4 panel!  ]",
+            "[row 1            wra]",
+            "[row 2               ]",
+            "[p    row 3          ]",
+        ]
+    );
+}

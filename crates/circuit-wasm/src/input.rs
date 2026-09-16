@@ -59,7 +59,7 @@ pub const SHORTCUTS: &[(char, &str)] = &[
 /// transcribed — every name `elm::registry::construct_element` accepts.
 #[cfg(test)]
 pub(crate) const CONSTRUCTIBLE: &[&str] = &[
-    "GroundElm", "ResistorElm", "RailElm", "SwitchElm", "Switch2Elm", "NTransistorElm",
+    "GroundElm", "ResistorElm", "RailElm", "SwitchElm", "PushSwitchElm", "Switch2Elm", "NTransistorElm",
     "TransistorElm", "PTransistorElm", "WireElm", "CapacitorElm", "PolarCapacitorElm",
     "InductorElm", "DCVoltageElm", "VoltageElm", "ACVoltageElm", "ACRailElm", "SquareRailElm",
     "VarRailElm", "ClockElm", "NoiseElm", "CurrentElm", "ProbeElm", "DiodeElm", "ZenerElm",

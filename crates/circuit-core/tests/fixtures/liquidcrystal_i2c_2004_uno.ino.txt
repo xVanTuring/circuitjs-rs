@@ -1,0 +1,32 @@
+// A 20x4 LCD on a PCF8574 backpack at 0x27, driven by LiquidCrystal_I2C 2.0.0
+// (the library as installed by `arduino-cli lib install LiquidCrystal_I2C`).
+//
+// Everything happens in setup(), so the panel's final state is fixed:
+//   line 1: "Hello, 20x4 panel!"
+//   line 2: "row 1" and, at columns 17..19, "wra"
+//   line 3: "row 2"
+//   line 4: "p    row 3"
+// setCursor() reaches lines 3 and 4 through the library's row offsets 0x14
+// and 0x54, which are the far halves of lines 1 and 2. The last print starts
+// three columns from the end of line 2 and runs on into line 4, because on
+// the controller that is the same 40-character line.
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 20, 4);
+
+void setup() {
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Hello, 20x4 panel!");
+  lcd.setCursor(0, 1);
+  lcd.print("row 1");
+  lcd.setCursor(0, 2);
+  lcd.print("row 2");
+  lcd.setCursor(5, 3);
+  lcd.print("row 3");
+  lcd.setCursor(17, 1);
+  lcd.print("wrap");
+}
+
+void loop() {}

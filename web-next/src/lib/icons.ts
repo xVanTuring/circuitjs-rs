@@ -144,6 +144,8 @@ const BY_CLASS: Record<string, string> = {
   DiodeElm: 'diode',
   ZenerElm: 'zener',
   LEDElm: 'led',
+  RgbLedElm: 'led',
+  LedBarGraphElm: 'led',
   LEDArrayElm: 'led',
   VaractorElm: 'varactor',
   TunnelDiodeElm: 'tunnel-diode',
@@ -192,6 +194,7 @@ const BY_CLASS: Record<string, string> = {
 
   // switches and logic
   SwitchElm: 'switch',
+  PushSwitchElm: 'switch',
   AnalogSwitchElm: 'switch',
   Switch2Elm: 'switch-spdt',
   AnalogSwitch2Elm: 'switch-spdt',

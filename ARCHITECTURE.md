@@ -244,7 +244,18 @@ one-wire sensor):
 `elm/display.rs` is the slave side: the HD44780 controller modelled on its own
 (so a parallel-wired panel can reuse it), the PCF8574 backpack that turns each
 I²C byte into a port state and latches nibbles on E's falling edge, and the
-element that owns both and draws the glass.
+element that owns both and draws the glass. The 16×2 and 20×4 modules are one
+element parameterised by an `LcdPanel` (columns, lines, dump type, kind): they
+differ only in glass, and the controller maps a four-line panel onto its two
+40-character lines itself.
+
+`elm/leds.rs` holds parts that put several LED junctions in one package (the
+RGB LED, the LED bar graph). They reuse `semiconductor::Diode` per channel, as
+`SevenSegElm` does, and add one rule a single `LEDElm` never needed: brightness
+is the channel's current averaged over the timesteps since the last frame,
+closed out in `draw`. `draw` is the only place that knows where a frame ends,
+and a frame with no timesteps behind it keeps the previous average, so pausing
+does not turn the LEDs off.
 
 **What a front-end provides.** Firmware arrives through
 `Elm::load_firmware_hex`, and a sketch's console is a drain-and-feed pair —

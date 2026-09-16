@@ -24,7 +24,10 @@
 | `elm/digital.rs` | `ChipElm` 及全部数字芯片、自定义逻辑 |
 | `elm/magnetics.rs` | 电位器、变压器族、传输线、继电器、直流电机、保险丝、火花隙、忆阻器、晶振 |
 | `elm/discrete.rs` | JFET、晶闸管族、电子管、变容管、隧道二极管、热敏/光敏电阻、灯、音频 |
+| `elm/arduino.rs` | Arduino Uno（本仓库新增，无 Java 对应） |
+| `elm/display.rs` | I²C 字符液晶屏 16x2 / 20x4（本仓库新增） |
+| `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → display → leds → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

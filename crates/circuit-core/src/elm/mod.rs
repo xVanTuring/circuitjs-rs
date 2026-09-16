@@ -29,6 +29,7 @@ pub mod arduino;
 pub mod digital;
 pub mod discrete;
 pub mod display;
+pub mod leds;
 pub mod logic;
 pub mod magnetics;
 pub mod measure;
@@ -212,6 +213,10 @@ pub enum ElmKind {
     // (original to this port, no Java counterpart)
     ArduinoUno,
     Lcd1602I2c,
+    Lcd2004I2c,
+    // parts with several LEDs in one package (also original to this port)
+    RgbLed,
+    LedBarGraph,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -312,7 +317,10 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
-        ArduinoUno | Lcd1602I2c => CircuitElm,
+        ArduinoUno | Lcd1602I2c | Lcd2004I2c => CircuitElm,
+        // Nor are the LED packages: their legs are separate junctions, not a
+        // chip's logic pins.
+        RgbLed | LedBarGraph => CircuitElm,
     })
 }
 
@@ -353,7 +361,8 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::DcMotor, ElmKind::ThermistorNtc, ElmKind::Ldr, ElmKind::AudioOutput,
     ElmKind::Lamp, ElmKind::Output, ElmKind::Probe, ElmKind::TestPoint,
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
-    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c,
+    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c,
+    ElmKind::RgbLed, ElmKind::LedBarGraph,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

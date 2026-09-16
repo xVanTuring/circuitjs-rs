@@ -50,7 +50,9 @@
   let drafts = $state<Record<number, string>>({});
   let frame = 0;
   let lastCount = -1;
-  let logEl: HTMLPreElement | undefined = $state();
+  /** The log being auto-scrolled. `bind:this` sets it back to null when the panel
+   *  goes away (a circuit with no board), so it is null, not undefined, then. */
+  let logEl: HTMLPreElement | null = $state(null);
 
   function available(): boolean {
     return typeof session.sim?.takeArduinoSerial === 'function';
@@ -125,7 +127,7 @@
       if (frame % RESCAN_EVERY === 0 || boards.length === 0 || session.elements !== lastCount) scan();
       else refresh();
       // Keep the newest line in sight unless the reader scrolled back.
-      if (logEl !== undefined && logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24) {
+      if (logEl !== null && logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24) {
         logEl.scrollTop = logEl.scrollHeight;
       }
     });

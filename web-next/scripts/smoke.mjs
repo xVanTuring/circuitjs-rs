@@ -1064,6 +1064,24 @@ async function main() {
   const echoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
   check('the sketch echoes a line typed into the console', echoed.includes('ping'), JSON.stringify(echoed.slice(-40)));
 
+  // Opening a circuit without a board removes the panel. Its log element goes with
+  // it, and the per-frame autoscroll once read `scrollHeight` off the null that
+  // `bind:this` leaves behind — every frame after the switch threw, and the page
+  // showed "the simulator core crashed". Real frames have to run for it to show.
+  await page.evaluate(() => window.__sim.loadText('$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\nr 0 0 64 0 0 1000\n', 'no-board'));
+  await page.waitForFunction(() => window.__sim.elementCount() === 1, null, { timeout: 10000 });
+  await page.waitForTimeout(800);
+  const afterSwitch = await page.evaluate(() => ({
+    panels: document.querySelectorAll('[data-testid="serial-out"]').length,
+    crashed: document.body.innerText.includes('Rust panic'),
+  }));
+  const frameErrors = consoleErrors.filter((e) => e.includes('failed'));
+  check(
+    'switching to a circuit without a board removes the console without crashing',
+    afterSwitch.panels === 0 && !afterSwitch.crashed && frameErrors.length === 0,
+    `${afterSwitch.panels} panel(s), crash overlay ${afterSwitch.crashed}, ${frameErrors.join(' | ').slice(0, 120)}`,
+  );
+
   // ---- background grid ------------------------------------------------------
   // The grid is front-end decoration painted under the display list, so the
   // proof is an *empty* document: with nothing to replay, the canvas must

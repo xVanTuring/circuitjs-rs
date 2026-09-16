@@ -18,7 +18,7 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 509 + arduino e2e 14 + 示例 5 + 显示 9 + 语料库等，共 17 个桶、782 个测试）
+cargo test -p circuit-core          # 期望：全绿（lib 521 + arduino e2e 14 + 示例 5 + 显示 10 + LED 5 + 语料库等，共 18 个桶、800 个测试）
 cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -55,10 +55,12 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | AVR 核 | `crates/circuit-core/src/avr/`（12 文件） | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获 |
 | Uno 元件 | `crates/circuit-core/src/elm/arduino.rs` | 排针、GPIO 桥、固件载体、dump/undump、A4/A5 的 I²C 接入 |
 | I²C 总线 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级总线：登记、快照、路由；挂在 `State` 上 |
-| 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD1602-I2C 元件（dump type **218**） |
+| 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD 16x2 / 20x4 I2C 元件（dump type **218** / **219**） |
+| LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）；每个通道一个 `Diode`，亮度按帧平均 |
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 14 个：8 组 `arduino-cli` 固件 + 3 段手写汇编 + 空板/上传等 |
-| 显示测试 | `crates/circuit-core/tests/display.rs` | 9 个：电路里的接线/供电/地址/往返 + 两段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库，每步 65536 周期） |
-| fixture | `crates/circuit-core/tests/fixtures/` | 9 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c）+ 1 段手写汇编（lcd_i2c） |
+| 显示测试 | `crates/circuit-core/tests/display.rs` | 10 个：电路里的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期） |
+| LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
+| fixture | `crates/circuit-core/tests/fixtures/` | 11 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -143,9 +145,21 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   光标/显示移位、A00 字库 5×8。独立于接口，并口版可以直接复用。
 - `Backpack`（PCF8574）：每个 I²C 字节就是 8 位端口值，E（bit2）下降沿锁存半字节；
   位映射 Rs=bit0 / Rw=bit1 / En=bit2 / 背光=bit3，已对照 `LiquidCrystal_I2C` 2.0.0 源码核实。
-- `Lcd1602I2cElm`：dump type 218、类名 `Lcd1602I2cElm`，4 个端点 GND/VCC/SDA/SCL（左边缘，间距 16）；
+- LCD 16x2 I2C（`LcdI2cElm` + `LCD1602`）：dump type 218、类名 `Lcd1602I2cElm`，4 个端点 GND/VCC/SDA/SCL（左边缘，间距 16）；
   VCC-GND 之间 250 Ω 负载，低于 3 V 不亮；地址 0x27（PCF8574）/ 0x3F（PCF8574A）可在编辑框里选，
   也是唯一存进文件的状态；点阵由 `dot_runs` 按行合并成矩形、不跨字符格。尺寸固定 262×86。
+- 20x4 模块是同一个元件（`LcdI2cElm`，由 `LcdPanel` 区分列数、行数、dump type 与 kind）：dump type 219、
+  类名 `Lcd2004I2cElm`、尺寸 310×126、端点位置与 16x2 相同。控制器仍只有两条 40 字符的行，面板第 3、4 行
+  是第 1、2 行的后半段（`setCursor` 的行偏移 0x14 / 0x54），所以第 1 行写满会接到第 3 行，显示移位时
+  第 1、3 行一起移动。这些都在 `Hd44780::visible` / `cursor_at` 里按面板尺寸换算，控制器本身不变。
+
+**LED 封装元件（`elm/leds.rs`）**：
+- `RgbLedElm`：dump type 220，4 个端点 R / COM / G / B 横排（间距 16，锚点是 R），末尾字段 0 = 共阴、1 = 共阳，
+  可在编辑框里选。每个颜色一个 `Diode`（`default-led` 模型）。
+- `LedBarGraphElm`：dump type 221，20 个端点：左列 A1..A10、右列 C1..C10（间距 16），末尾字段是颜色序号
+  （红 / 绿 / 黄 / 蓝 / 白 / 绿-黄-红）。
+- 亮度 = 上一帧以来各时间步的平均电流，在 `draw` 里结算；信息面板显示同一个平均值。所以 PWM 调光在
+  每步 8000 周期左右的电路板上显示稳定；每步 65536 周期时一帧只有一两步，仍会闪烁（见 `docs/DEVIATIONS.md`）。
 
 **Uno 元件（`elm/arduino.rs`）**：dump type **217**、类名 `ArduinoUnoElm`、28 排针
 （0..13 = D0..D13，14 = AREF，15..20 = A0..A5，21 = IOREF，22 = RST，23 = 3V3，24 = 5V，
@@ -163,7 +177,8 @@ A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
 - **两个前端都有串口控制台**：`web-next` 在 Dock 里，`web/` 是画布下方的一条（`SerialConsole` 只认
   `takeArduinoSerial` 这几个可选方法，老 `pkg/` 或 mock 后端下就自动不出现）。两边都按 kind 找板子、
   每帧排空、上传 .hex、输入回车发送；`\r\n` 显示成一次换行，和终端一致。
-- 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C），文案在 `i18n.ts`。
+- 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C、LCD 20x4 I2C、
+  RGB LED、LED 条形图），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）在两个前端的"无源元件"分组里。
 
 **示例电路**：`assets/arduino/<name>.ino` + 电路板（默认 `board.txt`：Uno + 六个 LED + 一个按钮；
 LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-serial-lcd.txt`（再加 A0 上一个按钮开关），
@@ -180,7 +195,7 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 `EEPROM.read/write/put/get`、`Serial.begin/print/println/write/available/read/flush`
 （含 `begin(baud, config)`）、`SPI.begin/transfer/setClockDivider/end`（回环，见上）、
 `Wire.begin/beginTransmission/write/endTransmission/requestFrom`（接了从设备就应答，否则返回 2）、
-`LiquidCrystal_I2C`（LCD1602 I2C 模块，地址 0x27/0x3F）、
+`LiquidCrystal_I2C`（LCD1602 / LCD2004 I2C 模块，地址 0x27/0x3F）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
 
 不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
@@ -285,7 +300,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
   读 `SPSR` 会为"随后访问 `SPDR` 清 `SPIF`"那一步上膛。`step()` 里所有程序读取都已切到 `load()`；
   `read_data()` 保持纯函数供外设内部使用。
 - **fixture 必须有出处**：`.hex` 旁放 `.ino.txt`（或 `.S.txt`）原文，测试注释写清 `arduino-cli`/`avr-gcc`/库的版本。
-- **元件几何固定**：`set_points()` 决定尺寸（Uno 176×240、LCD 262×86），拖拽长度不影响；但放置仍需非零拖拽
+- **元件几何固定**：`set_points()` 决定尺寸（Uno 176×240、LCD 16x2 262×86、LCD 20x4 310×126），拖拽长度不影响；但放置仍需非零拖拽
   （`creation_failed()` 丢弃零尺寸元件）。
 - **`ScopeElm` 故意没实现 `measurement()`**（需要 `max_time_step`），别"顺手补上"。
 - **两个前端都要跑 smoke。**
@@ -312,7 +327,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **219** 起（Java 原版在这一段只用到 216，217/218 已被本仓库占用）；分配前先
+新的 dump type 从 **222** 起（Java 原版在这一段只用到 216，217–221 已被本仓库占用：Uno、LCD 16x2、LCD 20x4、RGB LED、LED 条形图）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -399,11 +414,13 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/avr/` | AVR 核，一个外设一个文件（`mod.rs` 芯片骨架：状态、复位、数据空间分派、运行循环与中断调度；`cpu.rs` 指令解码器；`timers.rs` / `usart.rs` / `spi.rs` / `twi.rs` / `eeprom.rs` / `adc.rs` / `interrupts.rs` 各自带着寄存器、状态、tick、中断线和测试；`hex.rs` Intel HEX 与固件装载；`base64.rs` 电路文件里的固件载体；`testutil.rs` 测试共用的汇编帮手） |
 | `crates/circuit-core/src/elm/arduino.rs` | Uno 元件：排针几何、GPIO 桥（`do_step`/`step_finished`）、A4/A5 的 I²C 接入、dump/undump、绘制、`pin_debug` |
 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级 I²C 总线：`attach`（从设备登记）/ `snapshot`（主设备看到谁）/ `deliver`（把事件路由给被寻址的那个）/ `begin_step`（掉线清理，由 `sim.rs` 每步调用） |
-| `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、`Lcd1602I2cElm` 元件（dump type 218） |
+| `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、`LcdI2cElm` 元件（`LcdPanel` 区分 16x2 = dump type 218 与 20x4 = 219） |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
-| `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：接线/供电/地址/往返/改地址，以及两段固件全链路 |
+| `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：接线/供电/地址/往返/改地址，以及三段固件全链路（含 20x4） |
+| `crates/circuit-core/src/elm/leds.rs` | LED 封装元件：`Channel`（一个管芯 + 按帧平均）、`RgbLedElm`（220）、`LedBarGraphElm`（221） |
+| `crates/circuit-core/tests/leds.rs` | LED 封装元件在真实电路里：共阴/共阳、按帧平均、条形图分段、Uno 的 `analogWrite` 调光 |
 | `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
-| `crates/circuit-core/tests/fixtures/` | 9 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
+| `crates/circuit-core/tests/fixtures/` | 11 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
 | `assets/arduino/` | 示例的草图、电路板（`board.txt`、`board-lcd.txt`）、生成出来的 `<name>.txt` |
 | `scripts/build-arduino-examples.mjs` | 编译草图并把固件拼进电路板（`BOARDS` 指定非默认电路板；`--check` 查过期） |
