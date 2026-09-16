@@ -120,7 +120,11 @@ impl Avr {
     /// bit period comes from `UBRR0`, so the model needs no CPU frequency.
     fn usart_frame_cycles(&self) -> u64 {
         let ubrr = u64::from(self.read_data(UBRR0L)) | (u64::from(self.read_data(UBRR0H)) << 8);
-        let div = if self.read_data(UCSR0A) & U2X0 != 0 { 8 } else { 16 };
+        let div = if self.read_data(UCSR0A) & U2X0 != 0 {
+            8
+        } else {
+            16
+        };
         div * (ubrr + 1) * u64::from(self.usart_frame_bits())
     }
 
@@ -211,13 +215,28 @@ mod tests {
         avr.write_data(UDR0, b'A');
         // The byte goes straight to the shift register, which frees the data
         // register at once — that is the two-deep pipeline in action.
-        assert_eq!(avr.read_data(UCSR0A) & UDRE0, UDRE0, "the register is free again");
-        assert_eq!(avr.read_data(UCSR0A) & TXC0, 0, "but a frame is on the wire");
+        assert_eq!(
+            avr.read_data(UCSR0A) & UDRE0,
+            UDRE0,
+            "the register is free again"
+        );
+        assert_eq!(
+            avr.read_data(UCSR0A) & TXC0,
+            0,
+            "but a frame is on the wire"
+        );
         avr.run(16_719);
-        assert!(avr.serial_output().is_empty(), "one cycle short of ten bit times");
+        assert!(
+            avr.serial_output().is_empty(),
+            "one cycle short of ten bit times"
+        );
         avr.run(1);
         assert_eq!(avr.serial_output(), b"A");
-        assert_eq!(avr.read_data(UCSR0A) & TXC0, TXC0, "the transmitter is idle");
+        assert_eq!(
+            avr.read_data(UCSR0A) & TXC0,
+            TXC0,
+            "the transmitter is idle"
+        );
     }
 
     #[test]
@@ -241,7 +260,11 @@ mod tests {
         avr.write_data(UDR0, b'A');
         avr.run(20_000);
         assert!(avr.serial_output().is_empty());
-        assert_eq!(avr.read_data(UCSR0A) & UDRE0, UDRE0, "the register stays free");
+        assert_eq!(
+            avr.read_data(UCSR0A) & UDRE0,
+            UDRE0,
+            "the register stays free"
+        );
     }
 
     #[test]
@@ -254,11 +277,17 @@ mod tests {
         begin_serial(&mut avr);
         avr.write_data(UDR0, b'H');
         avr.write_data(UCSR0B, RXEN0 | TXEN0 | UDRIE0);
-        assert!(avr.peripheral_irq(VEC_USART_UDRE), "the register is free: send more");
+        assert!(
+            avr.peripheral_irq(VEC_USART_UDRE),
+            "the register is free: send more"
+        );
         avr.run(16_720);
         assert_eq!(avr.serial_output(), b"H");
         avr.write_data(UDR0, b'i'); // what the handler does
-        assert!(avr.peripheral_irq(VEC_USART_UDRE), "still free, still asking");
+        assert!(
+            avr.peripheral_irq(VEC_USART_UDRE),
+            "still free, still asking"
+        );
         // The handler's own buffer ran dry, so it turns the line off.
         avr.write_data(UCSR0B, RXEN0 | TXEN0);
         assert!(!avr.peripheral_irq(VEC_USART_UDRE));
@@ -267,7 +296,11 @@ mod tests {
         assert_eq!(avr.read_data(UCSR0A) & TXC0, 0, "still shifting");
         avr.run(16_720);
         assert_eq!(avr.serial_output(), b"Hi");
-        assert_eq!(avr.read_data(UCSR0A) & TXC0, TXC0, "and now the line is idle");
+        assert_eq!(
+            avr.read_data(UCSR0A) & TXC0,
+            TXC0,
+            "and now the line is idle"
+        );
     }
 
     #[test]
@@ -277,14 +310,21 @@ mod tests {
         avr.write_data(UCSR0B, RXEN0 | TXEN0 | RXCIE0);
         avr.serial_write_in(b"ok");
         assert_eq!(avr.read_data(UCSR0A) & RXC0, RXC0, "a byte is waiting");
-        assert!(avr.peripheral_irq(VEC_USART_RX), "so the receiver asks for service");
+        assert!(
+            avr.peripheral_irq(VEC_USART_RX),
+            "so the receiver asks for service"
+        );
         // `lds r16, UDR0` is the handler's read: it consumes the byte.
         let lds = rd(LDS, 16);
         avr.flash[0] = lds;
         avr.flash[1] = UDR0 as u16;
         avr.run(2);
         assert_eq!(avr.reg(16), b'o');
-        assert_eq!(avr.read_data(UCSR0A) & RXC0, RXC0, "another byte is still queued");
+        assert_eq!(
+            avr.read_data(UCSR0A) & RXC0,
+            RXC0,
+            "another byte is still queued"
+        );
         avr.flash[2] = lds;
         avr.flash[3] = UDR0 as u16;
         avr.run(2);
@@ -325,7 +365,11 @@ mod tests {
         // The core's idiom, which must not clobber UDRE0 or RXC0.
         let a = avr.read_data(UCSR0A);
         avr.write_data(UCSR0A, (a & (U2X0 | MPCM0)) | TXC0);
-        assert_eq!(avr.read_data(UCSR0A) & TXC0, 0, "TXC0 is write-one-to-clear");
+        assert_eq!(
+            avr.read_data(UCSR0A) & TXC0,
+            0,
+            "TXC0 is write-one-to-clear"
+        );
         assert_eq!(avr.read_data(UCSR0A) & UDRE0, UDRE0, "UDRE0 is read-only");
         assert_eq!(avr.read_data(UCSR0A) & U2X0, U2X0, "U2X0 survives");
     }

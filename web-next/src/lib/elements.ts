@@ -194,6 +194,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'ServoElm', label: 'Add Servo' },
       { className: 'StepperMotorElm', label: 'Add Stepper Motor' },
       { className: 'A4988Elm', label: 'Add A4988 Stepper Driver' },
+      { className: 'Hcsr04Elm', label: 'Add HC-SR04 Ultrasonic Sensor' },
     ],
   },
 ];

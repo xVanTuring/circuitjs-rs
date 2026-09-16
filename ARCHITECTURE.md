@@ -181,6 +181,26 @@ port with no Java source to follow. It is split in two on purpose:
   that got the trace a step late reads the voltage of the step the trace began
   in: this step's voltage already shows the pin as the board left it, and
   reading that into the start of the trace invents an edge.
+- **`pin_device.rs` is the other direction: a part that answers inside the
+  run.** A trace can arrive a step late because the part only listens. An
+  HC-SR04 cannot: `pulseIn` starts timing its echo a few hundred microseconds
+  after the trigger, inside the same run. Such a part offers a `PinDevice`, a
+  model of what it does at its pins, and the board runs its core against it:
+  `Avr::run_attended` stops the core after any instruction that changes a pin
+  a device is on (`set_pin_watch`) and at the cycle a device has an output
+  change due, hands the device the change with its cycle, and writes what is
+  on the wire back into the input register before the next instruction. The
+  model stays inside its element, which draws it, saves it and drives its
+  outputs into the solver as usual.
+
+  That needs the board to reach other elements while it runs, which
+  `step_finished` cannot give it. So firmware no longer runs there: the
+  simulation calls `Elm::run_firmware` on every board after every element's
+  `step_finished`, handing it the `pin_device()` of every other element
+  (`split_at_mut` around the board, no shared ownership). A side effect is
+  that every trace reader now hears a board a step after the step it ran, in
+  whatever order the parts were placed, where before it depended on which
+  side of the board a reader sat.
 
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR

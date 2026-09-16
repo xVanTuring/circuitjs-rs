@@ -37,6 +37,7 @@ pub mod passive;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
+pub mod sensors;
 pub mod servo;
 pub mod shift;
 pub mod sources;
@@ -227,6 +228,8 @@ pub enum ElmKind {
     Servo,
     StepperMotor,
     A4988,
+    // parts that answer a board's firmware inside a timestep
+    Hcsr04,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -332,7 +335,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo | StepperMotor | A4988 => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 => CircuitElm,
     })
 }
 
@@ -375,7 +378,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
     ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
     ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
-    ElmKind::StepperMotor, ElmKind::A4988,
+    ElmKind::StepperMotor, ElmKind::A4988, ElmKind::Hcsr04,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
@@ -976,6 +979,28 @@ pub trait Elm {
     /// Send bytes to the element's firmware as if they had arrived on its
     /// serial port.
     fn serial_input(&mut self, _bytes: &[u8]) {}
+
+    /// Does this element run firmware ([`Elm::run_firmware`])?
+    fn runs_firmware(&self) -> bool {
+        false
+    }
+
+    /// Run the element's firmware over the step just taken. The simulation
+    /// calls this after every element's `step_finished`, so the firmware sees
+    /// the step's voltages and every other part has taken the step in, and
+    /// hands it the [`Elm::pin_device`] of every other element.
+    fn run_firmware(
+        &mut self,
+        _st: &mut State,
+        _devices: &mut [&mut dyn crate::pin_device::PinDevice],
+    ) {
+    }
+
+    /// What this part does at its pins, for a board whose firmware has to
+    /// hear it answer inside a timestep ([`crate::pin_device`]).
+    fn pin_device(&mut self) -> Option<&mut dyn crate::pin_device::PinDevice> {
+        None
+    }
 
     /// The element's non-volatile memory, for a panel that shows it. Only
     /// elements with firmware have one.

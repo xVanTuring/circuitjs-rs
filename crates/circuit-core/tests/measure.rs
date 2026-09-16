@@ -805,6 +805,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Servo,
     // So is a stepper motor, and its driver is a chip like the 74HC595.
     ElmKind::StepperMotor, ElmKind::A4988,
+    // A sensor reports what it senses to the firmware, not to the panel.
+    ElmKind::Hcsr04,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

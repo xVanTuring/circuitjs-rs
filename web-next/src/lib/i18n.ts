@@ -81,6 +81,7 @@ const ZH: Record<string, string> = {
   'Add Servo': '添加舵机',
   'Add Stepper Motor': '添加步进电机',
   'Add A4988 Stepper Driver': '添加 A4988 步进电机驱动器',
+  'Add HC-SR04 Ultrasonic Sensor': '添加 HC-SR04 超声波测距模块',
   'Add LCD 16x2': '添加 LCD 16x2（并口）',
   'Add LCD 20x4': '添加 LCD 20x4（并口）',
 
@@ -199,6 +200,7 @@ const FR: Record<string, string> = {
   'Add Servo': 'Ajouter un servomoteur',
   'Add Stepper Motor': 'Ajouter un moteur pas à pas',
   'Add A4988 Stepper Driver': 'Ajouter un pilote de moteur pas à pas A4988',
+  'Add HC-SR04 Ultrasonic Sensor': 'Ajouter un capteur à ultrasons HC-SR04',
   'Add LCD 16x2': 'Ajouter un LCD 16x2 (parallèle)',
   'Add LCD 20x4': 'Ajouter un LCD 20x4 (parallèle)',
   'Logic Gates, Input and Output': 'Portes logiques, entrées et sorties',
@@ -321,6 +323,7 @@ const RU: Record<string, string> = {
   'Add Servo': 'Добавить сервопривод',
   'Add Stepper Motor': 'Добавить шаговый двигатель',
   'Add A4988 Stepper Driver': 'Добавить драйвер шагового двигателя A4988',
+  'Add HC-SR04 Ultrasonic Sensor': 'Добавить ультразвуковой датчик HC-SR04',
   'Add LCD 16x2': 'Добавить ЖК-дисплей 16x2 (параллельный)',
   'Add LCD 20x4': 'Добавить ЖК-дисплей 20x4 (параллельный)',
   'Logic Gates, Input and Output': 'Логические вентили, входы и выходы',

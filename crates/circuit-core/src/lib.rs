@@ -43,6 +43,7 @@ pub mod i2c;
 pub mod matrix;
 pub mod models;
 pub mod parse;
+pub mod pin_device;
 pub mod pin_trace;
 pub mod rng;
 pub mod scope;

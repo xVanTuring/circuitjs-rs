@@ -478,13 +478,17 @@ impl Avr {
         }
         // The 16-bit timer's registers are written high byte first; the value
         // takes effect when the low byte arrives, as on the chip.
-        if addr == TIMER1.tcnt_h || addr == TIMER1.ocr_a_h || addr == TIMER1.ocr_b_h
+        if addr == TIMER1.tcnt_h
+            || addr == TIMER1.ocr_a_h
+            || addr == TIMER1.ocr_b_h
             || addr == TIMER1.icr_h
         {
             self.t1.hi_temp = value;
             return;
         }
-        if addr == TIMER1.tcnt_l || addr == TIMER1.ocr_a_l || addr == TIMER1.ocr_b_l
+        if addr == TIMER1.tcnt_l
+            || addr == TIMER1.ocr_a_l
+            || addr == TIMER1.ocr_b_l
             || addr == TIMER1.icr_l
         {
             if let Some(slot) = self.data.get_mut(addr) {
@@ -536,11 +540,20 @@ impl Avr {
     ///
     /// A caller emulating the RESET line simply stops calling this while the
     /// pin is low.
+    ///
+    /// A run also ends early, after the instruction or tick that did it, when
+    /// a pin set with [`Avr::set_pin_watch`] changes.
     pub fn run(&mut self, budget: u64) -> u64 {
         let mut used = 0u64;
+        self.pins.hit = false;
         while used < budget {
-            if self.flag(F_I) {
-                if let Some(vector) = self.interrupt_vector() {
+            let vector = if self.flag(F_I) {
+                self.interrupt_vector()
+            } else {
+                None
+            };
+            match vector {
+                Some(vector) => {
                     self.clear_irq_source(vector);
                     self.push16(self.pc);
                     self.data[SREG] &= !F_I;
@@ -548,10 +561,15 @@ impl Avr {
                     used += 4;
                     self.cycles += 4;
                     self.tick_peripherals();
-                    continue;
                 }
+                None => used += u64::from(self.step()),
             }
-            used += u64::from(self.step());
+            // A pin something outside is watching has moved: hand back
+            // control so it can answer ([`Avr::run_attended`]).
+            if self.pins.hit {
+                self.pins.hit = false;
+                break;
+            }
         }
         used
     }
@@ -705,7 +723,11 @@ mod tests {
         avr.irq_raise(3);
         avr.run(4);
         assert_eq!(avr.pc, 8, "four nops executed while I was clear");
-        assert_eq!(avr.irq_pending() & (1 << 3), 1 << 3, "the line stays pending");
+        assert_eq!(
+            avr.irq_pending() & (1 << 3),
+            1 << 3,
+            "the line stays pending"
+        );
         // RETI re-enables and returns into the loop.
         avr.flash[8] = RETI;
         avr.run(4);

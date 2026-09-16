@@ -246,6 +246,7 @@ const BY_CLASS: Record<string, string> = {
   DCMotorElm: 'motor',
   ServoElm: 'motor',
   StepperMotorElm: 'motor',
+  Hcsr04Elm: 'speaker',
   AmmeterElm: 'meter',
   ProbeElm: 'probe',
   TestPointElm: 'test-point',
