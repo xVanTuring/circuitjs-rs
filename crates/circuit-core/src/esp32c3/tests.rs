@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Chip-level tests: the memory map, booting an image, the run loop.
+
+use super::image::testimage::{build, row};
+use super::image::{PART_SUBTYPE_FACTORY, PART_TYPE_APP};
+use super::*;
+use crate::rv32::testutil::{addi, jal, jalr, lui, store};
+
+const APP_OFFSET: usize = 0x1_0000;
+
+/// A 4 MiB flash with a one-row partition table and `app` at 0x10000.
+fn flash_with(app: &[u8]) -> Vec<u8> {
+    let mut flash = vec![ERASED; APP_OFFSET + app.len()];
+    let table = row(
+        PART_TYPE_APP,
+        PART_SUBTYPE_FACTORY,
+        APP_OFFSET as u32,
+        0x10_0000,
+        "factory",
+    );
+    flash[0x8000..0x8000 + table.len()].copy_from_slice(&table);
+    flash[APP_OFFSET..].copy_from_slice(app);
+    flash
+}
+
+fn words(ws: &[u32]) -> Vec<u8> {
+    ws.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+const A0: u32 = 10;
+const A1: u32 = 11;
+const T0: u32 = 5;
+const RA: u32 = 1;
+
+#[test]
+fn boot_maps_flash_segments_copies_ram_segments_and_starts_on_the_rom_stack() {
+    let code = words(&[0xDEAD_BEEF]);
+    // Offsets inside the image: header 24, then each segment header is 8.
+    // The first segment's data is at 0x20, the second's at 0x2C.
+    let img = build(
+        0x4200_0020,
+        &[
+            (0x4200_0020, &code),
+            (0x3C01_002C, b"rodata"),
+            (0x4038_0000, &[1, 2, 3, 4]),
+            (0x3FC8_0010, &[5, 6]),
+            (0x5000_0000, &[7]),
+        ],
+    );
+    let mut soc = Esp32c3::new();
+    let app = soc.load_flash(&flash_with(&img)).unwrap();
+    assert_eq!(app.segments.len(), 5);
+    assert_eq!(soc.hart.pc, 0x4200_0020);
+    assert_eq!(soc.hart.x(2), ROM_STACK_START);
+    // Page 0 of the linear space is flash page 1, where the image starts.
+    assert_eq!(soc.bus.mmu.entry(0), 1);
+    assert_eq!(soc.bus.mmu.entry(1), 1);
+    assert_eq!(soc.bus.read(0x4200_0020, Width::Word), Ok(0xDEAD_BEEF));
+    assert_eq!(
+        soc.bus.read(0x3C01_002C, Width::Word),
+        Ok(u32::from_le_bytes(*b"roda"))
+    );
+    assert_eq!(soc.bus.read(0x4038_0000, Width::Word), Ok(0x0403_0201));
+    assert_eq!(soc.bus.read(0x3FC8_0010, Width::Half), Ok(0x0605));
+    assert_eq!(soc.bus.read(0x5000_0000, Width::Byte), Ok(7));
+    // Unmapped flash pages fault.
+    assert_eq!(soc.bus.read(0x4210_0000, Width::Word), Err(BusFault));
+}
+
+#[test]
+fn flash_windows_are_read_only() {
+    let img = build(0x4200_0020, &[(0x4200_0020, &[0; 4])]);
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    assert_eq!(soc.bus.write(0x4200_0020, Width::Word, 1), Err(BusFault));
+    assert_eq!(soc.bus.write(0x3C00_0020, Width::Word, 1), Err(BusFault));
+}
+
+#[test]
+fn sram_is_one_memory_seen_from_two_buses() {
+    let mut soc = Esp32c3::new();
+    soc.bus
+        .write(0x3FC7_C000, Width::Word, 0x1234_5678)
+        .unwrap();
+    assert_eq!(soc.bus.read(0x4037_C000, Width::Word), Ok(0x1234_5678));
+    soc.bus
+        .write(0x403D_FFFC, Width::Word, 0xCAFE_F00D)
+        .unwrap();
+    assert_eq!(soc.bus.read(0x3FCD_FFFC, Width::Word), Ok(0xCAFE_F00D));
+    // A word hanging off the end of SRAM faults instead of wrapping.
+    assert_eq!(soc.bus.read(0x3FCD_FFFE, Width::Word), Err(BusFault));
+    assert_eq!(soc.bus.read(0x3FC7_BFFC, Width::Word), Err(BusFault));
+}
+
+#[test]
+fn the_mmu_table_is_addressable_as_registers() {
+    let mut soc = Esp32c3::new();
+    assert_eq!(soc.bus.read(MMU_TABLE + 8, Width::Word), Ok(MMU_INVALID));
+    soc.bus.flash[0x3_0000] = 0xA5;
+    soc.bus.write(MMU_TABLE + 8, Width::Word, 3).unwrap();
+    assert_eq!(soc.bus.read(0x3C02_0000, Width::Byte), Ok(0xA5));
+    assert!(soc.bus.unmodelled().is_empty());
+}
+
+#[test]
+fn registers_without_a_model_remember_writes_and_are_logged() {
+    let mut soc = Esp32c3::new();
+    let reg = 0x6000_4004;
+    soc.bus.write(reg, Width::Word, 0x0000_1100).unwrap();
+    // A byte write changes one byte of the register.
+    soc.bus.write(reg + 1, Width::Byte, 0x22).unwrap();
+    assert_eq!(soc.bus.read(reg, Width::Word), Ok(0x0000_2200));
+    assert_eq!(soc.bus.read(reg + 1, Width::Byte), Ok(0x22));
+    let log = soc.bus.unmodelled()[&reg];
+    assert_eq!(log.writes, 2);
+    assert_eq!(log.last_write, 0x2200);
+    assert!(log.reads >= 2);
+}
+
+#[test]
+fn erased_flash_does_not_boot() {
+    let mut soc = Esp32c3::new();
+    assert_eq!(soc.load_flash(&[]), Err(ImageError::NoPartitionTable));
+}
+
+#[test]
+fn a_program_in_flash_calls_the_rom_and_writes_sram() {
+    // The code is 28 bytes at image offset 0x20, so the string segment's
+    // data starts at 0x20 + 28 + 8 = 0x44; linking it at 0x3C01_0044 keeps
+    // the page offset, as esptool's layout does.
+    //
+    // 0x4200_0020  lui   a0, 0x3C010
+    //              addi  a0, a0, 0x44          the string
+    //              lui   t0, 0x40000
+    //              jalr  ra, 0x40(t0)          esp_rom_printf
+    //              lui   a1, 0x3FC80
+    //              sw    a0, 0(a1)             printf's return value
+    // 0x4200_0038  jal   x0, 0                 park
+    let code = words(&[
+        lui(A0, 0x3C010),
+        addi(A0, A0, 0x44),
+        lui(T0, 0x40000),
+        jalr(RA, T0, 0x40),
+        lui(A1, 0x3FC80),
+        store(2, A0, A1, 0),
+        jal(0, 0),
+    ]);
+    let img = build(
+        0x4200_0020,
+        &[(0x4200_0020, &code), (0x3C01_0044, b"up %d\n\0")],
+    );
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    soc.hart.set_x(A1 as usize, 7);
+    soc.run(1_000);
+    assert_eq!(soc.halt(), None);
+    assert_eq!(soc.take_console(), b"up 7\n");
+    assert_eq!(soc.bus.read(0x3FC8_0000, Width::Word), Ok(5));
+    assert_eq!(soc.hart.pc, 0x4200_0038, "parked on the final jump");
+    assert!(soc.bus.now >= 1_000);
+}
+
+#[test]
+fn an_unmodelled_rom_call_halts_and_time_still_passes() {
+    let code = words(&[lui(T0, 0x40000), jalr(RA, T0, 0x10)]);
+    let img = build(0x4200_0020, &[(0x4200_0020, &code)]);
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    soc.run(100);
+    assert_eq!(soc.halt(), Some(&Halt::UnimplementedRom(0x4000_0010)));
+    assert_eq!(soc.bus.now, 100);
+}

@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! An ESP32-C3 system on chip: an RV32IMC hart, its SRAM, the flash behind
+//! the cache MMU, the mask ROM's functions, and the peripherals.
+//!
+//! This is **not** a port of CircuitJS1, which has no microcontroller. The
+//! normative sources are ESP-IDF 5.5's register headers and low-level HAL
+//! (`soc/esp32c3/…`, `hal/esp32c3/…`, `esp_rom/…`), the ROM linker scripts
+//! that give every ROM function its address, and the ESP32-C3 Technical
+//! Reference Manual.
+//!
+//! # Boot
+//!
+//! A real chip runs its ROM bootloader, which loads the second-stage
+//! bootloader from flash, which maps and loads the application. This model
+//! starts at the third step: [`Esp32c3::boot`] reads the partition table,
+//! maps the application's flash segments through the MMU, copies its RAM
+//! segments, and jumps to the entry point on the ROM's stack — the state the
+//! second-stage bootloader hands over.
+//!
+//! # The ROM
+//!
+//! The mask ROM is not included. When the program counter lands in the ROM
+//! window, the function linked at that address is carried out natively (see
+//! `rom`) and control returns to `ra`, as if the ROM code had run. A call to
+//! a function the model does not know stops the core with
+//! [`Halt::UnimplementedRom`] rather than guessing.
+//!
+//! # Time
+//!
+//! One tick is one clock period of a 160 MHz CPU (6.25 ns), and every
+//! instruction takes one tick. Peripherals count in ticks too: the system
+//! timer's 16 counts per microsecond are 10 ticks each.
+//!
+//! # Reproducibility
+//!
+//! Integer arithmetic and fixed tables only: the same flash contents and
+//! the same inputs replay the same instruction sequence everywhere.
+
+mod flash;
+pub mod image;
+pub mod intc;
+mod rom;
+
+pub use flash::{Mmu, DEFAULT_FLASH_SIZE, ERASED, MMU_ENTRIES, MMU_INVALID, PAGE_SIZE};
+pub use image::{AppImage, ImageError, Partition, Segment};
+pub use intc::Intc;
+
+use crate::rv32::{Bus, BusFault, Hart, Width};
+use std::collections::BTreeMap;
+
+/// Flash-mapped read-only data (`SOC_DROM_LOW`/`SOC_DROM_HIGH`).
+pub const DROM_LOW: u32 = 0x3C00_0000;
+pub const DROM_HIGH: u32 = 0x3C80_0000;
+/// Internal SRAM on the data bus. `SOC_DRAM_LOW` is 0x3FC8_0000; the 16 KiB
+/// below it belong to the same SRAM (`SOC_IRAM0_ADDRESS_LOW` is 0x4037_C000
+/// on the instruction bus).
+pub const SRAM_DBUS_LOW: u32 = 0x3FC7_C000;
+pub const SRAM_DBUS_HIGH: u32 = 0x3FCE_0000;
+/// The same SRAM on the instruction bus (`SOC_IRAM0_ADDRESS_LOW/HIGH`).
+pub const SRAM_IBUS_LOW: u32 = 0x4037_C000;
+pub const SRAM_IBUS_HIGH: u32 = 0x403E_0000;
+pub const SRAM_SIZE: usize = (SRAM_DBUS_HIGH - SRAM_DBUS_LOW) as usize;
+/// The mask ROM's code window (`SOC_IROM_MASK_LOW/HIGH`).
+pub const ROM_LOW: u32 = 0x4000_0000;
+pub const ROM_HIGH: u32 = 0x4006_0000;
+/// Flash-mapped code (`SOC_IROM_LOW`/`SOC_IROM_HIGH`).
+pub const IROM_LOW: u32 = 0x4200_0000;
+pub const IROM_HIGH: u32 = 0x4280_0000;
+/// RTC fast memory (`SOC_RTC_IRAM_LOW/HIGH`).
+pub const RTC_RAM_LOW: u32 = 0x5000_0000;
+pub const RTC_RAM_HIGH: u32 = 0x5000_2000;
+/// The peripheral window (`SOC_PERIPHERAL_LOW/HIGH`).
+pub const PERIPH_LOW: u32 = 0x6000_0000;
+pub const PERIPH_HIGH: u32 = 0x6010_0000;
+/// `DR_REG_MMU_TABLE`, four bytes per entry.
+pub const MMU_TABLE: u32 = 0x600C_5000;
+/// `SYSTEM_CPU_INTR_FROM_CPU_0_REG` .. `_3_REG` (`system_reg.h`).
+pub const SYSTEM_CPU_INTR_FROM_CPU_0: u32 = 0x600C_0028;
+pub const SYSTEM_CPU_INTR_FROM_CPU_3: u32 = 0x600C_0034;
+/// `SOC_ROM_STACK_START`: the stack the bootloaders run on, and so the one
+/// the application starts on.
+pub const ROM_STACK_START: u32 = 0x3FCD_E710;
+
+/// Ticks per second: a 160 MHz clock.
+pub const TICKS_PER_SECOND: u64 = 160_000_000;
+pub const TICKS_PER_US: u64 = 160;
+
+/// Why the core stopped executing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// The program called into the ROM at an address with no model.
+    UnimplementedRom(u32),
+    /// A ROM function was handed a pointer nothing answers at: the ROM
+    /// function's address and the address it could not reach.
+    RomAccessFault { function: u32, addr: u32 },
+    /// A software reset found no bootable image in flash.
+    BootFailed(ImageError),
+}
+
+impl std::fmt::Display for Halt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Halt::UnimplementedRom(a) => write!(f, "call to unmodelled ROM function {a:#010x}"),
+            Halt::RomAccessFault { function, addr } => {
+                write!(f, "ROM function {function:#010x} faulted at {addr:#010x}")
+            }
+            Halt::BootFailed(e) => write!(f, "reset, and flash no longer boots: {e}"),
+        }
+    }
+}
+
+/// Reads and writes that reached a peripheral register no model owns, by
+/// register address. Bring-up uses this to see what the firmware expects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unmodelled {
+    pub reads: u32,
+    pub writes: u32,
+    pub last_write: u32,
+}
+
+/// Everything the hart reaches through its bus.
+pub struct SocBus {
+    sram: Vec<u8>,
+    rtc_ram: Vec<u8>,
+    flash: Vec<u8>,
+    pub mmu: Mmu,
+    pub intc: Intc,
+    /// The analog blocks behind the internal I²C bus (`esp_rom_regi2c_*`),
+    /// by (block, host, register). Nothing analog is simulated: the bytes
+    /// are only stored.
+    analog: BTreeMap<(u8, u8, u8), u8>,
+    /// The ROM's `g_ticks_per_us_pro`: what `ets_get_cpu_frequency` reports.
+    /// It does not change how fast the model runs.
+    rom_ticks_per_us: u32,
+    /// Registers without a model keep the last value written.
+    fallback: BTreeMap<u32, u32>,
+    unmodelled: BTreeMap<u32, Unmodelled>,
+    /// Bytes the program has printed on the console.
+    console: Vec<u8>,
+    /// Ticks since power-on.
+    pub now: u64,
+}
+
+fn le_get(mem: &[u8], off: usize, width: Width) -> u32 {
+    let mut v = 0u32;
+    for k in (0..width as usize).rev() {
+        v = (v << 8) | mem[off + k] as u32;
+    }
+    v
+}
+
+fn le_put(mem: &mut [u8], off: usize, width: Width, value: u32) {
+    for k in 0..width as usize {
+        mem[off + k] = (value >> (8 * k)) as u8;
+    }
+}
+
+fn width_mask(width: Width) -> u32 {
+    match width {
+        Width::Byte => 0xFF,
+        Width::Half => 0xFFFF,
+        Width::Word => u32::MAX,
+    }
+}
+
+impl SocBus {
+    fn new() -> Self {
+        SocBus {
+            sram: vec![0; SRAM_SIZE],
+            rtc_ram: vec![0; (RTC_RAM_HIGH - RTC_RAM_LOW) as usize],
+            flash: vec![ERASED; DEFAULT_FLASH_SIZE],
+            mmu: Mmu::default(),
+            intc: Intc::default(),
+            analog: BTreeMap::new(),
+            // The second-stage bootloader leaves the CPU at 80 MHz.
+            rom_ticks_per_us: 80,
+            fallback: BTreeMap::new(),
+            unmodelled: BTreeMap::new(),
+            console: Vec::new(),
+            now: 0,
+        }
+    }
+
+    pub fn flash(&self) -> &[u8] {
+        &self.flash
+    }
+
+    pub fn unmodelled(&self) -> &BTreeMap<u32, Unmodelled> {
+        &self.unmodelled
+    }
+
+    /// SRAM offset of an address on either bus.
+    fn sram_offset(addr: u32, width: Width) -> Option<usize> {
+        let end = addr.checked_add(width as u32)?;
+        if addr >= SRAM_IBUS_LOW && end <= SRAM_IBUS_HIGH {
+            Some((addr - SRAM_IBUS_LOW) as usize)
+        } else if addr >= SRAM_DBUS_LOW && end <= SRAM_DBUS_HIGH {
+            Some((addr - SRAM_DBUS_LOW) as usize)
+        } else {
+            None
+        }
+    }
+
+    fn in_flash_window(addr: u32) -> bool {
+        (DROM_LOW..DROM_HIGH).contains(&addr) || (IROM_LOW..IROM_HIGH).contains(&addr)
+    }
+
+    /// A read through the MMU, byte by byte where it crosses a page.
+    fn flash_read(&self, addr: u32, width: Width) -> Result<u32, BusFault> {
+        let mut v = 0u32;
+        for k in (0..width as u32).rev() {
+            let off = self.mmu.translate(addr.wrapping_add(k)).ok_or(BusFault)?;
+            v = (v << 8) | *self.flash.get(off).ok_or(BusFault)? as u32;
+        }
+        Ok(v)
+    }
+
+    /// A peripheral register read, dispatched to the block that owns it.
+    fn register_read(&mut self, reg: u32) -> u32 {
+        let off = reg & 0xFFF;
+        let modelled = match reg & !0xFFF {
+            intc::BASE => self.intc.read(off),
+            MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => Some(self.mmu.entry((off / 4) as usize)),
+            _ => None,
+        };
+        if let Some(v) = modelled {
+            return v;
+        }
+        self.unmodelled.entry(reg).or_default().reads += 1;
+        self.fallback.get(&reg).copied().unwrap_or(0)
+    }
+
+    /// A peripheral register write, dispatched to the block that owns it.
+    fn register_write(&mut self, reg: u32, v: u32) {
+        let off = reg & 0xFFF;
+        let modelled = match reg & !0xFFF {
+            intc::BASE => self.intc.write(off, v),
+            MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => {
+                self.mmu.set_entry((off / 4) as usize, v);
+                true
+            }
+            _ => false,
+        };
+        if modelled {
+            return;
+        }
+        // SYSTEM_CPU_INTR_FROM_CPU_0..3: software interrupts, level sources
+        // 50..53. The register is also plain storage, so fall through.
+        if (SYSTEM_CPU_INTR_FROM_CPU_0..=SYSTEM_CPU_INTR_FROM_CPU_3).contains(&reg) {
+            let n = ((reg - SYSTEM_CPU_INTR_FROM_CPU_0) / 4) as usize;
+            self.intc.set_source(intc::SRC_FROM_CPU_0 + n, v & 1 != 0);
+        }
+        let log = self.unmodelled.entry(reg).or_default();
+        log.writes += 1;
+        log.last_write = v;
+        self.fallback.insert(reg, v);
+    }
+
+    /// Peripheral registers are 32 bits wide; narrower accesses see or
+    /// change part of one.
+    fn mmio_read(&mut self, addr: u32, width: Width) -> u32 {
+        let shift = (addr & 3) * 8;
+        (self.register_read(addr & !3) >> shift) & width_mask(width)
+    }
+
+    fn mmio_write(&mut self, addr: u32, width: Width, value: u32) {
+        let reg = addr & !3;
+        let shift = (addr & 3) * 8;
+        let v = if width == Width::Word && shift == 0 {
+            value
+        } else {
+            let mask = width_mask(width) << shift;
+            (self.register_read(reg) & !mask) | ((value << shift) & mask)
+        };
+        self.register_write(reg, v);
+    }
+}
+
+impl Bus for SocBus {
+    fn read(&mut self, addr: u32, width: Width) -> Result<u32, BusFault> {
+        if let Some(off) = Self::sram_offset(addr, width) {
+            return Ok(le_get(&self.sram, off, width));
+        }
+        if Self::in_flash_window(addr) {
+            return self.flash_read(addr, width);
+        }
+        if (RTC_RAM_LOW..RTC_RAM_HIGH - (width as u32 - 1)).contains(&addr) {
+            return Ok(le_get(&self.rtc_ram, (addr - RTC_RAM_LOW) as usize, width));
+        }
+        if (PERIPH_LOW..PERIPH_HIGH).contains(&addr) {
+            return Ok(self.mmio_read(addr, width));
+        }
+        Err(BusFault)
+    }
+
+    fn write(&mut self, addr: u32, width: Width, value: u32) -> Result<(), BusFault> {
+        if let Some(off) = Self::sram_offset(addr, width) {
+            le_put(&mut self.sram, off, width, value);
+            return Ok(());
+        }
+        if (RTC_RAM_LOW..RTC_RAM_HIGH - (width as u32 - 1)).contains(&addr) {
+            le_put(
+                &mut self.rtc_ram,
+                (addr - RTC_RAM_LOW) as usize,
+                width,
+                value,
+            );
+            return Ok(());
+        }
+        if (PERIPH_LOW..PERIPH_HIGH).contains(&addr) {
+            self.mmio_write(addr, width, value);
+            return Ok(());
+        }
+        Err(BusFault)
+    }
+
+    fn fetch16(&mut self, addr: u32) -> Result<u16, BusFault> {
+        if (IROM_LOW..IROM_HIGH).contains(&addr) {
+            return self.flash_read(addr, Width::Half).map(|v| v as u16);
+        }
+        self.read(addr, Width::Half).map(|v| v as u16)
+    }
+}
+
+/// One ESP32-C3.
+pub struct Esp32c3 {
+    pub hart: Hart,
+    pub bus: SocBus,
+    halt: Option<Halt>,
+    /// What `esp_rom_get_reset_reason` reports for the current run.
+    reset_reason: u32,
+}
+
+impl Default for Esp32c3 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Esp32c3 {
+    /// A chip with erased flash and nothing running.
+    pub fn new() -> Self {
+        Esp32c3 {
+            hart: Hart::new(),
+            bus: SocBus::new(),
+            halt: None,
+            reset_reason: rom::POWERON_RESET,
+        }
+    }
+
+    pub fn halt(&self) -> Option<&Halt> {
+        self.halt.as_ref()
+    }
+
+    /// Replace the flash contents with `image`, laid out from offset 0 and
+    /// erased beyond its end, then boot.
+    pub fn load_flash(&mut self, image: &[u8]) -> Result<AppImage, ImageError> {
+        let size = image.len().max(DEFAULT_FLASH_SIZE).next_power_of_two();
+        self.bus.flash = vec![ERASED; size];
+        self.bus.flash[..image.len()].copy_from_slice(image);
+        self.reset_reason = rom::POWERON_RESET;
+        self.boot()
+    }
+
+    /// Power-on reset, then start the application the partition table
+    /// names, as the second-stage bootloader would. Flash contents and the
+    /// tick count survive.
+    pub fn boot(&mut self) -> Result<AppImage, ImageError> {
+        let now = self.bus.now;
+        let flash = std::mem::take(&mut self.bus.flash);
+        let console = std::mem::take(&mut self.bus.console);
+        self.bus = SocBus::new();
+        self.bus.now = now;
+        self.bus.flash = flash;
+        self.bus.console = console;
+        self.hart = Hart::new();
+        self.halt = None;
+
+        let parts = image::parse_partition_table(&self.bus.flash)?;
+        let app_offset = image::boot_partition(&parts)?.offset as usize;
+        let app = image::parse_app_image(
+            self.bus
+                .flash
+                .get(app_offset..)
+                .ok_or(ImageError::Truncated)?,
+        )?;
+        for seg in &app.segments {
+            let from = app_offset + seg.data_offset;
+            if SocBus::in_flash_window(seg.load_addr) {
+                self.bus.mmu.map(seg.load_addr, from, seg.len);
+                continue;
+            }
+            for k in 0..seg.len {
+                let byte = self.bus.flash[from + k] as u32;
+                self.bus
+                    .write(seg.load_addr + k as u32, Width::Byte, byte)
+                    .map_err(|_| ImageError::Truncated)?;
+            }
+        }
+        self.hart.pc = app.entry;
+        self.hart.set_x(2, ROM_STACK_START);
+        Ok(app)
+    }
+
+    /// Advance `ticks` of chip time.
+    pub fn run(&mut self, ticks: u64) {
+        let end = self.bus.now + ticks;
+        while self.bus.now < end {
+            if self.halt.is_some() {
+                self.bus.now = end;
+                break;
+            }
+            if let Some(line) = self.bus.intc.due() {
+                if !self.hart.take_interrupt(line) {
+                    // A pending interrupt ends a `wfi` even when `mstatus`
+                    // keeps it from being taken.
+                    self.hart.wake();
+                }
+            }
+            if self.hart.waiting {
+                // Nothing can change until a peripheral acts, and no
+                // peripheral acts on its own yet.
+                self.bus.now = end;
+                break;
+            }
+            let pc = self.hart.pc;
+            if (ROM_LOW..ROM_HIGH).contains(&pc) {
+                self.rom_call(pc);
+                continue;
+            }
+            self.hart.step(&mut self.bus);
+            self.bus.now += 1;
+        }
+    }
+
+    /// Collect what the program has printed since the last call.
+    pub fn take_console(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bus.console)
+    }
+}
+
+#[cfg(test)]
+mod tests;
