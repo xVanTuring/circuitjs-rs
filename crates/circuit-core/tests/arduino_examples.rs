@@ -24,6 +24,7 @@ const LED_CHASE: &str = include_str!("../../../assets/arduino/led-chase.txt");
 const BUTTON_LED: &str = include_str!("../../../assets/arduino/button-led.txt");
 const SERIAL_ECHO: &str = include_str!("../../../assets/arduino/serial-echo.txt");
 const LCD_HELLO: &str = include_str!("../../../assets/arduino/lcd-hello.txt");
+const SERIAL_LCD: &str = include_str!("../../../assets/arduino/serial-lcd.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -217,4 +218,81 @@ fn the_lcd_example_greets_and_counts_its_uptime() {
     c.run(560 - 300);
     c.assert_clean();
     assert_eq!(lcd_lines(&c, lcd), vec!["Hello, Arduino! ", "uptime 2 s      "]);
+}
+
+/// Everything the Uno has printed since the last call.
+fn serial_out(c: &mut Circuit, uno: usize) -> String {
+    String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap()
+}
+
+#[test]
+fn the_serial_lcd_example_shows_what_is_typed_and_the_button_clears_it() {
+    // `board-serial-lcd.txt`: the LCD example's board (the module on A4/A5,
+    // its own 5 V rail, 65_536 cycles a timestep for `lcd.init()`'s one-second
+    // wait) plus a push button from A0 to ground. One firmware second is 244.1
+    // timesteps.
+    let mut c = Circuit::new(SERIAL_LCD);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+    let blank = "                ";
+
+    // setup() greets the console first, then waits out the panel's power-up
+    // and puts a prompt on the glass. Stepped once: the first letter at step
+    // 263, the prompt complete at 274.
+    c.run(320);
+    c.assert_clean();
+    assert!(serial_out(&mut c, uno).contains("button clears"));
+    assert_eq!(lcd_lines(&c, lcd), vec!["Type in Serial  ", "Button = clear  "]);
+
+    // What the console sends for a line: the text and a newline. The first
+    // character takes the prompt away; Enter moves to the second line.
+    // Stepped once, sent at 320: blank at 321, "hello" complete at 324.
+    c.sim.elms[uno].serial_input(b"hello\n");
+    c.run(40);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec!["hello           ", blank]);
+
+    // Longer than the panel: sixteen characters fill the second line, the
+    // seventeenth scrolls it up, and so again at the thirty-third. A scroll
+    // rewrites both lines, about six timesteps. Stepped once, sent at 360:
+    // the second scroll done at 397, "6789" complete at 399.
+    c.sim.elms[uno].serial_input(b"abcdefghijklmnopqrstuvwxyz0123456789");
+    c.run(100);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec!["qrstuvwxyz012345", "6789            "]);
+
+    // Pressing the push button clears the panel and says so on the console.
+    // The press is held for 40 ms of firmware time, about as long as a click;
+    // stepped once, the panel was blank one timestep after the press.
+    let switch = c.elms(ElmKind::Switch)[0];
+    let mut ed = Editor::new();
+    assert!(ed.press_switch(&mut c.sim, switch));
+    c.sim.analyze_circuit();
+    c.run(10);
+    assert!(ed.release_switch(&mut c.sim), "the button springs back");
+    c.sim.analyze_circuit();
+    c.run(30);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec![blank, blank]);
+    assert_eq!(serial_out(&mut c, uno), "cleared\r\n");
+
+    // And typing starts again from the top-left corner.
+    c.sim.elms[uno].serial_input(b"ok\n");
+    c.run(40);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec!["ok              ", blank]);
+
+    // A browser can deliver mouse-down and mouse-up only a frame apart. The
+    // sketch takes a change as soon as it sees one (the debounce only ignores
+    // what follows), so a press one timestep long (4 ms) still clears.
+    assert!(ed.press_switch(&mut c.sim, switch));
+    c.sim.analyze_circuit();
+    c.run(1);
+    assert!(ed.release_switch(&mut c.sim));
+    c.sim.analyze_circuit();
+    c.run(30);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec![blank, blank]);
+    assert_eq!(serial_out(&mut c, uno), "cleared\r\n");
 }

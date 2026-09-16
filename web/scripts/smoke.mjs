@@ -389,6 +389,52 @@ async function main() {
   const fromText = await page.evaluate(() => window.__sim.sim.elementCount());
   check('?cct= loads an inline circuit', fromText === 7, `${fromText} elements`);
 
+  // ---- push switch ----------------------------------------------------------
+  // A push switch is closed only while the mouse button holds it: the original
+  // remembered it on mouse-down (`heldSwitchElm`) and let it spring back on
+  // mouse-up. The mock back-end has no switch interaction, so this is the
+  // wasm core's behaviour reaching the page's own mouse handlers.
+  if (backend !== 'wasm') {
+    process.stdout.write('skip  push switch: only the wasm core models switches\n');
+  } else {
+    const pushSwitch = [
+      '$ 1 0.000005 10.20027730826997 50 5 50 0.00000000005',
+      'v 0 64 0 0 0 0 40 10 0 0 0.5',
+      'g 0 64 0 80 0',
+      'w 0 0 32 0 0',
+      's 32 0 32 32 0 1 true',
+      'r 32 32 0 32 0 1000',
+      '',
+    ].join('\n');
+    await page.evaluate((text) => window.__sim.loadText(text, 'push switch'), pushSwitch);
+    await page.evaluate(() => window.__sim.step(0));
+    const pushPoint = await page.evaluate(() => {
+      const sim = window.__sim.sim;
+      let rect = null;
+      for (let i = 0; i < sim.elementCount() && !rect; i++) {
+        const info = JSON.parse(sim.elementInfo(i));
+        if (info.kind === 'Switch') rect = info.switchRect;
+      }
+      const v = Array.from(sim.view());
+      const r = document.querySelector('canvas').getBoundingClientRect();
+      const cx = rect[0] + rect[2] / 2;
+      const cy = rect[1] + rect[3] / 2;
+      return { x: r.left + cx * v[0] + v[4], y: r.top + cy * v[3] + v[5] };
+    });
+    const pushState = () =>
+      page.evaluate(() => window.__sim.sim.dump().match(/^s 32 0 32 32 0 (\d) true$/m)?.[1]);
+    await page.mouse.move(pushPoint.x, pushPoint.y);
+    await page.mouse.down();
+    const whileHeld = await pushState();
+    await page.mouse.up();
+    const afterRelease = await pushState();
+    check(
+      'a push switch is closed while held and springs open on release',
+      whileHeld === '0' && afterRelease === '1',
+      `position while held ${whileHeld}, after release ${afterRelease} (0 = closed)`,
+    );
+  }
+
   // ---- Arduino serial console ----------------------------------------------
   // This front-end had no window into a sketch at all: a board's USART output
   // went nowhere. The examples under `assets/arduino/` are the project's own

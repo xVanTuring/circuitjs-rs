@@ -979,6 +979,42 @@ async function main() {
     `clicked (${lever.x},${lever.y}) inside ${JSON.stringify(flipped.rect)}`,
   );
 
+  // A push switch is closed only while the mouse button holds it: the original
+  // remembered it on mouse-down (`heldSwitchElm`) and let it spring back on
+  // mouse-up, wherever the pointer had got to by then. The port once left it
+  // closed until a second click.
+  const pushSwitch =
+    '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' +
+    'v 0 64 0 0 0 0 40 10 0 0 0.5\n' +
+    'g 0 64 0 80 0\n' +
+    'w 0 0 32 0 0\n' +
+    's 32 0 32 32 0 1 true\n' +
+    'r 32 32 0 32 0 1000\n';
+  await page.evaluate((text) => window.__sim.loadText(text, 'push-switch'), pushSwitch);
+  await page.waitForFunction(() => window.__sim.elementCount() === 5, null, { timeout: 10000 });
+  await page.evaluate(() => window.__sim.step(0));
+  const pushRect = await page.evaluate(() => {
+    const sim = window.__sim.sim;
+    for (let i = 0; i < sim.elementCount(); i++) {
+      const info = JSON.parse(sim.elementInfo(i));
+      if (info.kind === 'Switch') return info.switchRect;
+    }
+    return null;
+  });
+  const pushPoint = await screenOf(pushRect[0] + pushRect[2] / 2, pushRect[1] + pushRect[3] / 2);
+  const pushState = () => page.evaluate(() => window.__sim.sim.dump().match(/^s 32 0 32 32 0 (\d) true$/m)?.[1]);
+  await page.mouse.move(pushPoint.x, pushPoint.y);
+  await page.mouse.down();
+  const whileHeld = await pushState();
+  await page.mouse.move(pushPoint.x + 120, pushPoint.y + 40);
+  await page.mouse.up();
+  const afterRelease = await pushState();
+  check(
+    'a push switch is closed while held and springs open on release',
+    whileHeld === '0' && afterRelease === '1',
+    `position while held ${whileHeld}, after release ${afterRelease} (0 = closed)`,
+  );
+
   // ---- Arduino serial console ----------------------------------------------
   // The console only exists in this front-end, and it is the only way to see what
   // a sketch prints. Start from a bare board, upload the sketch the core's own

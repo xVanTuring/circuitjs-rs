@@ -18,8 +18,8 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 505 + arduino e2e 14 + 示例 4 + 显示 9 + 语料库等，共 17 个桶、777 个测试）
-cargo test -p circuit-wasm          # 期望：68 passed
+cargo test -p circuit-core          # 期望：全绿（lib 509 + arduino e2e 14 + 示例 5 + 显示 9 + 语料库等，共 17 个桶、782 个测试）
+cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
 # 语料库（330 个示例电路）必须保持 100% 识别
@@ -60,7 +60,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 9 个：电路里的接线/供电/地址/往返 + 两段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库，每步 65536 周期） |
 | fixture | `crates/circuit-core/tests/fixtures/` | 9 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
-| 示例电路 | `assets/arduino/` | 4 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏）+ 生成器 + 行为测试 |
+| 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
 
 ### 已实现
@@ -166,7 +166,8 @@ A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
 - 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C），文案在 `i18n.ts`。
 
 **示例电路**：`assets/arduino/<name>.ino` + 电路板（默认 `board.txt`：Uno + 六个 LED + 一个按钮；
-LCD 例子用 `board-lcd.txt`，由生成器的 `BOARDS` 指定）→ `scripts/build-arduino-examples.mjs` 编译并拼出
+LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-serial-lcd.txt`（再加 A0 上一个按钮开关），
+由生成器的 `BOARDS` 指定）→ `scripts/build-arduino-examples.mjs` 编译并拼出
 `<name>.txt`（提交进仓库）；`sync-assets.mjs` 把它们以 `arduino-` 前缀放进每个前端、并在 `setuplist.txt`
 末尾追加 `+Arduino` 分组。行为由 `tests/arduino_examples.rs` 钉住。维护流程见 `docs/ARDUINO_EXAMPLES.md`。
 
@@ -401,7 +402,7 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、`Lcd1602I2cElm` 元件（dump type 218） |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
 | `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：接线/供电/地址/往返/改地址，以及两段固件全链路 |
-| `crates/circuit-core/tests/arduino_examples.rs` | 4 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 + 无坏连接 |
+| `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
 | `crates/circuit-core/tests/fixtures/` | 9 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
 | `assets/arduino/` | 示例的草图、电路板（`board.txt`、`board-lcd.txt`）、生成出来的 `<name>.txt` |

@@ -192,6 +192,9 @@ pub struct Editor {
     pub drag_from: Option<(i32, i32)>,
     /// Snapshot taken at drag start, for the undo entry.
     drag_snapshot: Option<String>,
+    /// The push switch the pointer is holding down, released on mouse-up
+    /// (`CirSim.heldSwitchElm`).
+    pub held_switch: Option<usize>,
 }
 
 /// Squared pick radius for a post, matching `CirSim.POSTGRABSQ`.
@@ -312,6 +315,41 @@ impl Editor {
         sim.elms[elm].toggle();
         sim.need_analyze();
         true
+    }
+
+    /// Press a switch's lever, as a click does (`CirSim.doSwitch`).
+    ///
+    /// An ordinary switch stays where it was flipped, and the flip is one undo
+    /// step. A push switch (`momentary`) is held until
+    /// [`Editor::release_switch`] lets it spring back, so pressing it is not
+    /// an edit and takes no undo snapshot.
+    pub fn press_switch(&mut self, sim: &mut Simulator, elm: usize) -> bool {
+        if !is_a(sim.elms[elm].kind(), ElmKind::Switch) {
+            return false;
+        }
+        if sim.elms[elm].momentary() {
+            Editor::toggle_switch(sim, elm);
+            self.held_switch = Some(elm);
+        } else {
+            self.push_undo(sim);
+            Editor::toggle_switch(sim, elm);
+        }
+        true
+    }
+
+    /// Let go of the held push switch, as mouse-up does (`SwitchElm.mouseUp`).
+    /// Returns whether a switch sprang back, which the caller must analyse.
+    pub fn release_switch(&mut self, sim: &mut Simulator) -> bool {
+        let Some(elm) = self.held_switch.take() else {
+            return false;
+        };
+        // The document may have been replaced while the button was down; then
+        // the index names something else and there is nothing to let go of.
+        let held = sim
+            .elms
+            .get(elm)
+            .is_some_and(|e| is_a(e.kind(), ElmKind::Switch) && e.momentary());
+        held && Editor::toggle_switch(sim, elm)
     }
 
     pub fn selection(sim: &Simulator) -> Vec<usize> {
@@ -1034,6 +1072,85 @@ r 32 32 0 32 0 1000
         let mut s = sim();
         let r = Editor::hit_test(&s, 48, 16).unwrap();
         assert!(!Editor::toggle_switch(&mut s, r));
+    }
+
+    /// One switch between a 10 V source and a resistor; `momentary` is the
+    /// switch line's last field, so the same circuit serves both kinds.
+    fn switch_sim(momentary: bool) -> (Simulator, usize) {
+        let text = format!(
+            "$ 1 0.000005 10.20027730826997 50 5 50\n\
+             v 0 64 0 0 0 0 40 10 0 0 0.5\n\
+             g 0 64 0 80 0\n\
+             w 0 0 32 0 0\n\
+             s 32 0 32 32 0 1 {momentary}\n\
+             r 32 32 0 32 0 1000\n"
+        );
+        let mut s = Simulator::new();
+        read_circuit(&mut s, &text, RC_NO_CENTER);
+        s.analyze_circuit();
+        let sw = (0..s.elms.len())
+            .find(|&i| is_a(s.elms[i].kind(), ElmKind::Switch))
+            .expect("the switch is there");
+        (s, sw)
+    }
+
+    #[test]
+    fn a_push_switch_is_held_while_pressed_and_springs_back_on_release() {
+        // `CirSim.doSwitch` flips the lever and, for a momentary switch,
+        // remembers it in `heldSwitchElm`; mouse-up calls its `mouseUp`, which
+        // flips it back.
+        let (mut s, sw) = switch_sim(true);
+        let mut ed = Editor::new();
+        assert!(ed.press_switch(&mut s, sw));
+        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 0 true"), "pressed closes it");
+        assert_eq!(ed.held_switch, Some(sw));
+
+        assert!(ed.release_switch(&mut s), "releasing it is a change to analyse");
+        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 1 true"), "and it springs open");
+        assert_eq!(ed.held_switch, None);
+        assert!(!ed.release_switch(&mut s), "a second release has nothing to let go of");
+
+        // Press and release leave the document as it was, so neither half is
+        // an undo step.
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
+    fn an_ordinary_switch_stays_where_it_is_flipped_and_is_one_undo_step() {
+        let (mut s, sw) = switch_sim(false);
+        let mut ed = Editor::new();
+        assert!(ed.press_switch(&mut s, sw));
+        assert_eq!(ed.held_switch, None, "only a push switch is held");
+        assert!(!ed.release_switch(&mut s));
+        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 0 false"), "it stays closed");
+
+        assert!(ed.can_undo(), "the flip is undoable");
+        assert!(ed.undo(&mut s));
+        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 1 false"));
+    }
+
+    #[test]
+    fn pressing_a_non_switch_is_refused() {
+        let mut s = sim();
+        let mut ed = Editor::new();
+        let r = Editor::hit_test(&s, 48, 16).unwrap();
+        assert!(!ed.press_switch(&mut s, r));
+        assert_eq!(ed.held_switch, None);
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
+    fn a_held_switch_that_is_gone_by_release_is_let_go_quietly() {
+        // The document can be replaced while the button is down (a file
+        // opened from the keyboard); the held index then names something else.
+        let (mut s, sw) = switch_sim(true);
+        let mut ed = Editor::new();
+        assert!(ed.press_switch(&mut s, sw));
+        load_into(&mut s, DIVIDER);
+        let before = dump_circuit(&s);
+        assert!(!ed.release_switch(&mut s));
+        assert_eq!(ed.held_switch, None);
+        assert_eq!(dump_circuit(&s), before);
     }
 
     #[test]

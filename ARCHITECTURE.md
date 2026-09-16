@@ -98,7 +98,9 @@ shows the marquee without implementing it.
   its `scale ≤ 1.5` clamp and its margins.
 - `Editor` owns selection, hit-testing (`hit_test`, `post_at`, `switch_at`), the
   mutations (`add_element`, `finish_add`, `move_selected`, `move_post`,
-  `split_wire`, `delete_selected`) and undo/redo/copy/paste. Undo entries are dump
+  `split_wire`, `delete_selected`), switch clicks (`press_switch` on mouse-down;
+  a push switch stays held until `release_switch` on mouse-up, the original's
+  `heldSwitchElm`) and undo/redo/copy/paste. Undo entries are dump
   strings, which means undo, redo, the clipboard, auto-recovery, save and export all
   share one implementation.
 

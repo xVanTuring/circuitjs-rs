@@ -154,12 +154,11 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
 
     // A click on a switch lever flips it, whatever mode we are in. The snapshot
     // is taken first so the flip is one undo step, even though the original
-    // (which pushed its undo entry afterwards) left it un-undoable.
+    // (which returned before its `pushUndo`) left it un-undoable. A push
+    // switch is held instead, until `mouse_up` lets it spring back.
     if let Some(sw) = Editor::switch_at(&s.sim, gx, gy) {
         s.editor.mouse_post = None;
-        s.editor.begin_drag(&s.sim, Some(sw), gx, gy);
-        Editor::toggle_switch(&mut s.sim, sw);
-        s.editor.end_drag(&s.sim);
+        s.editor.press_switch(&mut s.sim, sw);
         s.sim.analyze_circuit();
         s.stale = false;
         s.gesture = Gesture::None;
@@ -372,7 +371,8 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
     let (gx, gy) = s.view.to_circuit(x, y);
     s.pointer = (gx, gy);
     let gesture = std::mem::replace(&mut s.gesture, Gesture::None);
-    let mut changed = false;
+    // A push switch springs back wherever the pointer lets go.
+    let mut changed = s.editor.release_switch(&mut s.sim);
     match gesture {
         Gesture::AddElm(i) => {
             Editor::finish_add(&mut s.sim, i, gx, gy);
@@ -628,6 +628,26 @@ mod tests {
         assert!(s.dump().contains("s 32 0 32 32 0 0 false"), "{}", s.dump());
         assert!(s.undo(), "the flip is undoable");
         assert!(s.dump().contains("s 32 0 32 32 0 1 false"));
+    }
+
+    #[test]
+    fn a_push_switch_is_closed_only_while_the_button_is_down() {
+        let mut s = session(&WITH_SWITCH.replace("0 1 false", "0 1 true"));
+        render(&mut s);
+        let sw = (0..s.element_count())
+            .find(|&i| is_a(s.sim.elms[i].kind(), ElmKind::Switch))
+            .expect("a switch");
+        let p = s.sim.elms[sw].post(0);
+        let (sx, sy) = s.view.to_screen(p.x as f64, p.y as f64 + 8.0);
+
+        mouse_down(&mut s, sx, sy, 0);
+        assert!(s.dump().contains("s 32 0 32 32 0 0 true"), "{}", s.dump());
+        // The pointer may wander off the lever before it lets go; the switch
+        // springs back all the same.
+        mouse_drag(&mut s, sx + 200.0, sy);
+        mouse_up(&mut s, sx + 200.0, sy);
+        assert!(s.dump().contains("s 32 0 32 32 0 1 true"), "{}", s.dump());
+        assert!(!s.can_undo(), "a press that springs back is not an edit");
     }
 
     #[test]

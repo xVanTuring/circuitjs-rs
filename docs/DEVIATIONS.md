@@ -2,6 +2,7 @@
 
 从 `AGENTS.md` 拆出来的清单。都有意为之，且在代码处注明；README.md 的「Fidelity to the original」是同一件事的用户向摘要，这里是更细的实现向清单。
 
+- **点击开关可以撤销**：普通开关的每次翻转是一步撤销（原版 `onMouseDown` 里 `doSwitch` 成功就直接返回，走不到后面的 `pushUndo`，所以撤销不回去）。按钮开关（momentary）按下闭合、松手弹起，和原版一样；按下再松开文档没有变化，所以两步都不进撤销栈。
 - **可复现性**：RNG 固定种子（实现与 `java.util.Random` 逐位一致的 LCG，含 `getrand` 的整数溢出行为）；`HashMap` 换成有序结构。
 - **仿真循环不读墙上时钟**：帧率调度移到调用方，结果与宿主计时无关；探针用仿真时间而非 `System.currentTimeMillis()`。
 - **音频元件**保留信号通路（采样缓冲、交给 Web Audio 的整数流）但不接触声卡。

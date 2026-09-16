@@ -420,6 +420,11 @@ const PART9: Record<string, CircuitZh> = {
     name: 'I2C 液晶屏',
     desc: 'LCD1602 I2C 屏（PCF8574 转接板，地址 0x27）接在 A4/A5 上：第一行打招呼，第二行显示上电后的秒数。库初始化时会先等约 1 秒，屏幕才开始亮。',
   },
+  'arduino-serial-lcd.txt': {
+    en: 'Serial to LCD',
+    name: '串口显示到液晶屏',
+    desc: '在串口面板输入的字符逐个显示在 LCD1602 I2C 屏上：一行满 16 个字符或按回车换行，第二行之后整屏上移一行。A0 上的按钮按下即清屏（鼠标按住时闭合、松开弹起）。',
+  },
 };
 
 /** 分组标题的中文译名（键为 `setuplist.txt` 里的 `+` 行原文）。 */

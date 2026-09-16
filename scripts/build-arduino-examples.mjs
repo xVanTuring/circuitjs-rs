@@ -7,8 +7,9 @@
 // `assets/arduino/<name>.ino` is a sketch; `assets/arduino/board.txt` is the
 // circuit it runs in (the Uno element with `-` where the firmware goes, six
 // LEDs and a button), unless `BOARDS` names another board for it — the LCD
-// example runs on `board-lcd.txt`, with the display on A4/A5. Sketches that
-// use a library need it installed first (`lcd-hello` needs
+// examples run on `board-lcd.txt` and `board-serial-lcd.txt`, with the
+// display on A4/A5. Sketches that use a library need it installed first
+// (`lcd-hello` and `serial-lcd` need
 // `arduino-cli lib install "LiquidCrystal_I2C@2.0.0"`).
 //
 // This script compiles each sketch with `arduino-cli`,
@@ -38,7 +39,7 @@ const repoRoot = path.resolve(here, '..');
 const assets = path.join(repoRoot, 'assets', 'arduino');
 
 /** Sketches, in the order the byte-count report lists them. */
-const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello'];
+const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello', 'serial-lcd'];
 
 /**
  * The board a sketch runs in, when it is not the shared `board.txt`. A sketch
@@ -47,6 +48,7 @@ const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello'];
  */
 const BOARDS = {
   'lcd-hello': 'board-lcd.txt',
+  'serial-lcd': 'board-serial-lcd.txt',
 };
 
 /** The FQBN the examples are built for; the element emulates this board. */

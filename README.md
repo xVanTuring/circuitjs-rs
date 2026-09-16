@@ -76,7 +76,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus two original elements with no Java counterpart: an Arduino Uno (`217`) and a 16×2 I²C character LCD (`218`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 68 in `circuit-wasm` |
+| Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -180,10 +180,11 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   a blinking LED, an analog threshold, an interrupt counter, an EEPROM
   round-trip, a serial greeting plus echo, an SPI loopback, a pulse width
   through input capture, a TWI probe, and the `LiquidCrystal_I2C` library
-  driving the I²C LCD. Four more sketches ship as *examples* rather than tests
+  driving the I²C LCD. Five more sketches ship as *examples* rather than tests
   (`assets/arduino/`, built into the Circuits menu by
   `scripts/build-arduino-examples.mjs`: an LED chaser, a button, a serial
-  echo, and an I²C LCD counting its uptime), so a reader can open a working
+  echo, an I²C LCD counting its uptime, and an I²C LCD showing what is typed
+  into the serial console, cleared by a push button), so a reader can open a working
   sketch from the menu instead of uploading firmware first. The 2.5 V logic threshold is the simulator's, not
   the datasheet's `V_IH`/`V_IL`.
 - **Neither bus invents a far end.** SPI's shift register is looped back to itself, so
