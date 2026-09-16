@@ -415,6 +415,11 @@ const PART9: Record<string, CircuitZh> = {
     name: '串口回显',
     desc: 'Arduino 先向串口打招呼，随后把你输入的字符原样打回；在串口面板的输入框里打字即可。',
   },
+  'arduino-lcd-hello.txt': {
+    en: 'I2C LCD 16x2',
+    name: 'I2C 液晶屏',
+    desc: 'LCD1602 I2C 屏（PCF8574 转接板，地址 0x27）接在 A4/A5 上：第一行打招呼，第二行显示上电后的秒数。库初始化时会先等约 1 秒，屏幕才开始亮。',
+  },
 };
 
 /** 分组标题的中文译名（键为 `setuplist.txt` 里的 `+` 行原文）。 */

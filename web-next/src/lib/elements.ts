@@ -181,7 +181,10 @@ export const DRAW_MENU: MenuNode[] = [
   },
   {
     label: 'Microcontrollers',
-    entries: [{ className: 'ArduinoUnoElm', label: 'Add Arduino Uno' }],
+    entries: [
+      { className: 'ArduinoUnoElm', label: 'Add Arduino Uno' },
+      { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
+    ],
   },
 ];
 

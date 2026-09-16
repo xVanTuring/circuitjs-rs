@@ -100,6 +100,12 @@ const DRIVE_POST: [usize; N_DRIVE] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22,
 ];
 
+/// The two-wire bus: A4 is PC4/SDA and A5 is PC5/SCL, as they are on the
+/// board. The posts are what the bus is keyed by — a display has to be wired
+/// to these two to hear anything. See [`crate::i2c`].
+const SDA_POST: usize = 19;
+const SCL_POST: usize = 20;
+
 /// Post order: 14 digital pins, then the right-hand headers.
 const PIN_LABELS: [&str; POST_COUNT] = [
     "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "AREF", "A0", "A1",
@@ -398,7 +404,7 @@ impl Elm for ArduinoElm {
         }
     }
 
-    fn step_finished(&mut self, _st: &mut State) {
+    fn step_finished(&mut self, st: &mut State) {
         // Sample the solver's pin voltages into the port input registers.
         for i in 0..N_DRIVE - 1 {
             let (port, bit) = DRIVE_IO[i];
@@ -428,8 +434,22 @@ impl Elm for ArduinoElm {
         } else if !held {
             self.in_reset = false;
         }
+        // The two-wire bus: hand the core a picture of who is wired to A4/A5
+        // before it runs, and hand what it put on the wire back to those same
+        // slaves afterwards. The core deals only in addresses and bytes — the
+        // nodes stay here. [`crate::i2c`] explains why the protocol travels
+        // this way instead of on SDA and SCL themselves.
+        let sda = self.base.nodes[SDA_POST];
+        let scl = self.base.nodes[SCL_POST];
+        self.avr.set_twi_bus(st.i2c.snapshot(sda, scl));
+
         if self.firmware_loaded() && !held && self.cycles_per_step > 0 {
             self.avr.run(self.cycles_per_step as u64);
+        }
+
+        let traffic = self.avr.take_twi_traffic();
+        if !traffic.is_empty() {
+            st.i2c.deliver(sda, scl, &traffic);
         }
     }
 

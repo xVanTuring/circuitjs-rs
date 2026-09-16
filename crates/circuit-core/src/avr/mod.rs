@@ -202,6 +202,11 @@ pub struct Avr {
     spi: SpiState,
     /// The TWI operation in flight, if any, and where the bus stands.
     twi: TwiState,
+    /// Who is out on the two-wire bus, as the host last described it. The
+    /// core never looks further than this: see [`crate::i2c`].
+    twi_bus: crate::i2c::I2cSnapshot,
+    /// What the TWI has put on that bus since the host last collected it.
+    twi_traffic: Vec<crate::i2c::I2cEvent>,
 }
 
 impl Default for Avr {
@@ -230,6 +235,8 @@ impl Avr {
             usart: UsartState::default(),
             spi: SpiState::default(),
             twi: TwiState::default(),
+            twi_bus: crate::i2c::I2cSnapshot::default(),
+            twi_traffic: Vec::new(),
         };
         // The data register starts empty, as it does coming out of reset.
         avr.data[UCSR0A] = UDRE0;

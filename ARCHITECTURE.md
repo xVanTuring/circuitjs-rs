@@ -144,6 +144,9 @@ port with no Java source to follow. It is split in two on purpose:
   together, and reaches the skeleton through `pub(super)`.
 - **`elm/arduino.rs` is the bridge.** One element owns the core and presents
   the 28 header posts to the solver.
+- **`i2c.rs` is a third layer, between elements rather than under one.** It is
+  where a display module and a board that are *wired together* meet, and
+  `elm/display.rs` is its first inhabitant. See below.
 
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR
@@ -204,9 +207,42 @@ does not have, and both resolve it the same way: by not inventing one. SPI's
 shift register is looped back to itself, so the byte `SPI.transfer()` receives
 is the byte it sent — the MOSI-to-MISO jumper of a bench loopback — while the
 divider, the collision flag and the status-sequenced completion the library
-busy-waits on are all real. A TWI address byte is answered with a NACK, which
-is exactly what `Wire.endTransmission()` reports when the chip it wants is
-missing. Both are recorded in the README's deviation list next to the rest.
+busy-waits on are all real. A TWI address byte is answered only by something
+actually wired to A4/A5 (next section); with nothing there it gets a NACK,
+which is exactly what `Wire.endTransmission()` reports when the chip it wants
+is missing. Both are recorded in the README's deviation list next to the rest.
+
+**How two elements talk when the matrix cannot carry it.** A display module on
+the I²C bus is the first case in the port of one element needing to reach
+another by protocol rather than by voltage, and the wires genuinely cannot do
+it: the Uno's core runs once per accepted timestep, its TWI drives no pins, and
+one SCL period at 100 kHz is two timesteps. `i2c.rs` therefore puts an
+`I2cBus` on `State` — the one object every element gets a mutable reference to
+— and splits the meeting into three steps that fall out of the loop's own
+order. A slave `attach`es itself in `start_iteration`, keyed by the **nodes**
+its two posts sit on; a master `snapshot`s its own node pair in
+`step_finished`, which is after every `start_iteration` and is the whole of
+what its core sees of the circuit; and the events the core produced go back
+through `deliver`, which routes them to whoever each transaction addressed.
+
+Three properties are worth keeping if this grows a second bus (SPI slaves, a
+one-wire sensor):
+
+1. **Wiring still decides who hears whom.** The key is a node pair, so an
+   unwired module is on a different bus and NACKs exactly as an absent chip
+   does. Nothing is looked up by element index or by name.
+2. **The core stays free of the solver.** `Avr` receives a snapshot and hands
+   back a list of events; it never learns that nodes or elements exist, which
+   is what keeps `avr/`'s tests exhaustive and its API unchanged — adding the
+   bus did not touch `run`, `step` or `tick_peripherals`.
+3. **A transaction outlives a timestep.** A byte is eighteen timesteps of bus,
+   so "who is addressed" lives on the bus, not in a local of `deliver`. That
+   was a real bug, and `docs/PITFALLS.md` keeps it.
+
+`elm/display.rs` is the slave side: the HD44780 controller modelled on its own
+(so a parallel-wired panel can reuse it), the PCF8574 backpack that turns each
+I²C byte into a port state and latches nibbles on E's falling edge, and the
+element that owns both and draws the glass.
 
 **What a front-end provides.** Firmware arrives through
 `Elm::load_firmware_hex`, and a sketch's console is a drain-and-feed pair —

@@ -1,0 +1,58 @@
+; Drive a PCF8574-backpacked HD44780 straight from the TWI registers.
+; The byte table is exactly what LiquidCrystal_I2C emits for
+; init() + backlight() + print("Hi") at address 0x27.
+    .section .text
+    .global __vectors
+__vectors:
+    ; -nostartfiles means no crt0, so the stack pointer is still 0 out of
+    ; reset and rcall would push over r0/r1. Point it at RAMEND (0x08FF).
+    ldi r16, 0xFF
+    out 0x3D, r16          ; SPL
+    ldi r16, 0x08
+    out 0x3E, r16          ; SPH
+    ldi r16, 72
+    sts 0xB8, r16          ; TWBR = 72: 100 kHz at 16 MHz
+    ldi r16, 0x04
+    sts 0xBC, r16          ; TWCR = TWEN
+    ldi r30, lo8(table)
+    ldi r31, hi8(table)
+next:
+    lpm r17, Z+
+    cpi r17, 0xFF
+    breq halt
+    ldi r16, 0xA4          ; TWINT|TWSTA|TWEN: START
+    sts 0xBC, r16
+    rcall twwait
+    ldi r16, 0x4E          ; 0x27 << 1: SLA+W
+    sts 0xBB, r16
+    ldi r16, 0x84          ; TWINT|TWEN
+    sts 0xBC, r16
+    rcall twwait
+    sts 0xBB, r17          ; the port byte
+    ldi r16, 0x84
+    sts 0xBC, r16
+    rcall twwait
+    ldi r16, 0x94          ; TWINT|TWEN|TWSTO: STOP
+    sts 0xBC, r16
+stopw:
+    lds r16, 0xBC          ; TWINT is not set after a STOP; TWSTO clears
+    sbrc r16, 4
+    rjmp stopw
+    rjmp next
+twwait:
+    lds r16, 0xBC
+    sbrs r16, 7
+    rjmp twwait
+    ret
+halt:
+    rjmp halt
+table:
+    .byte 0x30,0x34,0x30, 0x30,0x34,0x30, 0x30,0x34,0x30, 0x20,0x24,0x20
+    .byte 0x20,0x24,0x20, 0x80,0x84,0x80       ; function set 0x28
+    .byte 0x00,0x04,0x00, 0xC0,0xC4,0xC0       ; display on 0x0C
+    .byte 0x00,0x04,0x00, 0x10,0x14,0x10       ; clear 0x01
+    .byte 0x00,0x04,0x00, 0x60,0x64,0x60       ; entry mode 0x06
+    .byte 0x08                                  ; backlight on
+    .byte 0x49,0x4D,0x49, 0x89,0x8D,0x89       ; 'H' with RS and backlight
+    .byte 0x69,0x6D,0x69, 0x99,0x9D,0x99       ; 'i'
+    .byte 0xFF                                  ; end of table

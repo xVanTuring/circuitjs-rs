@@ -152,6 +152,11 @@ pub struct State {
     /// Set when the simulator has aborted; holds an untranslated message key
     /// (the GUI localises it).
     pub stop_message: Option<String>,
+
+    /// Where elements wired to each other over I²C meet. The matrix carries
+    /// no I²C traffic — see [`crate::i2c`] for why the protocol sits here
+    /// instead of on SDA and SCL.
+    pub i2c: crate::i2c::I2cBus,
 }
 
 impl Default for State {
@@ -201,6 +206,7 @@ impl Default for State {
             show_resistance_in_voltage_sources: true,
             rand: Rng::default_seeded(),
             stop_message: None,
+            i2c: crate::i2c::I2cBus::default(),
         }
     }
 }
@@ -1272,6 +1278,12 @@ impl Simulator {
             if self.st.stop_message.is_some() {
                 return;
             }
+
+            // Everything on the I²C bus has to announce itself again this
+            // step; an element that has been deleted stops doing so and drops
+            // off. Slaves attach in `start_iteration`, masters run in
+            // `step_finished`, so this has to come before both.
+            self.st.i2c.begin_step();
 
             for i in 0..self.elms.len() {
                 let mut st = std::mem::take(&mut self.st);

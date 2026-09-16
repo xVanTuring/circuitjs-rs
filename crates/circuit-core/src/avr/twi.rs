@@ -9,18 +9,31 @@
 //! a `TWDR` write here always lands — and `TWAR`/`TWAMR` are stored but never
 //! consulted, since there is no slave role for them to configure.
 //!
-//! **There is no slave on the bus, and the model does not invent one.** Every
-//! address byte put on the wire is answered with a NACK, which the chip
-//! reports as `TW_MT_SLA_NACK` (0x20) for a write and `TW_MR_SLA_NACK` (0x48)
-//! for a read; a data byte sent after that is NACKed as well (0x30), and a
-//! byte clocked in off a bus nobody drives reads as all ones (0xFF) with a
-//! NACK returned (0x58). That is exactly what firmware sees when the chip it
-//! wants is missing — the Arduino core's `Wire.endTransmission()` returns 2,
-//! "address send, NACK received" — and it is as far as a bus with no device
-//! can go: the statuses for an acknowledged address, acknowledged data and
-//! lost arbitration are unreachable here and are not defined.
+//! **The model does not invent a slave, and it does not drive SDA or SCL
+//! either.** Who is on the bus comes from outside as an [`I2cSnapshot`] the
+//! element refreshes once per timestep, and what the master did goes back out
+//! as a list of [`I2cEvent`]s for the element to route; [`crate::i2c`] is
+//! where that bargain and its costs are written down. The core itself never
+//! learns that nodes or elements exist.
+//!
+//! With nothing wired to the two pins the snapshot is empty and every address
+//! byte is answered with a NACK, which the chip reports as `TW_MT_SLA_NACK`
+//! (0x20) for a write and `TW_MR_SLA_NACK` (0x48) for a read; a data byte
+//! sent after that is NACKed as well (0x30), and a byte clocked in off a bus
+//! nobody drives reads as all ones (0xFF) with a NACK returned (0x58). That
+//! is exactly what firmware sees when the chip it wants is missing — the
+//! Arduino core's `Wire.endTransmission()` returns 2, "address send, NACK
+//! received".
+//!
+//! With a slave answering, the acknowledged statuses come into reach:
+//! `TW_MT_SLA_ACK` (0x18), `TW_MT_DATA_ACK` (0x28), `TW_MR_SLA_ACK` (0x40)
+//! and `TW_MR_DATA_ACK` (0x50). A slave that has acknowledged its address
+//! acknowledges the data bytes that follow, which is what every device this
+//! simulator models does — none of them can refuse a byte mid-transfer.
+//! Lost arbitration stays unreachable: this is the only master.
 
 use super::*;
+use crate::i2c::{I2cEvent, I2cSnapshot};
 
 /// TWI registers, data addresses (ATmega328P).
 pub const TWBR: usize = 0xB8;
@@ -51,9 +64,13 @@ pub(super) const TW_STATUS_MASK: u8 = 0b11111 << 3;
 /// them (the Arduino library switches on exactly these).
 const TW_START: u8 = 0x08; // START has been transmitted
 const TW_REP_START: u8 = 0x10; // repeated START has been transmitted
+const TW_MT_SLA_ACK: u8 = 0x18; // SLA+W transmitted, ACK received
 const TW_MT_SLA_NACK: u8 = 0x20; // SLA+W transmitted, NACK received
+const TW_MT_DATA_ACK: u8 = 0x28; // data byte transmitted, ACK received
 const TW_MT_DATA_NACK: u8 = 0x30; // data byte transmitted, NACK received
+const TW_MR_SLA_ACK: u8 = 0x40; // SLA+R transmitted, ACK received
 const TW_MR_SLA_NACK: u8 = 0x48; // SLA+R transmitted, NACK received
+const TW_MR_DATA_ACK: u8 = 0x50; // byte received, ACK returned
 const TW_MR_DATA_NACK: u8 = 0x58; // byte received, NACK returned
 pub(super) const TW_NO_INFO: u8 = 0xF8; // no operation to report: TWINT is clear (TWSR's reset value)
 
@@ -110,6 +127,11 @@ pub(super) struct TwiState {
     /// The last address byte sent was a read, so the next command with
     /// neither START nor STOP clocks a byte in.
     read_next: bool,
+    /// The slave this transaction addressed, and whether it answered. Data
+    /// bytes are acknowledged by whoever acknowledged the address, and a read
+    /// takes its bytes from that same slave's queue.
+    addr: u8,
+    addressed: bool,
 }
 
 impl Avr {
@@ -187,10 +209,26 @@ impl Avr {
     }
 
     /// A reset drops an operation in flight, which leaves the bus mid-byte;
-    /// the status field goes back to its 0xF8 reset value.
+    /// the status field goes back to its 0xF8 reset value. Traffic already on
+    /// the wire is not recalled — the slaves saw it.
     pub(super) fn reset_twi(&mut self) {
         self.twi = TwiState::default();
         self.data[TWSR] = TW_NO_INFO;
+    }
+
+    /// Tell the core who is out on the two-wire bus for the coming timestep.
+    ///
+    /// The host builds this from the circuit — which slaves are wired to the
+    /// same two nodes as SDA and SCL — and it is the only thing the
+    /// acknowledge depends on. Called once per timestep, before [`Avr::run`].
+    pub fn set_twi_bus(&mut self, bus: I2cSnapshot) {
+        self.twi_bus = bus;
+    }
+
+    /// Collect what the TWI put on the bus, for the host to route to the
+    /// slaves each transaction addressed.
+    pub fn take_twi_traffic(&mut self) -> Vec<I2cEvent> {
+        std::mem::take(&mut self.twi_traffic)
     }
 
     /// Finish a TWI operation whose SCL periods have elapsed: report the
@@ -219,6 +257,7 @@ impl Avr {
                 self.twi.started = true;
                 self.twi.address_next = true;
                 self.twi.read_next = false;
+                self.twi.addressed = false;
                 self.set_tw_status(status);
                 self.data[TWCR] = (self.data[TWCR] & !TWSTA) | TWINT;
             }
@@ -226,6 +265,10 @@ impl Avr {
                 self.twi.started = false;
                 self.twi.address_next = false;
                 self.twi.read_next = false;
+                if self.twi.addressed {
+                    self.twi_traffic.push(I2cEvent::Stopped);
+                }
+                self.twi.addressed = false;
                 self.data[TWCR] &= !TWSTO;
                 // "Note that TWINT is not set after a STOP condition has been
                 // sent" (datasheet §22.9.6, TWSTO). The sketch waits for
@@ -235,26 +278,55 @@ impl Avr {
                 // the one that asked for the STOP.
             }
             TwiOp::Send { address, read } => {
-                let status = match (address, read) {
-                    (true, false) => TW_MT_SLA_NACK,
-                    (true, true) => TW_MR_SLA_NACK,
-                    (false, false) => TW_MT_DATA_NACK,
-                    (false, true) => TW_MR_DATA_NACK,
-                };
-                if address {
+                let status = if address {
+                    // The address byte decides the whole transaction: the
+                    // snapshot says whether anything out there answers to it,
+                    // and that answer is this transfer's acknowledge and the
+                    // one every data byte after it inherits.
+                    let addr = self.data[TWDR] >> 1;
+                    let ack = self.twi_bus.responds(addr);
                     self.twi.address_next = false;
                     self.twi.read_next = read;
-                }
+                    self.twi.addr = addr;
+                    self.twi.addressed = ack;
+                    self.twi_traffic.push(I2cEvent::Addressed { addr, read, ack });
+                    match (read, ack) {
+                        (false, true) => TW_MT_SLA_ACK,
+                        (false, false) => TW_MT_SLA_NACK,
+                        (true, true) => TW_MR_SLA_ACK,
+                        (true, false) => TW_MR_SLA_NACK,
+                    }
+                } else if self.twi.addressed {
+                    // A slave that answered its address takes the bytes that
+                    // follow; none of the devices modelled here can refuse
+                    // one mid-transfer.
+                    self.twi_traffic.push(I2cEvent::Written(self.data[TWDR]));
+                    TW_MT_DATA_ACK
+                } else {
+                    TW_MT_DATA_NACK
+                };
                 self.set_tw_status(status);
                 self.data[TWCR] |= TWINT;
             }
             TwiOp::Recv => {
-                // Nothing drives SDA, so the byte clocked in is all ones, and
-                // the master's acknowledge has no slave to answer it: the
-                // datasheet's master-receiver table only reaches the ACK code
-                // after a slave acknowledged its address.
-                self.data[TWDR] = TWDR_RELEASED;
-                self.set_tw_status(TW_MR_DATA_NACK);
+                // With nobody addressed, nothing drives SDA: the byte clocked
+                // in is all ones and the master's acknowledge has no slave to
+                // answer it, which is the datasheet's point that the
+                // master-receiver table only reaches the ACK code after a
+                // slave acknowledged its address.
+                let (byte, status) = if self.twi.addressed {
+                    let byte = self.twi_bus.take_readable(self.twi.addr);
+                    // TWEA is the master's own acknowledge: it leaves the bit
+                    // clear on the last byte it wants, which is how the
+                    // Arduino core ends a `Wire.requestFrom`.
+                    let ack = self.read_data(TWCR) & TWEA != 0;
+                    self.twi_traffic.push(I2cEvent::Read { byte, ack });
+                    (byte, if ack { TW_MR_DATA_ACK } else { TW_MR_DATA_NACK })
+                } else {
+                    (TWDR_RELEASED, TW_MR_DATA_NACK)
+                };
+                self.data[TWDR] = byte;
+                self.set_tw_status(status);
                 self.data[TWCR] |= TWINT;
             }
         }
@@ -383,6 +455,227 @@ mod tests {
         avr.run(9 * WIRE_PERIOD);
         assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_MR_SLA_NACK);
         assert_eq!(avr.read_data(TWCR) & TWINT, TWINT);
+    }
+
+    /// A bus with one device on it, the way an element hands it over.
+    fn bus_with(addr: u8, readable: impl IntoIterator<Item = u8>) -> I2cSnapshot {
+        let mut snap = I2cSnapshot::default();
+        snap.add(addr, readable);
+        snap
+    }
+
+    /// The START/SLA+W/data/STOP the Arduino core's `twi_writeTo` puts out,
+    /// run command by command; returns the status of each transfer that
+    /// reported one.
+    fn write_transaction(avr: &mut Avr, address_byte: u8, data: &[u8]) -> Vec<u8> {
+        let mut seen = Vec::new();
+        avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
+        avr.run(WIRE_PERIOD);
+        seen.push(avr.read_data(TWSR) & TW_STATUS_MASK);
+
+        avr.write_data(TWDR, address_byte);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        seen.push(avr.read_data(TWSR) & TW_STATUS_MASK);
+
+        for &b in data {
+            avr.write_data(TWDR, b);
+            avr.write_data(TWCR, TWINT | TWEN | TWEA);
+            avr.run(9 * WIRE_PERIOD);
+            seen.push(avr.read_data(TWSR) & TW_STATUS_MASK);
+        }
+
+        avr.write_data(TWCR, TWINT | TWEN | TWEA | TWSTO);
+        avr.run(WIRE_PERIOD);
+        seen
+    }
+
+    #[test]
+    fn a_device_that_answers_its_address_acknowledges_the_bytes_that_follow() {
+        // The same `Wire.endTransmission()` dance as the NACK test above, but
+        // with something wired to the two pins. Every status moves to its
+        // acknowledged twin, which is what makes the library return 0
+        // ("success") instead of 2.
+        let mut avr = nops();
+        begin_wire(&mut avr);
+        avr.set_twi_bus(bus_with(0x27, []));
+
+        let seen = write_transaction(&mut avr, 0x27 << 1, &[0x41, 0x42]);
+        assert_eq!(
+            seen,
+            vec![TW_START, TW_MT_SLA_ACK, TW_MT_DATA_ACK, TW_MT_DATA_ACK]
+        );
+
+        // And the host gets the transaction back, in order, to hand to the
+        // slave that was addressed.
+        assert_eq!(
+            avr.take_twi_traffic(),
+            vec![
+                I2cEvent::Addressed {
+                    addr: 0x27,
+                    read: false,
+                    ack: true
+                },
+                I2cEvent::Written(0x41),
+                I2cEvent::Written(0x42),
+                I2cEvent::Stopped,
+            ]
+        );
+        // Collecting it empties it: the next timestep starts a fresh list.
+        assert!(avr.take_twi_traffic().is_empty());
+    }
+
+    #[test]
+    fn only_the_address_the_device_answers_to_is_acknowledged() {
+        // One device at 0x27 does not make the bus answer for 0x3F — the
+        // wrong address in a sketch has to stay diagnosable.
+        let mut avr = nops();
+        begin_wire(&mut avr);
+        avr.set_twi_bus(bus_with(0x27, []));
+
+        let seen = write_transaction(&mut avr, 0x3F << 1, &[0x41]);
+        assert_eq!(
+            seen,
+            vec![TW_START, TW_MT_SLA_NACK, TW_MT_DATA_NACK],
+            "an unanswered address NACKs its data too"
+        );
+        // The traffic still records the attempt, with the NACK on it; the bus
+        // drops it because nothing was listening.
+        assert_eq!(
+            avr.take_twi_traffic(),
+            vec![I2cEvent::Addressed {
+                addr: 0x3F,
+                read: false,
+                ack: false
+            }],
+            "a byte nobody acknowledged never went anywhere"
+        );
+    }
+
+    #[test]
+    fn a_master_reads_the_bytes_the_device_queued() {
+        // `Wire.requestFrom(0x27, 2)`: SLA+R, then one transfer per byte with
+        // TWEA set for every byte but the last.
+        let mut avr = nops();
+        begin_wire(&mut avr);
+        avr.set_twi_bus(bus_with(0x27, [0x12, 0x34]));
+
+        avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
+        avr.run(WIRE_PERIOD);
+        avr.write_data(TWDR, (0x27 << 1) | 1);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_MR_SLA_ACK);
+
+        // First byte, acknowledged: the master wants another.
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWDR), 0x12);
+        assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_MR_DATA_ACK);
+
+        // Last byte: TWEA clear, so the master NACKs it and stops.
+        avr.write_data(TWCR, TWINT | TWEN);
+        avr.run(9 * WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWDR), 0x34);
+        assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_MR_DATA_NACK);
+
+        assert_eq!(
+            avr.take_twi_traffic(),
+            vec![
+                I2cEvent::Addressed {
+                    addr: 0x27,
+                    read: true,
+                    ack: true
+                },
+                I2cEvent::Read {
+                    byte: 0x12,
+                    ack: true
+                },
+                I2cEvent::Read {
+                    byte: 0x34,
+                    ack: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_device_that_runs_out_of_bytes_reads_as_all_ones() {
+        // Released SDA is pulled high, so a master that asks for more than
+        // the slave queued clocks in 0xFF — the same thing an empty bus gives
+        // it. The status stays the acknowledged one: the slave is still there.
+        let mut avr = nops();
+        begin_wire(&mut avr);
+        avr.set_twi_bus(bus_with(0x27, [0x12]));
+
+        avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
+        avr.run(WIRE_PERIOD);
+        avr.write_data(TWDR, (0x27 << 1) | 1);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWDR), 0x12);
+
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWDR), TWDR_RELEASED);
+        assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_MR_DATA_ACK);
+    }
+
+    #[test]
+    fn a_repeated_start_names_the_next_device_in_the_stream() {
+        // A repeated START hands the bus to whatever the next address byte
+        // names. The addressings are what separate the two slaves' streams —
+        // `I2cBus::deliver` ends the first one there, so it cannot read the
+        // second transaction's bytes as its own.
+        let mut avr = nops();
+        begin_wire(&mut avr);
+        let mut snap = I2cSnapshot::default();
+        snap.add(0x27, []);
+        snap.add(0x3F, []);
+        avr.set_twi_bus(snap);
+
+        avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
+        avr.run(WIRE_PERIOD);
+        avr.write_data(TWDR, 0x27 << 1);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        avr.write_data(TWDR, 0x41);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+
+        // Repeated START, then the other address.
+        avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
+        avr.run(WIRE_PERIOD);
+        assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_REP_START);
+        avr.write_data(TWDR, 0x3F << 1);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+        avr.write_data(TWDR, 0x42);
+        avr.write_data(TWCR, TWINT | TWEN | TWEA);
+        avr.run(9 * WIRE_PERIOD);
+
+        // The two addressings are what separate the streams; `I2cBus::deliver`
+        // routes each byte to the slave named just before it.
+        assert_eq!(
+            avr.take_twi_traffic(),
+            vec![
+                I2cEvent::Addressed {
+                    addr: 0x27,
+                    read: false,
+                    ack: true
+                },
+                I2cEvent::Written(0x41),
+                I2cEvent::Addressed {
+                    addr: 0x3F,
+                    read: false,
+                    ack: true
+                },
+                I2cEvent::Written(0x42),
+            ]
+        );
     }
 
     #[test]

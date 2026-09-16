@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus an original Arduino Uno element (`217`, no Java counterpart) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus two original elements with no Java counterpart: an Arduino Uno (`217`) and a 16×2 I²C character LCD (`218`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 730+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 68 in `circuit-wasm` |
+| Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 68 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -175,29 +175,60 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   included), the external and pin-change interrupts (`attachInterrupt()`),
   Timer1's input capture, a kilobyte of EEPROM with the chip's write timing,
   USART0 (the `Serial` console, both directions), SPI, and the TWI master
-  (`Wire`). Eight sketches compiled by the real `arduino-cli` toolchain are
+  (`Wire`). Nine sketches compiled by the real `arduino-cli` toolchain are
   part of the test suite, each asserting hand-derived timing or bit patterns —
   a blinking LED, an analog threshold, an interrupt counter, an EEPROM
   round-trip, a serial greeting plus echo, an SPI loopback, a pulse width
-  through input capture, and a TWI probe. Three more sketches ship as
-  *examples* rather than tests (`assets/arduino/`, built into the Circuits menu
-  by `scripts/build-arduino-examples.mjs`: an LED chaser, a button, and a
-  serial echo), so a reader can open a working sketch from the menu instead of
-  uploading firmware first. The 2.5 V logic threshold is the simulator's, not
+  through input capture, a TWI probe, and the `LiquidCrystal_I2C` library
+  driving the I²C LCD. Four more sketches ship as *examples* rather than tests
+  (`assets/arduino/`, built into the Circuits menu by
+  `scripts/build-arduino-examples.mjs`: an LED chaser, a button, a serial
+  echo, and an I²C LCD counting its uptime), so a reader can open a working
+  sketch from the menu instead of uploading firmware first. The 2.5 V logic threshold is the simulator's, not
   the datasheet's `V_IH`/`V_IL`.
-- **Both buses stop at the master, and the model says so rather than
-  inventing a far end.** SPI's shift register is looped back to itself, so
+- **Neither bus invents a far end.** SPI's shift register is looped back to itself, so
   `SPI.transfer(x)` returns `x` — the MOSI-to-MISO jumper of a bench loopback
   — while the divider table, the write-collision flag and the
   read-the-status-then-the-data sequence that clears the completion flag are
   all the chip's; nothing on the MISO pin can change what a transfer receives,
   and at any workable timestep its level would be stale anyway (a byte at the
-  default divider is 32 cycles against a 5 µs step). TWI is master-only and
-  every address byte is answered with a NACK, so `TWSR` reports `0x20` (SLA+W)
-  or `0x48` (SLA+R) and `Wire.endTransmission()` returns its "received NACK on
-  transmit of address" status, `2` — which is what firmware sees when the chip
-  it wants is missing. `SPM` is a no-op, so a bootloader, or a sketch that
-  writes its own flash, is the one thing this element cannot run.
+  default divider is 32 cycles against a 5 µs step). TWI is master-only, and
+  what answers it is whatever is really wired to A4/A5 (the I²C display below,
+  through `i2c.rs`); with nothing there every address byte is answered with a
+  NACK, so `TWSR` reports `0x20` (SLA+W) or `0x48` (SLA+R) and
+  `Wire.endTransmission()` returns its "received NACK on transmit of address"
+  status, `2` — which is what firmware sees when the chip it wants is
+  missing. `SPM` is a no-op, so a bootloader, or a sketch that writes its own
+  flash, is the one thing this element cannot run.
+
+The second addition is the **16×2 I²C character LCD** (`elm/display.rs`), the
+module sold everywhere as "LCD 1602 I2C": a PCF8574 backpack in front of an
+HD44780, driven by the `LiquidCrystal_I2C` library. It reaches the Uno over a
+transaction-level I²C bus (`i2c.rs`) rather than over SDA and SCL:
+
+- **The wires cannot carry I²C here, so the protocol moves up a level.** The
+  Uno runs its core once per accepted timestep and its TWI drives no pins at
+  all; one SCL period at the Arduino core's 100 kHz is 160 CPU cycles — two
+  timesteps — and a byte is nine of those. Instead, a slave registers itself
+  each timestep against the *nodes* its SDA and SCL posts sit on, a master
+  takes a snapshot of its own node pair before it runs, and what it put on the
+  wire comes back as a list of events the bus routes to whoever was addressed.
+  **Wiring still decides everything**: a module not wired to A4/A5 is on a
+  different node pair and is as invisible as an absent chip, and the address it
+  answers to is what produces an ACK. What is given up is the electrical layer —
+  no bus capacitance, no clock stretching, no arbitration, no bit timing.
+- **The controller is the datasheet's**, modelled on its own so a
+  parallel-wired panel can reuse it: 80 bytes of DDRAM split at 0x40 (so text
+  past column 16 goes off-screen, exactly as it does on the bench), CGRAM for
+  eight custom characters, the four-bit interface and the initialisation
+  sequence that switches it, entry mode, display shift, and the A00 character
+  ROM drawn to its 5×8 cells — ¥ at 0x5C and arrows at 0x7E/0x7F included. The
+  busy flag is not modelled: the libraries delay instead of polling it.
+- **It needs its supply and its address.** Below 3 V the panel stays dark
+  rather than quietly working, and the backpack's address is an edit-dialog
+  choice between the PCF8574's 0x27 and the PCF8574A's 0x3F — the two magic
+  numbers every sketch carries one of, and the usual reason a real one shows
+  nothing.
 
 ## Layout
 
@@ -211,6 +242,8 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
 | `crates/circuit-core/src/avr/` | ATmega328P-class core, one file per peripheral: instruction decoder, memory map, interrupt plumbing, timers/USART/SPI/TWI/EEPROM/ADC, Intel HEX, base64 |
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
 | `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
+| `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 1602 I2C element |
+| `crates/circuit-core/src/i2c.rs` | the transaction-level I²C bus two wired elements talk over |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |
 | `crates/circuit-core/src/models.rs` | named diode/transistor/logic/subcircuit models |
 | `crates/circuit-core/src/expr.rs` | the expression evaluator for controlled sources |

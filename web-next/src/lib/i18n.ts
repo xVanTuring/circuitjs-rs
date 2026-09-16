@@ -72,6 +72,7 @@ const ZH: Record<string, string> = {
   'Misc Devices': '其他器件',
   Microcontrollers: '微控制器',
   'Add Arduino Uno': '添加 Arduino Uno',
+  'Add LCD 16x2 (I2C)': '添加 LCD 16x2（I2C）',
 
   // sidebar / status
   Reset: '复位',
@@ -179,6 +180,7 @@ const FR: Record<string, string> = {
   'Active Building Blocks': 'Blocs fonctionnels actifs',
   Microcontrollers: 'Microcontrôleurs',
   'Add Arduino Uno': 'Ajouter un Arduino Uno',
+  'Add LCD 16x2 (I2C)': 'Ajouter un LCD 16x2 (I2C)',
   'Logic Gates, Input and Output': 'Portes logiques, entrées et sorties',
   'Digital Chips': 'Circuits intégrés numériques',
   'Analog and Hybrid Chips': 'Circuits intégrés analogiques et hybrides',
@@ -290,6 +292,7 @@ const RU: Record<string, string> = {
   'Active Building Blocks': 'Активные функциональные блоки',
   Microcontrollers: 'Микроконтроллеры',
   'Add Arduino Uno': 'Добавить Arduino Uno',
+  'Add LCD 16x2 (I2C)': 'Добавить ЖК-дисплей 16x2 (I2C)',
   'Logic Gates, Input and Output': 'Логические вентили, входы и выходы',
   'Digital Chips': 'Цифровые микросхемы',
   'Analog and Hybrid Chips': 'Аналоговые и гибридные микросхемы',

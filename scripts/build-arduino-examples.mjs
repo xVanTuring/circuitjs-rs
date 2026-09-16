@@ -6,7 +6,12 @@
 //
 // `assets/arduino/<name>.ino` is a sketch; `assets/arduino/board.txt` is the
 // circuit it runs in (the Uno element with `-` where the firmware goes, six
-// LEDs and a button). This script compiles each sketch with `arduino-cli`,
+// LEDs and a button), unless `BOARDS` names another board for it — the LCD
+// example runs on `board-lcd.txt`, with the display on A4/A5. Sketches that
+// use a library need it installed first (`lcd-hello` needs
+// `arduino-cli lib install "LiquidCrystal_I2C@2.0.0"`).
+//
+// This script compiles each sketch with `arduino-cli`,
 // parses the Intel HEX it produces, and writes `assets/arduino/<name>.txt` —
 // the board with the program as the element's base64 firmware token.
 //
@@ -33,7 +38,16 @@ const repoRoot = path.resolve(here, '..');
 const assets = path.join(repoRoot, 'assets', 'arduino');
 
 /** Sketches, in the order the byte-count report lists them. */
-const SKETCHES = ['led-chase', 'button-led', 'serial-echo'];
+const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello'];
+
+/**
+ * The board a sketch runs in, when it is not the shared `board.txt`. A sketch
+ * that needs other parts than six LEDs and a button gets a board of its own;
+ * the splice is the same either way.
+ */
+const BOARDS = {
+  'lcd-hello': 'board-lcd.txt',
+};
 
 /** The FQBN the examples are built for; the element emulates this board. */
 const FQBN = 'arduino:avr:uno';
@@ -135,12 +149,13 @@ function compile(cli, name, outDir) {
 
 /** The board template with the firmware spliced into the Uno element's line. */
 function circuit(name, image) {
-  const board = fs.readFileSync(path.join(assets, 'board.txt'), 'utf8');
+  const boardName = BOARDS[name] ?? 'board.txt';
+  const board = fs.readFileSync(path.join(assets, boardName), 'utf8');
   const lines = board.split('\n');
   const uno = lines.findIndex((l) => l.startsWith('217 '));
-  if (uno < 0) fail('board.txt has no Arduino Uno element line (one starting with "217 ")');
+  if (uno < 0) fail(`${boardName} has no Arduino Uno element line (one starting with "217 ")`);
   const fields = lines[uno].split(' ');
-  if (fields.at(-1) !== '-') fail('board.txt\'s Uno line should end with "-" where the firmware goes');
+  if (fields.at(-1) !== '-') fail(`${boardName}'s Uno line should end with "-" where the firmware goes`);
   fields[fields.length - 1] = base64(image);
   lines[uno] = fields.join(' ');
   return { text: lines.join('\n'), hex: image.length };

@@ -78,6 +78,7 @@ node scripts/smoke.mjs                # 同一套做法的行为验收
 - **测试规范**（共享 harness、组合/不变式测试、语料库回归、网页端 smoke 的断言方式）→ `docs/TESTING.md`
 - **踩过的坑**（历史 bug 与教训，改相关代码前扫一眼对应主题）→ `docs/PITFALLS.md`
 - **与 Java 版本的已知行为偏离**（RNG、墙上时钟、示波器细节等的实现向清单）→ `docs/DEVIATIONS.md`
+- **Arduino 仿真**（AVR 核、Uno 元件、I²C 总线与显示模块的现状、偏离、踩坑，加外设/加 I²C 器件的配方与候选方向）→ `docs/ARDUINO.md`
 - **`assets/arduino/` 示例电路怎么维护**（生成、`--check`、新增一个例子要改哪几处）→ `docs/ARDUINO_EXAMPLES.md`
 - **核心为什么这样分层**（`Base`/`State` 分离、kind 表、显示列表、view/editor、文件格式即接口）→ `ARCHITECTURE.md`，这里不重复
 

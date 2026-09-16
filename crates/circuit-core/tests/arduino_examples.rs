@@ -11,7 +11,8 @@
 //! Regenerating them is `node scripts/build-arduino-examples.mjs` (see its
 //! header); the board file's `cycles_per_step` is 8_000, so every timestep is
 //! 8_000 cycles of firmware — about what 16 MHz does in real time here, which
-//! is what makes a `delay(150)` a 150 ms flash on the screen.
+//! is what makes a `delay(150)` a 150 ms flash on the screen. The LCD example
+//! runs on a board of its own at 65_536; its test says why.
 
 mod harness;
 
@@ -22,6 +23,7 @@ use harness::*;
 const LED_CHASE: &str = include_str!("../../../assets/arduino/led-chase.txt");
 const BUTTON_LED: &str = include_str!("../../../assets/arduino/button-led.txt");
 const SERIAL_ECHO: &str = include_str!("../../../assets/arduino/serial-echo.txt");
+const LCD_HELLO: &str = include_str!("../../../assets/arduino/lcd-hello.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -174,4 +176,45 @@ fn the_serial_echo_example_answers_the_console() {
     c.assert_clean();
     let echo = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
     assert_eq!(echo, "hi  <- your line came back\r\n");
+}
+
+/// What the LCD example's panel shows, as its two 16-character lines.
+fn lcd_lines(c: &Circuit, lcd: usize) -> Vec<String> {
+    let mut info = vec![String::new(); 8];
+    c.sim.elms[lcd].get_info(&mut info);
+    // The element's info rows 3 and 4 are the two lines, bracketed.
+    info[3..5]
+        .iter()
+        .map(|l| l.trim_matches(|ch| ch == '[' || ch == ']').to_string())
+        .collect()
+}
+
+#[test]
+fn the_lcd_example_greets_and_counts_its_uptime() {
+    // This example runs on its own board (`board-lcd.txt`): the Uno's A4/A5
+    // wired to an LCD 1602 I2C module on its own 5 V rail. Its Uno line asks
+    // for 65_536 cycles per timestep rather than the other boards' 8_000,
+    // because `lcd.init()` waits 1.05 s for the panel to power up — at 8_000
+    // that is 2100 timesteps of a dark screen before the first character,
+    // several seconds in a browser.
+    let mut c = Circuit::new(LCD_HELLO);
+    assert_wiring_is_clean(&c);
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+
+    // One firmware second is 16_000_000 / 65_536 = 244.1 timesteps. The
+    // power-up wait ends at step 256.4, setup() writes the greeting within a
+    // dozen steps, and the first pass of loop() prints `millis() / 1000`, which
+    // is 1 by then. Stepped once: display on at 261, "uptime 1 s" complete at
+    // 272.
+    c.run(300);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec!["Hello, Arduino! ", "uptime 1 s      "]);
+
+    // loop() redraws every delay(200) plus the ~15 ms the redraw itself takes,
+    // so the first pass to start after 2.0 s (step 488) lands a few passes
+    // later: stepped once, "2 s" appeared at step 536 and "3 s" not until 748.
+    // Step 560 sits well inside the "2 s" stretch.
+    c.run(560 - 300);
+    c.assert_clean();
+    assert_eq!(lcd_lines(&c, lcd), vec!["Hello, Arduino! ", "uptime 2 s      "]);
 }

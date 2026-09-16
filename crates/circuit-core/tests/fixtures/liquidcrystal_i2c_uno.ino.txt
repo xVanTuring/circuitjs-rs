@@ -1,0 +1,48 @@
+// A 16x2 LCD on a PCF8574 backpack at 0x27, driven by LiquidCrystal_I2C 2.0.0
+// (the library as installed by `arduino-cli lib install LiquidCrystal_I2C`).
+//
+// Everything happens in setup(), so the panel's final state is fixed:
+//   line 1: "Hello, circuit!"
+//   line 2: a custom heart (CGRAM 0), then the two Wire probes' results
+// and the console gets the same two results. A PCF8574 answers at 0x27 and a
+// PCF8574A at 0x3F, so with one module on the bus the probes report 0
+// ("success") and 2 ("address send, NACK received").
+//
+// init() waits delay(50) + delay(1000) before its first command, the
+// library's allowance for the panel's power-up — the timing the test pins.
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+byte heart[8] = {0x00, 0x0A, 0x1F, 0x1F, 0x0E, 0x04, 0x00, 0x00};
+
+static uint8_t probe(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission();
+}
+
+void setup() {
+  Serial.begin(9600);
+  lcd.init();
+  lcd.backlight();
+  lcd.createChar(0, heart);
+
+  lcd.setCursor(0, 0);
+  lcd.print("Hello, circuit!");
+
+  uint8_t here = probe(0x27);
+  uint8_t there = probe(0x3F);
+  lcd.setCursor(0, 1);
+  lcd.write(byte(0));
+  lcd.print(" 27:");
+  lcd.print(here);
+  lcd.print(" 3F:");
+  lcd.print(there);
+
+  Serial.print(here);
+  Serial.print(' ');
+  Serial.println(there);
+}
+
+void loop() {}

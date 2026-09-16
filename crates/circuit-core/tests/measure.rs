@@ -793,7 +793,9 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Cc2Neg, ElmKind::Comparator, ElmKind::Ota, ElmKind::Optocoupler,
     ElmKind::OpAmpReal, ElmKind::CustomComposite, ElmKind::DcMotor, ElmKind::ThermistorNtc,
     ElmKind::Ldr, ElmKind::AudioOutput, ElmKind::Lamp, ElmKind::Output,
-    ElmKind::ArduinoUno,
+    // The Uno and the display it drives: both show what they are doing on the
+    // canvas and in the info panel, but neither measures the circuit.
+    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

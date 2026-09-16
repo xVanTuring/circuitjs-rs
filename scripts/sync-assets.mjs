@@ -76,6 +76,7 @@ const EXAMPLES = [
   ['led-chase', 'LED Chaser'],
   ['button-led', 'Button and LEDs'],
   ['serial-echo', 'Serial Echo'],
+  ['lcd-hello', 'I2C LCD 16x2'],
 ];
 
 /** The examples as `setuplist.txt` lines, in the original's menu dialect. */

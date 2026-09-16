@@ -20,6 +20,7 @@
 //! | [`units`] | CircuitJS1's number formatting (`2.2kΩ`, `5 mV`, ...) |
 //! | [`matrix`] | dense MNA matrix with the original Crout LU factorisation |
 //! | [`elm`] | the [`elm::Elm`] trait and every element implementation |
+//! | [`i2c`] | the transaction-level I²C bus two wired elements talk over |
 //! | [`sim`] | node analysis, matrix stamping, the time-stepping loop |
 //! | [`parse`] | the CircuitJS1 text format (`.txt` save files, `cct=` URLs) |
 //! | [`models`] | named diode/transistor/logic/subcircuit model registries |
@@ -38,6 +39,7 @@ pub mod editor;
 pub mod elm;
 pub mod expr;
 pub mod geom;
+pub mod i2c;
 pub mod matrix;
 pub mod models;
 pub mod parse;

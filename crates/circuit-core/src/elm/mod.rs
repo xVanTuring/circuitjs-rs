@@ -28,6 +28,7 @@ pub mod analog;
 pub mod arduino;
 pub mod digital;
 pub mod discrete;
+pub mod display;
 pub mod logic;
 pub mod magnetics;
 pub mod measure;
@@ -207,8 +208,10 @@ pub enum ElmKind {
     DataRecorder,
     StopTrigger,
 
-    // microcontroller (original to this port, no Java counterpart)
+    // microcontroller and the displays that hang off it
+    // (original to this port, no Java counterpart)
     ArduinoUno,
+    Lcd1602I2c,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -308,7 +311,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // --- microcontroller ------------------------------------------------
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
-        ArduinoUno => CircuitElm,
+        // Nor is the display: its four posts are not a chip's pin array.
+        ArduinoUno | Lcd1602I2c => CircuitElm,
     })
 }
 
@@ -349,7 +353,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::DcMotor, ElmKind::ThermistorNtc, ElmKind::Ldr, ElmKind::AudioOutput,
     ElmKind::Lamp, ElmKind::Output, ElmKind::Probe, ElmKind::TestPoint,
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
-    ElmKind::ArduinoUno,
+    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
