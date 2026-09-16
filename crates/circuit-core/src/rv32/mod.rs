@@ -69,6 +69,18 @@ pub trait Bus {
     fn fetch16(&mut self, addr: u32) -> Result<u16, BusFault> {
         self.read(addr, Width::Half).map(|v| v as u16)
     }
+
+    /// A CSR the chip implements itself — a vendor counter that has to follow
+    /// the chip's clock, say — or `None` to leave it to the hart's CSR file.
+    fn csr_read(&mut self, _addr: u16) -> Option<u32> {
+        None
+    }
+
+    /// A write to a CSR the chip implements itself; `false` leaves it to the
+    /// hart's CSR file.
+    fn csr_write(&mut self, _addr: u16, _value: u32) -> bool {
+        false
+    }
 }
 
 /// Synchronous exceptions, numbered as `mcause` reports them (privileged spec

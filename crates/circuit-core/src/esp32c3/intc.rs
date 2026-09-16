@@ -13,7 +13,12 @@
 //! line 0 cannot be used. A line is *pending* while any source mapped to it
 //! is asserted (level type) or from a rising edge until software clears it
 //! (edge type). The CPU takes the pending, enabled line with the highest
-//! priority above the threshold.
+//! priority at or above the threshold; priority 0 never interrupts.
+//!
+//! "At or above" is what software relies on: FreeRTOS runs with the
+//! threshold at `RVHAL_INTR_ENABLE_THRESH` (1) and allocates its interrupts
+//! at priority 1, and the interrupt entry masks the taken level by raising
+//! the threshold to priority + 1 — neither works with "strictly above".
 //!
 //! Two choices the documentation leaves open: equal priorities go to the
 //! lower line number, and a set bit in `CPU_INT_CLEAR` keeps that line's
@@ -45,6 +50,7 @@ pub const SRC_TG0_T0: usize = 32;
 pub const SRC_TG0_WDT: usize = 33;
 pub const SRC_TG1_T0: usize = 34;
 pub const SRC_TG1_WDT: usize = 35;
+pub const SRC_SPI1: usize = 18;
 pub const SRC_SYSTIMER_TARGET0: usize = 37;
 pub const SRC_SYSTIMER_TARGET1: usize = 38;
 pub const SRC_SYSTIMER_TARGET2: usize = 39;
@@ -137,7 +143,7 @@ impl Intc {
                 Some((bp, _)) => p > bp,
                 None => true,
             };
-            if p > self.threshold && beats {
+            if p > 0 && p >= self.threshold && beats {
                 best = Some((p, n));
             }
         }
@@ -211,23 +217,31 @@ mod tests {
     }
 
     #[test]
-    fn a_routed_level_source_is_due_while_asserted_and_above_threshold() {
+    fn a_routed_level_source_is_due_while_asserted_and_at_or_above_threshold() {
         let mut intc = Intc::default();
+        // FreeRTOS's running threshold, and a level-1 interrupt.
         intc.write(CPU_INT_THRESH, 1);
         route(&mut intc, SRC_SYSTIMER_TARGET0, 7, 1);
         intc.set_source(SRC_SYSTIMER_TARGET0, true);
         assert_eq!(intc.read(INTR_STATUS_1), Some(1 << (37 - 32)));
         assert_eq!(intc.read(CPU_INT_EIP_STATUS), Some(1 << 7));
-        assert_eq!(intc.due(), None, "priority 1 is not above threshold 1");
-        intc.write(CPU_INT_PRI_0 + 4 * 7, 2);
-        assert_eq!(intc.due(), Some(7));
+        assert_eq!(intc.due(), Some(7), "priority 1 at threshold 1");
         // The handler raises the threshold to priority + 1.
-        intc.write(CPU_INT_THRESH, 3);
+        intc.write(CPU_INT_THRESH, 2);
         assert_eq!(intc.due(), None);
         intc.write(CPU_INT_THRESH, 1);
         intc.set_source(SRC_SYSTIMER_TARGET0, false);
         assert_eq!(intc.due(), None);
         assert_eq!(intc.read(CPU_INT_EIP_STATUS), Some(0));
+    }
+
+    #[test]
+    fn priority_zero_never_interrupts() {
+        let mut intc = Intc::default();
+        route(&mut intc, SRC_UART0, 5, 0);
+        intc.set_source(SRC_UART0, true);
+        assert_eq!(intc.read(CPU_INT_THRESH), Some(0));
+        assert_eq!(intc.due(), None);
     }
 
     #[test]

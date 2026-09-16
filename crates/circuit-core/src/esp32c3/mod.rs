@@ -43,6 +43,7 @@ pub mod intc;
 mod rom;
 pub mod rtc_cntl;
 pub mod spi_mem;
+pub mod systimer;
 pub mod timg;
 pub mod uart;
 pub mod usj;
@@ -53,6 +54,7 @@ pub use flash_chip::FlashChip;
 pub use intc::Intc;
 pub use rtc_cntl::RtcCntl;
 pub use spi_mem::SpiMem;
+pub use systimer::Systimer;
 pub use timg::Timg;
 pub use uart::Uart;
 pub use usj::UsbSerialJtag;
@@ -94,6 +96,13 @@ pub const MMU_TABLE: u32 = 0x600C_5000;
 /// `SYSTEM_CPU_INTR_FROM_CPU_0_REG` .. `_3_REG` (`system_reg.h`).
 pub const SYSTEM_CPU_INTR_FROM_CPU_0: u32 = 0x600C_0028;
 pub const SYSTEM_CPU_INTR_FROM_CPU_3: u32 = 0x600C_0034;
+/// `WDEV_RND_REG` (`soc/wdev_reg.h`): the random number generator.
+pub const WDEV_RND: u32 = 0x6002_60B0;
+/// Espressif's machine-mode performance counter CSRs (`riscv/rv_utils.h`):
+/// event select, mode (bit 0 counts), and the counter.
+pub const CSR_PCER: u16 = 0x7E0;
+pub const CSR_PCMR: u16 = 0x7E1;
+pub const CSR_PCCR: u16 = 0x7E2;
 /// `SOC_ROM_STACK_START`: the stack the bootloaders run on, and so the one
 /// the application starts on.
 pub const ROM_STACK_START: u32 = 0x3FCD_E710;
@@ -154,6 +163,7 @@ pub struct SocBus {
     /// SPI0 (the cache's controller) and SPI1 (software's flash access).
     pub spi_mem: [SpiMem; 2],
     pub rtc: RtcCntl,
+    pub systimer: Systimer,
     pub timg: [Timg; 2],
     pub uart: [Uart; 2],
     pub usj: UsbSerialJtag,
@@ -167,6 +177,14 @@ pub struct SocBus {
     /// by (block, host, register). Nothing analog is simulated: the bytes
     /// are only stored.
     analog: BTreeMap<(u8, u8, u8), u8>,
+    /// The performance counter CSRs: event select, mode, and the counter's
+    /// value at `perf_since`.
+    perf_event: u32,
+    perf_mode: u32,
+    perf_base: u32,
+    perf_since: u64,
+    /// State of the random number generator behind `WDEV_RND_REG`.
+    rng: u32,
     /// The ROM's `g_ticks_per_us_pro`: what `ets_get_cpu_frequency` reports.
     /// It does not change how fast the model runs.
     rom_ticks_per_us: u32,
@@ -179,6 +197,11 @@ pub struct SocBus {
     /// Ticks since power-on.
     pub now: u64,
 }
+
+/// Where the random number generator starts. The chip's generator mixes in
+/// radio and ADC noise; this one is a fixed xorshift sequence so a run
+/// replays exactly.
+const RNG_SEED: u32 = 0x2545_F491;
 
 fn le_get(mem: &[u8], off: usize, width: Width) -> u32 {
     let mut v = 0u32;
@@ -214,12 +237,21 @@ impl SocBus {
             intc: Intc::default(),
             spi_mem: [SpiMem::spi0(), SpiMem::spi1()],
             rtc: RtcCntl::default(),
+            systimer: Systimer::default(),
             timg: [Timg::default(), Timg::default()],
             uart: [Uart::rom_console(), Uart::default()],
             usj: UsbSerialJtag::default(),
             next_event: u64::MAX,
             reset_request: None,
             analog: BTreeMap::new(),
+            // The application reads the cycle counter (`esp_random`,
+            // `esp_cpu_get_cycle_count`) without ever enabling it: the
+            // counter is already counting cycles when control is handed over.
+            perf_event: 1,
+            perf_mode: 1,
+            perf_base: 0,
+            perf_since: 0,
+            rng: RNG_SEED,
             // The second-stage bootloader leaves the CPU at 80 MHz.
             rom_ticks_per_us: 80,
             fallback: BTreeMap::new(),
@@ -280,6 +312,7 @@ impl SocBus {
                 self.reset_request = Some(reason);
             }
         }
+        self.systimer.update(now);
         for u in &mut self.uart {
             u.update(now);
         }
@@ -301,13 +334,18 @@ impl SocBus {
         self.intc.set_source(intc::SRC_UART0, self.uart[0].irq());
         self.intc.set_source(intc::SRC_UART1, self.uart[1].irq());
         self.intc.set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
+        let [c0, c1, c2] = self.systimer.irq();
+        self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
+        self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
+        self.intc.set_source(intc::SRC_SYSTIMER_TARGET2, c2);
     }
 
     fn reschedule(&mut self) {
         let now = self.now;
         let timers = self.timg.iter().map(|t| t.next_event(now));
         let uarts = self.uart.iter().map(|u| u.next_event());
-        self.next_event = timers.chain(uarts).min().unwrap_or(u64::MAX);
+        let systimer = std::iter::once(self.systimer.next_event(now));
+        self.next_event = timers.chain(uarts).chain(systimer).min().unwrap_or(u64::MAX);
     }
 
     /// A peripheral register read, dispatched to the block that owns it.
@@ -325,6 +363,7 @@ impl SocBus {
             usj::BASE => self.usj.read(off),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
+            systimer::BASE => self.systimer.read(off),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => Some(self.mmu.entry((off / 4) as usize)),
             _ => None,
         };
@@ -334,6 +373,15 @@ impl SocBus {
                 self.sync_interrupts();
             }
             return v;
+        }
+        if reg == WDEV_RND {
+            // xorshift32 (Marsaglia, "Xorshift RNGs", 2003): 13, 17, 5.
+            let mut x = self.rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.rng = x;
+            return x;
         }
         self.unmodelled.entry(reg).or_default().reads += 1;
         self.fallback.get(&reg).copied().unwrap_or(0)
@@ -354,6 +402,7 @@ impl SocBus {
             usj::BASE => self.usj.write(off, v),
             spi_mem::SPI0_BASE => self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash),
             spi_mem::SPI1_BASE => self.spi_mem[1].write(off, v, &mut self.flash_chip, &mut self.flash),
+            systimer::BASE => self.systimer.write(off, v, now),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => {
                 self.mmu.set_entry((off / 4) as usize, v);
                 true
@@ -445,6 +494,49 @@ impl Bus for SocBus {
             return self.flash_read(addr, Width::Half).map(|v| v as u16);
         }
         self.read(addr, Width::Half).map(|v| v as u16)
+    }
+
+    /// The performance counter counts clock cycles while its mode enables
+    /// it and some event is selected. Every instruction is one cycle here,
+    /// so the cycle and instruction events count alike.
+    fn csr_read(&mut self, addr: u16) -> Option<u32> {
+        match addr {
+            CSR_PCER => Some(self.perf_event),
+            CSR_PCMR => Some(self.perf_mode),
+            CSR_PCCR => Some(self.perf_count()),
+            _ => None,
+        }
+    }
+
+    fn csr_write(&mut self, addr: u16, value: u32) -> bool {
+        match addr {
+            CSR_PCER | CSR_PCMR => {
+                self.perf_base = self.perf_count();
+                self.perf_since = self.now;
+                if addr == CSR_PCER {
+                    self.perf_event = value;
+                } else {
+                    self.perf_mode = value;
+                }
+            }
+            CSR_PCCR => {
+                self.perf_base = value;
+                self.perf_since = self.now;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl SocBus {
+    fn perf_count(&self) -> u32 {
+        if self.perf_mode & 1 != 0 && self.perf_event != 0 {
+            self.perf_base
+                .wrapping_add((self.now - self.perf_since) as u32)
+        } else {
+            self.perf_base
+        }
     }
 }
 

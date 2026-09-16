@@ -4,22 +4,32 @@
 //! which peripheral registers the firmware touched that have no model yet.
 //!
 //! ```text
-//! cargo run --release -p circuit-core --example esp32c3_run -- <merged.bin> [ms]
+//! cargo run --release -p circuit-core --example esp32c3_run -- <merged.bin> [ms] [--calls N]
 //! ```
 //!
 //! `merged.bin` is the whole flash from offset 0, as `arduino-cli compile`
-//! writes it next to the sketch (`<sketch>.ino.merged.bin`).
+//! writes it next to the sketch (`<sketch>.ino.merged.bin`). `--calls N`
+//! steps one instruction at a time and prints the last N function calls
+//! (target and return address) when the run ends — feed the addresses to
+//! `riscv32-esp-elf-addr2line -f -e <sketch>.ino.elf`.
 
 use circuit_core::esp32c3::{Esp32c3, TICKS_PER_SECOND};
+use std::collections::VecDeque;
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let Some(path) = args.next() else {
-        eprintln!("usage: esp32c3_run <merged.bin> [ms]");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(path) = args.first() else {
+        eprintln!("usage: esp32c3_run <merged.bin> [ms] [--calls N]");
         std::process::exit(2);
     };
-    let ms: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let image = std::fs::read(&path).unwrap_or_else(|e| {
+    let ms: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let calls: usize = args
+        .iter()
+        .position(|a| a == "--calls")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let image = std::fs::read(path).unwrap_or_else(|e| {
         eprintln!("{path}: {e}");
         std::process::exit(2);
     });
@@ -35,8 +45,30 @@ fn main() {
     let started = std::time::Instant::now();
     let mut last_pc = 0;
     let mut same = 0;
-    for t in 0..ms {
-        soc.run(tick_ms);
+    let mut recent: VecDeque<(u32, u32)> = VecDeque::new();
+    'run: for t in 0..ms {
+        if calls > 0 {
+            let end = soc.bus.now + tick_ms;
+            while soc.bus.now < end {
+                let before = soc.hart.pc;
+                soc.run(1);
+                let pc = soc.hart.pc;
+                let ra = soc.hart.x(1);
+                // A call lands somewhere new with ra pointing just past the
+                // instruction that jumped.
+                if pc != before && (ra == before + 4 || ra == before + 2) {
+                    recent.push_back((pc, ra));
+                    if recent.len() > calls {
+                        recent.pop_front();
+                    }
+                }
+                if soc.halt().is_some() {
+                    break;
+                }
+            }
+        } else {
+            soc.run(tick_ms);
+        }
         let out = soc.take_console();
         if !out.is_empty() {
             print!("{}", String::from_utf8_lossy(&out));
@@ -50,6 +82,9 @@ fn main() {
         last_pc = pc;
         if same == 50 {
             eprintln!("\n[{t} ms] pc stuck at {pc:#010x}");
+            if calls > 0 {
+                break 'run;
+            }
         }
     }
     let wall = started.elapsed().as_secs_f64();
@@ -60,6 +95,36 @@ fn main() {
         soc.hart.x(2),
         soc.bus.now as f64 / TICKS_PER_SECOND as f64,
     );
+    if calls > 0 {
+        eprintln!("last {} calls (target, return):", recent.len());
+        for (to, ra) in &recent {
+            eprintln!("  {to:#010x} {ra:#010x}");
+        }
+    }
+    {
+        use circuit_core::esp32c3::intc;
+        use circuit_core::rv32::{Bus, Width, MSTATUS};
+        let mut rd = |off: u32| soc.bus.read(intc::BASE + off, Width::Word).unwrap_or(0);
+        let routed: Vec<String> = (0..intc::SOURCES as u32)
+            .filter_map(|s| {
+                let line = rd(4 * s);
+                (line != 0).then(|| format!("{s}->{line}"))
+            })
+            .collect();
+        let enable = rd(intc::CPU_INT_ENABLE);
+        let pending = rd(intc::CPU_INT_EIP_STATUS);
+        let thresh = rd(intc::CPU_INT_THRESH);
+        let prios: Vec<String> = (1..32)
+            .filter(|l| enable >> l & 1 != 0)
+            .map(|l| format!("{l}:p{}", rd(intc::CPU_INT_PRI_0 + 4 * l)))
+            .collect();
+        eprintln!(
+            "intc: routed [{}] enable {enable:#x} [{}] pending {pending:#x} thresh {thresh} mstatus {:#x}",
+            routed.join(" "),
+            prios.join(" "),
+            soc.hart.csr(MSTATUS)
+        );
+    }
     let mut regs: Vec<_> = soc.bus.unmodelled().iter().collect();
     regs.sort_by_key(|(addr, _)| **addr);
     eprintln!("unmodelled registers ({}):", regs.len());

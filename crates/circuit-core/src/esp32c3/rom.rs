@@ -55,6 +55,7 @@ pub const MD5_FINAL: u32 = 0x4000_061C;
 pub const CRC32_LE: u32 = 0x4000_0628;
 pub const ETS_EFUSE_GET_SPICONFIG: u32 = 0x4000_071C;
 pub const ETS_EFUSE_GET_WP_PAD: u32 = 0x4000_072C;
+pub const ESP_COEX_ROM_VERSION_GET: u32 = 0x4000_18AC;
 pub const ROM_I2C_READ_REG: u32 = 0x4000_1954;
 pub const ROM_I2C_READ_REG_MASK: u32 = 0x4000_1958;
 pub const ROM_I2C_WRITE_REG: u32 = 0x4000_195C;
@@ -154,6 +155,10 @@ pub const ROM_LAYOUT_AT: u32 = 0x3FF1_F000;
 pub const ROM_RESERVED_START: u32 = 0x3FCC_E710;
 /// The ROM's stack: `SOC_ROM_STACK_START` less `SOC_ROM_STACK_SIZE`.
 pub const ROM_STACK_BOTTOM: u32 = 0x3FCD_C710;
+/// Where the model keeps the string `esp_coex_rom_version_get` returns. The
+/// application only prints it.
+pub const COEX_VERSION_AT: u32 = 0x3FF1_F100;
+const COEX_VERSION: &[u8] = b"sim\0";
 
 /// A return address in the ROM window that no ROM function occupies: a
 /// program function called back from a ROM function (`qsort`'s comparator)
@@ -221,6 +226,8 @@ impl Esp32c3 {
             put(rom, ROM_LAYOUT_AT + 4 * i as u32, *v);
         }
         put(rom, ETS_ROM_LAYOUT_P, ROM_LAYOUT_AT);
+        let at = (COEX_VERSION_AT - ROM_DATA_LOW) as usize;
+        rom[at..at + COEX_VERSION.len()].copy_from_slice(COEX_VERSION);
     }
 
     /// Carry out the ROM function at `addr` and return to `ra`, or halt.
@@ -439,6 +446,7 @@ impl Esp32c3 {
                 self.ret(!c);
                 return Ok(CALL_TICKS + len as u64 * 4);
             }
+            ESP_COEX_ROM_VERSION_GET => self.ret(COEX_VERSION_AT),
             ETS_EFUSE_GET_SPICONFIG => self.ret(EFUSE_FLASH_DEFAULT_SPI),
             ETS_EFUSE_GET_WP_PAD => self.ret(EFUSE_NO_WP_PAD),
             ROM_I2C_READ_REG | ROM_I2C_READ_REG_MASK => {

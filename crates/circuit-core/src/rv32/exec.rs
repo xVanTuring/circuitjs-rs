@@ -180,12 +180,12 @@ impl Hart {
             // MISC-MEM: FENCE and FENCE.I have nothing to synchronise in an
             // interpreter.
             0x0F if funct3(inst) <= 1 => self.pc = next,
-            0x73 => self.exec_system(inst, next),
+            0x73 => self.exec_system(bus, inst, next),
             _ => self.illegal(inst),
         }
     }
 
-    fn exec_system(&mut self, inst: u32, next: u32) {
+    fn exec_system<B: Bus>(&mut self, bus: &mut B, inst: u32, next: u32) {
         let f3 = funct3(inst);
         if f3 == 0 {
             match inst {
@@ -214,7 +214,13 @@ impl Hart {
         } else {
             self.x[field]
         };
-        let old = self.csrs.read(csr);
+        // CSRRW/CSRRWI into x0 do not read the CSR at all (Zicsr §9.1), which
+        // matters once a read can have side effects.
+        let old = if f3 & 3 == 1 && rd(inst) == 0 {
+            0
+        } else {
+            bus.csr_read(csr).unwrap_or_else(|| self.csrs.read(csr))
+        };
         let new = match f3 & 3 {
             1 => Some(src),
             // CSRRS/CSRRC with a zero source do not write at all, so they
@@ -223,7 +229,7 @@ impl Hart {
             _ => (field != 0).then_some(old & !src),
         };
         if let Some(v) = new {
-            if self.csrs.write(csr, v).is_err() {
+            if !bus.csr_write(csr, v) && self.csrs.write(csr, v).is_err() {
                 return self.illegal(inst);
             }
         }
@@ -588,6 +594,60 @@ mod tests {
             0,
             "the faulting instruction does not link rd"
         );
+    }
+
+    /// A bus whose chip implements CSR 0x7E2 as a counter of its reads.
+    struct CountingCsr {
+        ram: Ram,
+        reads: u32,
+        written: Option<u32>,
+    }
+
+    impl Bus for CountingCsr {
+        fn read(&mut self, addr: u32, width: Width) -> Result<u32, BusFault> {
+            self.ram.read(addr, width)
+        }
+        fn write(&mut self, addr: u32, width: Width, value: u32) -> Result<(), BusFault> {
+            self.ram.write(addr, width, value)
+        }
+        fn csr_read(&mut self, addr: u16) -> Option<u32> {
+            (addr == 0x7E2).then(|| {
+                self.reads += 1;
+                self.reads
+            })
+        }
+        fn csr_write(&mut self, addr: u16, value: u32) -> bool {
+            if addr == 0x7E2 {
+                self.written = Some(value);
+            }
+            addr == 0x7E2
+        }
+    }
+
+    #[test]
+    fn the_bus_can_take_over_a_csr() {
+        let (mut h, ram) = prog(&[
+            Ins::W(csr_op(CSRRS, A0, 0, 0x7E2)),
+            Ins::W(csr_op(CSRRS, A1, 0, 0x7E2)),
+            Ins::W(csr_op(CSRRWI, A2, 9, 0x7E2)),
+            Ins::W(csr_op(CSRRW, 0, A1, MSCRATCH as u32)),
+            Ins::W(csr_op(CSRRWI, 0, 4, 0x7E2)),
+        ]);
+        let mut bus = CountingCsr {
+            ram,
+            reads: 0,
+            written: None,
+        };
+        for _ in 0..5 {
+            h.step(&mut bus);
+        }
+        assert_eq!(h.x(A0 as usize), 1);
+        assert_eq!(h.x(A1 as usize), 2);
+        assert_eq!(h.x(A2 as usize), 3);
+        assert_eq!(bus.written, Some(4));
+        assert_eq!(bus.reads, 3, "csrrwi into x0 does not read");
+        assert_eq!(h.csr(0x7E2), 0, "the hart's own copy was never touched");
+        assert_eq!(h.csr(MSCRATCH), 2, "other CSRs are still the hart's");
     }
 
     #[test]

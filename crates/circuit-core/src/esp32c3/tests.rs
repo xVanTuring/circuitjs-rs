@@ -118,6 +118,50 @@ fn registers_without_a_model_remember_writes_and_are_logged() {
 }
 
 #[test]
+fn the_performance_counter_follows_the_clock_once_enabled() {
+    let mut soc = Esp32c3::new();
+    soc.bus.now = 100;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(100), "counting from the start");
+    assert!(soc.bus.csr_write(CSR_PCMR, 0));
+    soc.bus.now = 500;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(100), "stopped");
+    assert!(soc.bus.csr_write(CSR_PCCR, 0));
+    assert!(soc.bus.csr_write(CSR_PCMR, 1));
+    soc.bus.now = 1_500;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(1_000));
+    assert!(soc.bus.csr_write(CSR_PCCR, 7));
+    soc.bus.now = 1_550;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(57));
+    assert!(soc.bus.csr_write(CSR_PCMR, 0));
+    soc.bus.now = 9_999;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(57), "stopped");
+    assert_eq!(soc.bus.csr_read(0x300), None, "mstatus stays the hart's");
+}
+
+#[test]
+fn the_random_number_register_never_repeats_soon_and_replays_exactly() {
+    let draw = || {
+        let mut soc = Esp32c3::new();
+        (0..1000)
+            .map(|_| soc.bus.read(WDEV_RND, Width::Word).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let a = draw();
+    assert_eq!(a, draw());
+    let mut sorted = a.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 1000);
+    assert!(soc_unmodelled_is_empty());
+}
+
+fn soc_unmodelled_is_empty() -> bool {
+    let mut soc = Esp32c3::new();
+    let _ = soc.bus.read(WDEV_RND, Width::Word);
+    soc.bus.unmodelled().is_empty()
+}
+
+#[test]
 fn erased_flash_does_not_boot() {
     let mut soc = Esp32c3::new();
     assert_eq!(soc.load_flash(&[]), Err(ImageError::NoPartitionTable));
