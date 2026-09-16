@@ -17,10 +17,13 @@ CircuitJS1（Paul Falstad / Iain Sharp 的电路仿真器）的 Rust 移植版�
 先读 `README.md`（构建、状态、与原版的保真取舍）和 `ARCHITECTURE.md`（为什么这样分层、接新界面需要做什么）。本文件只讲**做事时必须遵守的规矩和容易踩的坑**。
 
 ## 进行中的工作
+参见 `WIP.md`
 
-Arduino Uno 仿真（AVR 核 + Uno 元件 + 串口控制台）在分支 `arduino-uno` 上，进度、下一步
-和踩坑清单见 **`ARDUINO_HANDOFF.md`**（工作文档，这条线收尾后请删除该文件与本段）。
-`crates/circuit-core/src/avr/`（一个外设一个文件）、`crates/circuit-core/src/elm/arduino.rs` 是它的代码。
+
+## 编码规范
+- 使用标准的rust规范开发，符合rust风格
+- 尽量编写测试代码，包括单元测试，继承测试
+- 优先编写测试代码，以TDD方案，即测试驱动开发，保证代码实现的正确性，而非实现代码后再编写测试
 
 ## 常用命令
 
