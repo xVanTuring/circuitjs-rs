@@ -152,12 +152,13 @@ fn a_program_in_flash_calls_the_rom_and_writes_sram() {
     let mut soc = Esp32c3::new();
     soc.load_flash(&flash_with(&img)).unwrap();
     soc.hart.set_x(A1 as usize, 7);
-    soc.run(1_000);
+    // Five bytes at 115200 baud: 5 * 13885 ticks on the wire.
+    soc.run(100_000);
     assert_eq!(soc.halt(), None);
     assert_eq!(soc.take_console(), b"up 7\n");
     assert_eq!(soc.bus.read(0x3FC8_0000, Width::Word), Ok(5));
     assert_eq!(soc.hart.pc, 0x4200_0038, "parked on the final jump");
-    assert!(soc.bus.now >= 1_000);
+    assert!(soc.bus.now >= 100_000);
 }
 
 #[test]

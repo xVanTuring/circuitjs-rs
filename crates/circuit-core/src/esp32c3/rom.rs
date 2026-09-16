@@ -120,6 +120,14 @@ const EFUSE_FLASH_DEFAULT_SPI: u32 = 0;
 const EFUSE_NO_WP_PAD: u32 = 0x3F;
 /// The ICache line size an ESP32-C3 reports: 32 bytes.
 const ICACHE_LINE_SIZE: u32 = 32;
+/// Analog status flags that report a finished calibration or a locked PLL,
+/// by (block, host, register): they read as set, since nothing analog is
+/// simulated and every calibration "succeeds" at once.
+/// `I2C_ULP_O_DONE_FLAG` / `I2C_ULP_BG_O_DONE_FLAG` (`regi2c_lp_bias.h`:
+/// block 0x61, register 3, bits 0 and 3) and `I2C_BBPLL_OR_CAL_END` /
+/// `I2C_BBPLL_OR_LOCK` (`regi2c_bbpll.h`: block 0x66, register 8, bits 6
+/// and 7).
+const ANALOG_DONE: [((u8, u8, u8), u8); 2] = [((0x61, 0, 3), 0x09), ((0x66, 0, 8), 0xC0)];
 
 /// The flat cost of a call, before any per-byte work.
 const CALL_TICKS: u64 = 16;
@@ -145,10 +153,7 @@ impl Esp32c3 {
             } else {
                 RTC_SW_CPU_RESET
             };
-            if let Err(e) = self.boot() {
-                self.halt = Some(Halt::BootFailed(e));
-            }
-            self.reset_reason = reason;
+            self.reset(reason);
             self.bus.now += CALL_TICKS;
             return;
         }
@@ -357,7 +362,11 @@ impl Esp32c3 {
             ETS_EFUSE_GET_WP_PAD => self.ret(EFUSE_NO_WP_PAD),
             ROM_I2C_READ_REG | ROM_I2C_READ_REG_MASK => {
                 let key = (self.arg(0) as u8, self.arg(1) as u8, self.arg(2) as u8);
-                let v = self.bus.analog.get(&key).copied().unwrap_or(0) as u32;
+                let status = ANALOG_DONE
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map_or(0, |(_, bits)| *bits);
+                let v = (self.bus.analog.get(&key).copied().unwrap_or(0) | status) as u32;
                 if addr == ROM_I2C_READ_REG {
                     self.ret(v);
                 } else {
@@ -696,7 +705,10 @@ impl Esp32c3 {
             }
         }
         let n = out.len();
-        self.bus.console.extend_from_slice(&out);
+        // The ROM's putc waits for FIFO room rather than dropping bytes.
+        let now = self.bus.now;
+        self.bus.uart[0].transmit_blocking(&out, now);
+        self.bus.service();
         self.ret(n as u32);
         Ok(CALL_TICKS + (at - fmt) as u64 * 4 + n as u64 * 8)
     }
@@ -962,13 +974,34 @@ mod tests {
         }
     }
 
+    /// The console once a second has passed: printf's bytes go out through
+    /// UART0 at 115200 baud, 86.8 µs apiece.
+    fn console_later(soc: &mut Esp32c3) -> Vec<u8> {
+        soc.bus.now += TICKS_PER_SECOND;
+        soc.take_console()
+    }
+
+    #[test]
+    fn printf_output_takes_uart_time() {
+        let mut soc = chip();
+        put_str(&mut soc, BUF, b"ab");
+        call(&mut soc, ESP_ROM_PRINTF, &[BUF]);
+        assert_eq!(soc.take_console(), b"", "nothing has left the wire yet");
+        // One frame at the ROM's 115200 baud is 13885 ticks.
+        let started = soc.bus.now - CALL_TICKS - 2 * 4 - 2 * 8;
+        soc.bus.now = started + 13_885;
+        assert_eq!(soc.take_console(), b"a");
+        soc.bus.now = started + 2 * 13_885;
+        assert_eq!(soc.take_console(), b"b");
+    }
+
     fn printf(args: &[u32], fmt: &[u8]) -> String {
         let mut soc = chip();
         put_str(&mut soc, BUF, fmt);
         let mut all = vec![BUF];
         all.extend_from_slice(args);
         let n = call(&mut soc, ESP_ROM_PRINTF, &all[..all.len().min(8)]);
-        let out = String::from_utf8(soc.take_console()).unwrap();
+        let out = String::from_utf8(console_later(&mut soc)).unwrap();
         assert_eq!(n as usize, out.len());
         out
     }
@@ -1110,7 +1143,7 @@ mod tests {
         soc.bus.write(sp, Width::Word, 8).unwrap();
         soc.bus.write(sp + 4, Width::Word, BUF + 0x40).unwrap();
         call(&mut soc, ESP_ROM_PRINTF, &[BUF, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(soc.take_console(), b"1 2 3 4 5 6 7 8 end");
+        assert_eq!(console_later(&mut soc), b"1 2 3 4 5 6 7 8 end");
     }
 
     #[test]

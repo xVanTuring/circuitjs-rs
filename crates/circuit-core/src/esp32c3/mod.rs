@@ -40,10 +40,18 @@ mod flash;
 pub mod image;
 pub mod intc;
 mod rom;
+pub mod rtc_cntl;
+pub mod timg;
+pub mod uart;
+pub mod usj;
 
 pub use flash::{Mmu, DEFAULT_FLASH_SIZE, ERASED, MMU_ENTRIES, MMU_INVALID, PAGE_SIZE};
 pub use image::{AppImage, ImageError, Partition, Segment};
 pub use intc::Intc;
+pub use rtc_cntl::RtcCntl;
+pub use timg::Timg;
+pub use uart::Uart;
+pub use usj::UsbSerialJtag;
 
 use crate::rv32::{Bus, BusFault, Hart, Width};
 use std::collections::BTreeMap;
@@ -125,6 +133,16 @@ pub struct SocBus {
     flash: Vec<u8>,
     pub mmu: Mmu,
     pub intc: Intc,
+    pub rtc: RtcCntl,
+    pub timg: [Timg; 2],
+    pub uart: [Uart; 2],
+    pub usj: UsbSerialJtag,
+    /// The earliest tick at which some peripheral has something to do
+    /// (`u64::MAX` when none has). The run loop calls
+    /// [`SocBus::service`] when time reaches it.
+    next_event: u64,
+    /// A reset a peripheral asked for, with the reason the ROM will report.
+    reset_request: Option<u32>,
     /// The analog blocks behind the internal I²C bus (`esp_rom_regi2c_*`),
     /// by (block, host, register). Nothing analog is simulated: the bytes
     /// are only stored.
@@ -135,7 +153,8 @@ pub struct SocBus {
     /// Registers without a model keep the last value written.
     fallback: BTreeMap<u32, u32>,
     unmodelled: BTreeMap<u32, Unmodelled>,
-    /// Bytes the program has printed on the console.
+    /// Bytes UART0 has sent — the console — until the host collects them.
+    /// Kept here rather than in the UART so a reset does not lose them.
     console: Vec<u8>,
     /// Ticks since power-on.
     pub now: u64,
@@ -171,6 +190,12 @@ impl SocBus {
             flash: vec![ERASED; DEFAULT_FLASH_SIZE],
             mmu: Mmu::default(),
             intc: Intc::default(),
+            rtc: RtcCntl::default(),
+            timg: [Timg::default(), Timg::default()],
+            uart: [Uart::rom_console(), Uart::default()],
+            usj: UsbSerialJtag::default(),
+            next_event: u64::MAX,
+            reset_request: None,
             analog: BTreeMap::new(),
             // The second-stage bootloader leaves the CPU at 80 MHz.
             rom_ticks_per_us: 80,
@@ -215,15 +240,74 @@ impl SocBus {
         Ok(v)
     }
 
+    /// Bring every timed peripheral up to `now`, raise or drop the interrupt
+    /// sources that follow from it, and work out when to look again.
+    pub fn service(&mut self) {
+        let now = self.now;
+        for (i, t) in self.timg.iter_mut().enumerate() {
+            if let Some(kind) = t.update(now) {
+                // TG0WDT_SYS_RESET / TG1WDT_SYS_RESET, TG0WDT_CPU_RESET /
+                // TG1WDT_CPU_RESET (`rom/rtc.h`).
+                let reason = match (i, kind) {
+                    (0, timg::WdtReset::System) => 7,
+                    (_, timg::WdtReset::System) => 8,
+                    (0, timg::WdtReset::Cpu) => 11,
+                    (_, timg::WdtReset::Cpu) => 17,
+                };
+                self.reset_request = Some(reason);
+            }
+        }
+        for u in &mut self.uart {
+            u.update(now);
+        }
+        let sent = self.uart[0].take_sent();
+        self.console.extend_from_slice(&sent);
+        self.sync_interrupts();
+        self.reschedule();
+    }
+
+    /// Present each peripheral's interrupt outputs to the matrix.
+    fn sync_interrupts(&mut self) {
+        let (t0, wdt) = self.timg[0].irq();
+        self.intc.set_source(intc::SRC_TG0_T0, t0);
+        self.intc.set_source(intc::SRC_TG0_WDT, wdt);
+        let (t0, wdt) = self.timg[1].irq();
+        self.intc.set_source(intc::SRC_TG1_T0, t0);
+        self.intc.set_source(intc::SRC_TG1_WDT, wdt);
+        self.intc.set_source(intc::SRC_RTC_CORE, self.rtc.irq());
+        self.intc.set_source(intc::SRC_UART0, self.uart[0].irq());
+        self.intc.set_source(intc::SRC_UART1, self.uart[1].irq());
+        self.intc.set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
+    }
+
+    fn reschedule(&mut self) {
+        let now = self.now;
+        let timers = self.timg.iter().map(|t| t.next_event(now));
+        let uarts = self.uart.iter().map(|u| u.next_event());
+        self.next_event = timers.chain(uarts).min().unwrap_or(u64::MAX);
+    }
+
     /// A peripheral register read, dispatched to the block that owns it.
     fn register_read(&mut self, reg: u32) -> u32 {
         let off = reg & 0xFFF;
-        let modelled = match reg & !0xFFF {
+        let now = self.now;
+        let block = reg & !0xFFF;
+        let modelled = match block {
             intc::BASE => self.intc.read(off),
+            rtc_cntl::BASE => self.rtc.read(off),
+            timg::TIMG0_BASE => self.timg[0].read(off, now),
+            timg::TIMG1_BASE => self.timg[1].read(off, now),
+            uart::UART0_BASE => self.uart[0].read(off),
+            uart::UART1_BASE => self.uart[1].read(off),
+            usj::BASE => self.usj.read(off),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => Some(self.mmu.entry((off / 4) as usize)),
             _ => None,
         };
         if let Some(v) = modelled {
+            // Reading a receive FIFO can drop its interrupt level.
+            if matches!(block, uart::UART0_BASE | uart::UART1_BASE) {
+                self.sync_interrupts();
+            }
             return v;
         }
         self.unmodelled.entry(reg).or_default().reads += 1;
@@ -233,8 +317,16 @@ impl SocBus {
     /// A peripheral register write, dispatched to the block that owns it.
     fn register_write(&mut self, reg: u32, v: u32) {
         let off = reg & 0xFFF;
-        let modelled = match reg & !0xFFF {
+        let now = self.now;
+        let block = reg & !0xFFF;
+        let modelled = match block {
             intc::BASE => self.intc.write(off, v),
+            rtc_cntl::BASE => self.rtc.write(off, v, now),
+            timg::TIMG0_BASE => self.timg[0].write(off, v, now),
+            timg::TIMG1_BASE => self.timg[1].write(off, v, now),
+            uart::UART0_BASE => self.uart[0].write(off, v, now),
+            uart::UART1_BASE => self.uart[1].write(off, v, now),
+            usj::BASE => self.usj.write(off, v),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => {
                 self.mmu.set_entry((off / 4) as usize, v);
                 true
@@ -242,6 +334,10 @@ impl SocBus {
             _ => false,
         };
         if modelled {
+            // A write can move a deadline or change an interrupt output.
+            if block != MMU_TABLE && block != intc::BASE {
+                self.service();
+            }
             return;
         }
         // SYSTEM_CPU_INTR_FROM_CPU_0..3: software interrupts, level sources
@@ -358,7 +454,6 @@ impl Esp32c3 {
         let size = image.len().max(DEFAULT_FLASH_SIZE).next_power_of_two();
         self.bus.flash = vec![ERASED; size];
         self.bus.flash[..image.len()].copy_from_slice(image);
-        self.reset_reason = rom::POWERON_RESET;
         self.boot()
     }
 
@@ -366,13 +461,30 @@ impl Esp32c3 {
     /// names, as the second-stage bootloader would. Flash contents and the
     /// tick count survive.
     pub fn boot(&mut self) -> Result<AppImage, ImageError> {
-        let now = self.bus.now;
-        let flash = std::mem::take(&mut self.bus.flash);
-        let console = std::mem::take(&mut self.bus.console);
-        self.bus = SocBus::new();
-        self.bus.now = now;
-        self.bus.flash = flash;
-        self.bus.console = console;
+        self.reset_reason = rom::POWERON_RESET;
+        self.start(false)
+    }
+
+    /// A reset of the digital core for `reason` (a `RESET_REASON` code): RTC
+    /// fast memory and the RTC `STORE` registers keep their contents, as
+    /// they do on the chip.
+    fn reset(&mut self, reason: u32) {
+        self.reset_reason = reason;
+        if let Err(e) = self.start(true) {
+            self.halt = Some(Halt::BootFailed(e));
+        }
+    }
+
+    fn start(&mut self, retain_rtc: bool) -> Result<AppImage, ImageError> {
+        let old = std::mem::replace(&mut self.bus, SocBus::new());
+        self.bus.now = old.now;
+        self.bus.flash = old.flash;
+        self.bus.console = old.console;
+        if retain_rtc {
+            self.bus.rtc_ram = old.rtc_ram;
+            self.bus.rtc.retain_from(&old.rtc);
+        }
+        self.bus.rtc.set_reset_cause(self.reset_reason);
         self.hart = Hart::new();
         self.halt = None;
 
@@ -410,6 +522,13 @@ impl Esp32c3 {
                 self.bus.now = end;
                 break;
             }
+            if self.bus.now >= self.bus.next_event {
+                self.bus.service();
+            }
+            if let Some(reason) = self.bus.reset_request.take() {
+                self.reset(reason);
+                continue;
+            }
             if let Some(line) = self.bus.intc.due() {
                 if !self.hart.take_interrupt(line) {
                     // A pending interrupt ends a `wfi` even when `mstatus`
@@ -418,10 +537,9 @@ impl Esp32c3 {
                 }
             }
             if self.hart.waiting {
-                // Nothing can change until a peripheral acts, and no
-                // peripheral acts on its own yet.
-                self.bus.now = end;
-                break;
+                // Nothing changes until the next peripheral event.
+                self.bus.now = self.bus.next_event.clamp(self.bus.now, end);
+                continue;
             }
             let pc = self.hart.pc;
             if (ROM_LOW..ROM_HIGH).contains(&pc) {
@@ -433,9 +551,17 @@ impl Esp32c3 {
         }
     }
 
-    /// Collect what the program has printed since the last call.
+    /// Collect what UART0 has sent since the last call.
     pub fn take_console(&mut self) -> Vec<u8> {
+        self.bus.service();
         std::mem::take(&mut self.bus.console)
+    }
+
+    /// Send bytes to UART0's receiver, as a terminal on the other end would.
+    pub fn console_input(&mut self, bytes: &[u8]) {
+        let now = self.bus.now;
+        self.bus.uart[0].receive(bytes, now);
+        self.bus.service();
     }
 }
 
