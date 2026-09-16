@@ -129,13 +129,19 @@ hints, plus the escape/unescape rules. Because the format is complete:
 The reference simulator has no microcontroller, so this is the one part of the
 port with no Java source to follow. It is split in two on purpose:
 
-- **`avr.rs` is a pure ATmega328P core.** A flat `[u8; 0x900]` data space
+- **`avr/` is a pure ATmega328P core.** A flat `[u8; 0x900]` data space
   (register file, I/O window, SRAM) makes `LD`/`ST`/`IN`/`OUT`/`PUSH`/`POP`
   share one path with no `unsafe`; the decoder is an ordered mask chain in
   datasheet order, with cycle counts from the 328P instruction summary. It has
   no reference to the simulator at all, which is what lets its tests be
   exhaustive (decode, flags, stack, vectors, HEX, base64) and lets the
-  encodings be cross-checked against `avr-as`/`avr-objdump`.
+  encodings be cross-checked against `avr-as`/`avr-objdump`. The module is
+  split one file per peripheral (`cpu`, `timers`, `usart`, `spi`, `twi`,
+  `eeprom`, `adc`, `interrupts`, `hex`, `base64`); `mod.rs` holds the chip
+  itself — the `Avr` state, reset, the data-space dispatch that routes a load
+  or store to the peripheral that owns it, and the run loop. Each peripheral
+  file keeps its registers, state, clock ticks, interrupt line and tests
+  together, and reaches the skeleton through `pub(super)`.
 - **`elm/arduino.rs` is the bridge.** One element owns the core and presents
   the 28 header posts to the solver.
 

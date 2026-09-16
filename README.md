@@ -146,7 +146,7 @@ Where the port *diverges*, it is deliberate and documented at the site:
   and reproducible length, cleared on the same events (`Scope::xy_clear`).
 
 The one **addition** with no Java counterpart is the **Arduino Uno**
-(`elm/arduino.rs` + `avr.rs`), built on the datasheet rather than on a port:
+(`elm/arduino.rs` + `avr/`), built on the datasheet rather than on a port:
 
 - **It is a fifth element family, not a `ChipElm`.** `ElmKind::ArduinoUno`
   hangs off `CircuitElm`, so none of the 74-series chip special cases (clocks,
@@ -208,7 +208,7 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
 | `crates/circuit-core/src/editor.rs` | view transform, hit-testing, selection, undo, render, info panel |
 | `crates/circuit-core/src/matrix.rs` | dense matrix + the original's LU |
 | `crates/circuit-core/src/sim.rs` | node analysis, stamping, the time-stepping loop |
-| `crates/circuit-core/src/avr.rs` | ATmega328P-class core: instruction decoder, memory map, interrupt plumbing, Intel HEX, base64 |
+| `crates/circuit-core/src/avr/` | ATmega328P-class core, one file per peripheral: instruction decoder, memory map, interrupt plumbing, timers/USART/SPI/TWI/EEPROM/ADC, Intel HEX, base64 |
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
 | `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |

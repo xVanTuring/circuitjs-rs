@@ -20,7 +20,7 @@ CircuitJS1（Paul Falstad / Iain Sharp 的电路仿真器）的 Rust 移植版�
 
 Arduino Uno 仿真（AVR 核 + Uno 元件 + 串口控制台）在分支 `arduino-uno` 上，进度、下一步
 和踩坑清单见 **`ARDUINO_HANDOFF.md`**（工作文档，这条线收尾后请删除该文件与本段）。
-`crates/circuit-core/src/avr.rs`、`crates/circuit-core/src/elm/arduino.rs` 是它的代码。
+`crates/circuit-core/src/avr/`（一个外设一个文件）、`crates/circuit-core/src/elm/arduino.rs` 是它的代码。
 
 ## 常用命令
 
@@ -83,7 +83,7 @@ node scripts/build-arduino-examples.mjs --check
 4. **不要把 LU 分解换成第三方求解器。** `matrix.rs` 里的 Crout 分解、主元选取用 `>=`（并列时取**最后**一行）、零主元替换成 `1e-18`，这些细节决定非线性迭代是否收敛。
 5. **不要在 `circuit-core` 里引入依赖。** 目前 `std` 之外没有依赖；`circuit-wasm` 只允许 `wasm-bindgen` + `js-sys`。不要用 `unsafe`。
 6. **不要把"看起来奇怪"的行为当 bug 修掉。** 先查 Java 对应实现。网格对齐是半格向下偏置、接地符号的端点不是 node 0、`getrand` 有整数溢出行为——这些都是规格。
-7. **新增文件必须带 GPL 头**（`// SPDX-License-Identifier: GPL-2.0-or-later` 加一行注明源自 CircuitJS1）。许可必须是 GPL-2.0-or-later，因为这是派生作品。
+7. **新增文件必须带 GPL 头**（`// SPDX-License-Identifier: GPL-2.0-or-later` 加一行注明源自 CircuitJS1；`avr/` 与原版无对应关系，按 `elm/arduino.rs` 的写法注明规范来源即可）。许可必须是 GPL-2.0-or-later，因为这是派生作品。
 8. **不要提交生成物**：`target/`、`web/pkg/`、`web/dist/`、`web/node_modules/`、`web/public/`（从原项目同步）、`web/screenshots/`。见根目录与 `web/.gitignore`。
 9. **改了行为或设计，同步更新** `README.md` / `ARCHITECTURE.md`。
 10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是新前端的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。

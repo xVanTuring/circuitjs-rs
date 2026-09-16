@@ -45,7 +45,7 @@ cd web-next && npm run smoke     # 新前端，新能力验收
 
 | 层 | 文件 | 行数 | 内容 |
 |---|---|---|---|
-| AVR 核 | `crates/circuit-core/src/avr.rs` | 4790 | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获 |
+| AVR 核 | `crates/circuit-core/src/avr/` | 5000（12 文件） | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获 |
 | 元件 | `crates/circuit-core/src/elm/arduino.rs` | 675 | Uno 排针、GPIO 桥、固件载体、dump/undump |
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 461 | 14 个测试：8 组 `arduino-cli` 固件 + 3 段手写汇编 + 空板/上传等 |
 | fixture | `crates/circuit-core/tests/fixtures/*_uno.{hex,ino.txt}` | — | 8 组（blink / adc / interrupts / eeprom / serial / spi / capture / twi） |
@@ -282,7 +282,7 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 
 | 路径 | 作用 |
 |---|---|
-| `crates/circuit-core/src/avr.rs` | AVR 核全部内容。分节：数据空间布局 → 核（`Avr`）→ 中断/外设推进 → 定时器 → USART0 → SPI → TWI → EEPROM → 外部/PCINT → ADC → Intel HEX → base64 → tests |
+| `crates/circuit-core/src/avr/` | AVR 核，一个外设一个文件（`mod.rs` 芯片骨架：状态、复位、数据空间分派、运行循环与中断调度；`cpu.rs` 指令解码器；`timers.rs` / `usart.rs` / `spi.rs` / `twi.rs` / `eeprom.rs` / `adc.rs` / `interrupts.rs` 各自带着寄存器、状态、tick、中断线和测试；`hex.rs` Intel HEX 与固件装载；`base64.rs` 电路文件里的固件载体；`testutil.rs` 测试共用的汇编帮手） |
 | `crates/circuit-core/src/elm/arduino.rs` | Uno 元件：排针几何、GPIO 桥（`do_step`/`step_finished`）、dump/undump、绘制、`pin_debug` |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
 | `crates/circuit-core/tests/arduino_examples.rs` | 3 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 + 无坏连接 |
