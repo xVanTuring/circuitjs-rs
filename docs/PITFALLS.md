@@ -1,0 +1,30 @@
+# 踩过的坑（不要再踩）— circuitjs-rs
+
+从 `AGENTS.md` 拆出来的历史 bug 与教训。改相关代码前扫一眼对应主题。
+
+- **改 `ElmKind` 继承关系（`parent`/`canonical`）后必须跑穷举测试**：`elm::tests::the_whole_hierarchy_is_well_formed` 和 `is_a_matches_the_java_class_hierarchy`。漏掉 `canonical`（把 `RailElm` 这类"别名"折叠到具体变体）曾让 `is_a(Rail, RailElm)` 为假，`set_ground_node` 的轨检测失效，**25 个示例电路**报 "Matrix error"。
+- **单端点元件不能读 `volts[1]`。** `Rail`/`Clock`/`Antenna`/`AudioInput` 只有 1 个端点，`volts` 长度是 1。Java 靠虚方法覆写 `getVoltageDiff()` 返回 `volts[0]`，Rust 里 struct 字段不能虚分派，必须显式覆写。漏掉曾让 **141 个电路**在网页端直接 panic（wasm 里 panic 之后实例永久失效，只能重建）。
+- **`l` 行的电感和电流两个字段都是必需的。** Java 会连读两个 token，少一个整行按非法跳过。
+- **电压源的尾部字段要逐个 token 读。** `v 112 368 112 48 0 0 40.0 10.0 0.0` 这种短格式很常见；用 `if let (Some(a), Some(b), …)` 一次性读会在短格式下把整组默认值留下（曾导致 `voltdivide.txt` 显示 2.5/3.75/1.25 V，应为 5/7.5/2.5 V）。
+- **子类的 `dump()` 必须用 `self.dump_type()`。** 如果委托给内嵌元件的 `dump()`，就会写出内嵌元件的类型码（曾让 VCVS/CCVS/CCCS 都 dump 成 213、施密特 dump 成 183、双刀模拟开关 dump 成 159）。
+- **`InductorElm` 的 `current` 要写回 `base.current`**，否则保存后重新载入电流归零（曾影响 32 个电路）。
+- **接地符号的端点不是 node 0。** node 0 是分析器分配的隐含参考点，地符号的端点由 0V 电压源连到它——两个不同的节点。
+- **网格对齐是半格向下偏置**：`(x + size/2 - 1) & ~(size-1)`。16 格时第一个进位到 16 的是 9 而不是 8。
+- **判断"这一行是不是元件行"**要排除 `$ o h ! % ? B 34 32 38 .` 这些结构行。参考 `examples/corpus_report.rs`。
+- **wasm 的 `option()` 名用 `State` 的字段名**（`speed_bar`、`white_background`、`grid_size`…），`optionNames()` 返回 JSON 数组。
+- **示波器的时基不能为 0**，否则采样条件恒真，环形缓冲每个时间步都推进。
+- **复位必须同时把采样时钟挪回新时间**。原版有两个 `resetGraph`：`full=true`（Reset 按钮和 `ScopeElm.reset` 用）在清空波形的同时执行 `lastUpdateTime = t`；移植里 `Scope::reset_graph()` 只对应非 full 的那半，漏了 re-base——`reset_action` 把 `t` 归零后 `t - last_update_time` 恒负，环形指针停在 0，点完复位底部示波器就再也不滚动。对应方法是 `Scope::reset_graph_full(t)`。
+- **前端画布上的画布状态同样会"泄漏"成长期故障，而且症状极具误导性。** `scopes.ts` 的 `drawAnnotations()` 少了一个 `ctx.restore()`，而它的 `save()` 位于 `drawScope()` 的 `clip()` 里面：示波器条的裁剪区从此常驻，之后每一帧（清屏、导线、元件、文字）都被裁掉，画布停在条出现的那一帧而仿真照常跑。表现是"电流完全不动、开关拨了没反应、整个电路点不中拖不动"——画面停在旧视图，命中测试却用当前视图，所以点击全部落空；只有带 `o` 行的电路会画条、才会触发。教训：`save()`/`clip()` 必须与 `restore()` 成对，"帧内容不再变化"是 BUG，不是环境噪声。
+- **别用会重置画布的动作去测这类 bug。** `canvas.width = …`（`resize()` 里那一行）会清掉整个上下文状态，顺带把泄漏的裁剪区也清掉，所以任何会触发 `resize()` 的检查都会"修好"它而误报通过；断言要等在示波器条稳定之后，并且只采样条以外的电路区域（条在被裁掉的情况下仍会重画自己）。
+- **读画布像素要在应用自己的帧里读。** 在 `draw()` 末尾用 `this.ctx.getImageData` 记录，看到的是同一帧的真实内容；在帧外用 `getImageData`/截图会受合成时机影响，容易得出"环境问题"的错误结论。整屏填洋红再读回是最快的裁剪探针（`getImageData` 不受裁剪影响，因此"填了却读不到"就等于被裁掉了）。
+- **隔几个像素采一次的采样，会整条漏掉 1px 的细线。** `smoke.mjs` 的 `pixelSample` 默认按 stride 3 扫点：1px 网格线若恰好全部落在 `x ≡ 2 (mod 3)` 的列上（平移相位 + 间距都是 3 的倍数时就会这样），一条都采不到，"画了网格"会被判成"画布纯色"。断言细线/细笔画时用 stride 1（`pixelSample(1)`），或先确认线的相位与采样格点不对齐。
+- **调试钩子 `__sim.setOption` 直连 wasm，绕过 `Session.setOption` 的 `optionsVersion` 递增。** 用它在页内切选项，核心立即生效、前端派生态（如 `whiteBackground`）却留在旧值——截图会呈现"核心换了配色、背景没换"的分裂画面。写验收/探针脚本要走 UI（Options 菜单）或 `session.setOption`。
+- **自动化浏览器能复现真 bug，别急着把不顺眼的观察归类成"环境噪音"。** 这次"画布不重绘"在 headless chromium、真实 Chrome、WebKit 上都能复现，是真 bug；正确反应是立刻去查上下文状态，而不是换环境继续试。
+- **示波器的自动量程要每帧推进，否则小信号只剩一条直线。** 原版在 `Scope.draw` 里每画一帧就把每个单位的 `scale` 减半、再按 2 的幂翻倍到刚好盖住窗口峰值（`calcPlotScale` + `draw()` 末尾的 `reduceRange` 循环）；移植里这一步是核心的 `Scope::advance_auto_scale()`，前端画条时必须每帧调 `scopeAdvanceScale(i)`，且要在读 `scopeInfo` **之前**。漏掉它就只会"只增不减"：信号比文件里的 scale 小、或者信号衰减之后，曲线就贴在面板中线（原版靠这个衰减自动跟随）。`o` 行里的 scale 写的就是当前自动量程，所以保存时会带上它——原版也如此。
+- **示波器的采样间隔是 `max_time_step`，不是 `timeStep()`。** 环形缓冲按 `max_time_step * speed` 推进（`Simulator::scopes_time_step`），而 `timeStep()` 是自适应步长，两者能差一个量级。`web-next` 的图表一开始用了后者，于是时间轴、网格和游标读数全都落在错的量级上。新接口 `scopeSampleInterval(i)` 就是为此存在的：优先用它。
+- **读示波器数据必须遵守帧序：`setScopeLayout` → `setScopeSpeed` → `scopeAdvanceScale` → 读。** `setScopeLayout` 在宽度变化时会重建并清空环形缓冲，`scopeAdvanceScale` 决定这一帧的比例尺；顺序错了就会用到上一帧的量程或过期数据。另外 `scopePlotData` 只给最近的 `min(rect.width, 点数)` 列，不是整个环。
+- **放置元件必须拖拽。** 原版（和移植）在 `mouseUp` 时用 `creation_failed()` 丢弃零尺寸元件（`x == x2 && y == y2`），导线还要求至少 32 单位。所以"点一下放一个"是不成立的，右键菜单的"在此处添加"必须自己给一个默认长度（`Session.addAt` 用 32 单位）。
+- **右键菜单的删除/剪切/复制作用在"选中的元素 **加上** 鼠标下那个元素"上**（原版 `willDelete = ce.isSelected() || ce.isMouseElm()`）。核心为此加了 `Editor::select_element(sim, i, additive)`，前端把上下文元素并进选区再跑普通命令，不必给每个元素做一套专用命令。
+- **`vite build` 只在构建时把 `web/pkg` 复制进 `dist/`。** 所以改完核心、只重建 `web/pkg` 就跑 `node web/scripts/smoke.mjs`（复用旧 `dist/`）测的仍是旧模块——必须走 `npm run smoke`（它会先 build）。这个坑真的骗过一次：读数"没变化"被当成"改动无害"。
+- **smoke 脚本的失败路径要关掉浏览器和静态服务器。** 断言失败只是设个错误码，但 selector 超时是抛异常：早先的 `main().catch(fail)` 不清理，于是 node 进程因为还开着 server 和 chromium 永远不退出，CI 里表现为"卡死"而不是"失败"。
+- **等异步载入要等"内容变了"，不能等 `count > 0`。** 点 Circuits 菜单载入电路是异步 fetch，旧文档仍然在屏上，"元素数 > 0"立刻成立；测试随后就在旧文档上跑，而新电路几毫秒后把它换掉。修法是先记下当前元素数，再等它变化。
