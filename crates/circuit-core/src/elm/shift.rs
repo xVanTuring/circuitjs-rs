@@ -341,7 +341,10 @@ impl Elm for Hc595Elm {
                     .publish(&mut st.pin_traces, &out_nodes, from, to, self.inputs.hz());
                 self.span_from = to;
             }
-            None => self.span_from = 0,
+            None => {
+                self.outputs.discard();
+                self.span_from = 0;
+            }
         }
     }
 

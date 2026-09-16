@@ -40,6 +40,7 @@ pub mod semiconductor;
 pub mod servo;
 pub mod shift;
 pub mod sources;
+pub mod stepper;
 pub mod switches;
 
 /// Index of an element in [`crate::sim::Simulator::elms`].
@@ -224,6 +225,8 @@ pub enum ElmKind {
     // chips that replay a board's pin traces (also original to this port)
     Hc595,
     Servo,
+    StepperMotor,
+    A4988,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -329,7 +332,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 => CircuitElm,
     })
 }
 
@@ -372,6 +375,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
     ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
     ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
+    ElmKind::StepperMotor, ElmKind::A4988,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

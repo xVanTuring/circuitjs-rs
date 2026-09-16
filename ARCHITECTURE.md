@@ -173,6 +173,15 @@ port with no Java source to follow. It is split in two on purpose:
   miniature. Labelled nodes, which join two node numbers through a 0 V source,
   `join` them into one group so a trace crosses a label as the voltage does.
 
+  Values that come from a voltage rather than a trace have no cycle stamp, and
+  each needs one that fits. A part that republishes (the A4988 between a board
+  and a motor) stamps a change it made because of a voltage — its supply coming
+  up — where its replay had got to, not at the end of the span, or its trace
+  comes out of order. And where a trace says the pin was not driving, a reader
+  that got the trace a step late reads the voltage of the step the trace began
+  in: this step's voltage already shows the pin as the board left it, and
+  reading that into the start of the trace invents an edge.
+
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR
 every pin's direction changes at runtime with `DDRx`. A source count that

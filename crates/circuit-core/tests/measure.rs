@@ -803,6 +803,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.
     ElmKind::Servo,
+    // So is a stepper motor, and its driver is a chip like the 74HC595.
+    ElmKind::StepperMotor, ElmKind::A4988,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`) and parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`) and an A4988 stepper driver (`227`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
+| Tests | 860 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -254,14 +254,19 @@ channel's current averaged over the timesteps since the previous frame, so an
 **push switch** (`PushSwitchElm`, a momentary `s` line) is in both front-ends'
 Draw menus; it closes while the mouse holds it and springs back on release.
 
-Three parts read pins faster than a timestep, through the pin traces described
+Several parts read pins faster than a timestep, through the pin traces described
 above: a **74HC595** (`elm/shift.rs`, `222`) that `shiftOut` fills and that
 traces its own serial output so a chain of them works in any placement order,
 a **servo** (`elm/servo.rs`, `223`) that times each pulse to the CPU cycle and
-maps it with the Servo library's 544–2400 µs defaults, and **parallel LCD
+maps it with the Servo library's 544–2400 µs defaults, **parallel LCD
 16×2/20×4 modules** (`224`/`225`) that latch the data lines on E's falling edge,
-a strobe of about a microsecond, in 4-bit or 8-bit wiring. Driven by anything
-other than a board they read their pins as voltages, as any other part does.
+a strobe of about a microsecond, in 4-bit or 8-bit wiring, and a **bipolar
+stepper motor** with an **A4988 driver** (`elm/stepper.rs`, `226`/`227`). The
+motor turns half a step at a time by the order its coils are energised in, as
+Wokwi's does, so it can be wired straight to four pins or to the driver; the
+driver counts STEP pulses in full to 1/16 steps and traces its outputs for the
+motor. Driven by anything other than a board they read their pins as voltages,
+as any other part does.
 
 ## Layout
 

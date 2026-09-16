@@ -18,7 +18,7 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 551 + arduino e2e 15 + 示例 5 + 显示 14 + LED 5 + 595 4 + 舵机 4 + 语料库等，共 20 个桶、843 个测试）
+cargo test -p circuit-core          # 期望：全绿（lib 560 + arduino e2e 15 + 示例 5 + 显示 14 + LED 5 + 595 4 + 舵机 4 + 步进电机 8 + 语料库等，共 21 个桶、860 个测试）
 cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -61,12 +61,14 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 移位寄存器 | `crates/circuit-core/src/elm/shift.rs` | 74HC595（**222**）：按跳变记录回放输入，发布自己的输出供级联 |
 | 舵机 | `crates/circuit-core/src/elm/servo.rs` | 舵机（**223**）：按跳变记录测脉宽，按 `Servo` 库默认范围换算角度 |
 | 并口 LCD | `crates/circuit-core/src/elm/display.rs` | LCD 16x2 / 20x4 并口版（**224** / **225**）：E 下降沿锁存，四位/八位接口 |
+| 步进电机 | `crates/circuit-core/src/elm/stepper.rs` | 双极步进电机（**226**）：按线圈通电顺序半步转动；A4988 驱动器（**227**）：数 STEP 上升沿，发布自己的输出记录供电机回放 |
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 15 个：9 组 `arduino-cli` 固件（含引脚跳变记录）+ 3 段手写汇编 + 空板/上传等 |
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 14 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源、手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序），以及 `LiquidCrystal` 真实库驱动 16x2 与 20x4 |
 | LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
 | 595 测试 | `crates/circuit-core/tests/shift.rs` | 4 个：手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序） |
 | 舵机测试 | `crates/circuit-core/tests/servo.rs` | 4 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时）、`Servo` 真实库的 `write(0/90/180)` |
-| fixture | `crates/circuit-core/tests/fixtures/` | 18 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib）+ 1 段手写汇编（lcd_i2c） |
+| 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 8 个：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
+| fixture | `crates/circuit-core/tests/fixtures/` | 20 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -100,7 +102,11 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
   其余输入读节点电压（本步解出的电压在整步内成立，排在本步最前）。不同发布方的记录覆盖的时间段可能不同
   （元件顺序导致晚一两步），所以只放行**所有有记录的输入都已覆盖到**的部分，其余留到下一步；被声明但还没收到
   记录的输入同样压住其他输入。一个输入连续 `TRACE_GRACE_STEPS`（2）步没收到记录且未被声明，就退回读电压。
-- **发布端帮手 `OutputTraces`**：元件把自己输出的变化连同周期记下来，按回放到的时间段发布，下游器件可以接着回放（595 级联）。
+- **发布端帮手 `OutputTraces`**：元件把自己输出的变化连同周期记下来，按回放到的时间段发布，下游器件可以接着回放（595 级联、A4988 → 电机）。
+  因电压而起的变化（例如电源接通）没有周期戳，记在"回放已经推进到的周期"，这一步还没有跳变时就是时间段开头；
+  输入全部读电压、没有时间段可发布时用 `discard` 丢掉，不让变化越攒越多。
+- **晚一步读到的记录**：记录开头引脚不驱动节点（`PullUp`/`Released`）时，按"记录开始那一步"的电压读，不按本步的电压
+  （本步的解已经是板子改完引脚之后的样子）。`read_with_step` 给出记录发布时的步号，`LogicInputs` 保留最近两步的读数。
 - Uno 声明全部 20 个 I/O 引脚；`PullUp`/`Released` 表示引脚不决定节点电平，接收方这段时间读节点电压。
 
 **定时器 0/1/2**：预分频（CS=6/7 视为停）、normal/CTC/fast PWM/phase correct、TOP = 0xFF / OCRnA / ICR1、
@@ -203,6 +209,17 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   16 个端点沿顶边按模块排针顺序 VSS VDD V0 RS RW E D0..D7 A K（间距 16），尺寸 256×94 / 282×134。
   回放顺序 RS、RW、D0..D7、E；E 下降沿且 RW 低时 `Hd44780::latch(rs, 数据线)`：四位模式取 D7..D4，八位模式取整字节。
   VDD–VSS 低于 3 V 不工作，上电时控制器复位；A–K 高于 2 V 背光亮。V0（对比度）不建模；RW 高（读）时不往回驱动数据线。
+- `StepperMotorElm`（`elm/stepper.rs`）：dump type 226，A- / A+ / B+ / B- 四个端点（左边缘，间距 16，Wokwi 的顺序），尺寸 128×48。
+  两个线圈各是 30 Ω 电阻。每根线读成高/低：有记录时按记录，读电压时按"比同一线圈另一端高 1 V 以上"判断；
+  每个线圈得到"不通电 / 正向 / 反向"，两个线圈合起来指向半步间隔的 8 个位置之一（`field`），转子走较近的方向（`Rotor::pull`），
+  同一周期里变化的几根线一起生效。第一次通电只定位、不计步。信息面板：角度（0–360°）、位置（整步，可为小数与负数）、"coils off"。
+- `A4988Elm`（`elm/stepper.rs`）：dump type 227，左列 ENABLE / MS1 / MS2 / MS3 / RESET / SLEEP / STEP / DIR，右列 VMOT / GND / 2B / 2A / 1A / 1B / VDD / GND
+  （间距 16，Pololu 转接板的排针顺序），尺寸 112×112。默认上下拉照 Wokwi：ENABLE、MS1–MS3 下拉，SLEEP 上拉，RESET、STEP、DIR 悬空
+  （所以 RESET 要接到 SLEEP 上）；两个 GND 板内相连。回放顺序 MS1、MS2、MS3、ENABLE、RESET、SLEEP、DIR、STEP。
+  `Translator` 按数据手册的步进表以 1/16 步计位置，从 Home（45°）开始，RESET 低或上电时回到 Home；STEP 上升沿按 MS 引脚走 16/8/4/2/1 个 1/16 步，
+  DIR 高时按 Wokwi 文档的接法（2A→A+、2B→A-、1A→B+、1B→B-）电机顺时针转。输出只有高低电平：取最近的半步，线圈 1（1A/1B）为余弦的符号、
+  线圈 2（2A/2B）为正弦的符号，经 1 Ω 接到 VMOT 或 GND；ENABLE 高、SLEEP 低、RESET 低、VDD 低于 3 V 或 VMOT 低于 8 V 时输出释放。
+  输入被声明过时声明并发布 4 个输出的记录（照 595，变化记在触发它的周期 +1）。
 
 **Uno 元件（`elm/arduino.rs`）**：dump type **217**、类名 `ArduinoUnoElm`、28 排针
 （0..13 = D0..D13，14 = AREF，15..20 = A0..A5，21 = IOREF，22 = RST，23 = 3V3，24 = 5V，
@@ -221,7 +238,7 @@ A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
   `takeArduinoSerial` 这几个可选方法，老 `pkg/` 或 mock 后端下就自动不出现）。两边都按 kind 找板子、
   每帧排空、上传 .hex、输入回车发送；`\r\n` 显示成一次换行，和终端一致。
 - 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C、LCD 20x4 I2C、
-  LCD 16x2、LCD 20x4、RGB LED、LED 条形图、74HC595、舵机），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
+  LCD 16x2、LCD 20x4、RGB LED、LED 条形图、74HC595、舵机、步进电机、A4988），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
   在两个前端的"无源元件"分组里。
 
 **示例电路**：`assets/arduino/<name>.ino` + 电路板（默认 `board.txt`：Uno + 六个 LED + 一个按钮；
@@ -242,6 +259,7 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 `LiquidCrystal_I2C`（LCD1602 / LCD2004 I2C 模块，地址 0x27/0x3F）、
 `LiquidCrystal`（LCD 16x2 / 20x4 并口模块，四位接线）、
 `shiftOut` 到 74HC595（含级联）、`Servo`（`attach`/`write`，脉宽落在周期上：0°/90°/180° 实测 0.544/1.472/2.400 ms）、
+步进电机（四根线直接接引脚、按 `Stepper` 库的四线顺序逐根 `digitalWrite`；或经 A4988 用 STEP/DIR 脉冲，整步到 1/16 步，电机按半步显示）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
 
 不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
@@ -310,6 +328,13 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
      接收方对被声明的输入一律等记录，并且只放行所有输入都已覆盖到的时间段。
   测试 `a_sketch_fills_a_chain_of_two_whatever_order_the_parts_are_in` 用四种元件顺序钉住。
   **教训：跨元件的机制，测试要把元件顺序、多接收者、标签连线都排列一遍。**
+- **做 A4988 → 电机时又踩了两个"没有周期戳的值放在哪个时刻"的坑**（74HC595 的代码里也有，只是它的测试恰好没触发）：
+  1. `OutputTraces` 把因电压而起的变化（驱动器上电）记在时间段**末尾**，同一段里随后回放的 STEP 跳变周期更早，发布出去的记录乱序，
+     电机少走 1.5 步。改成记在回放已经推进到的周期。
+  2. 排在板子前面的驱动器读到的是上一步的记录，记录开头 STEP 还是输入（`pinMode` 之前），按**本步**电压读成了高（板子此时正在发脉冲），
+     凭空多出一个上升沿，驱动器多走一步；直接驱动线圈时电机同理少走半步。改成按记录开始那一步的电压读。
+  回归测试见 `docs/PITFALLS.md` 同名条目。两处都是"最终角度差一两步、画面看着正常"，
+  是 `tests/stepper.rs` 每一步都断言"电机计数 = 驱动器计数"并排列元件顺序才抓到的。
 
 - **`LDD/STD` 位移解码（`ld_disp`）**：6 位位移的低 3 位在 op[2:0]、中 2 位在 op[11:10]、最高位在 op[13]。
   旧掩码 `0x30` 丢掉了 op[10]，于是位移 bit3 被清零——`std Z+26` 变 `std Z+18`，
@@ -393,12 +418,12 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SSD1306 OLED**（128×64，I2C 0x3C/0x3D） | 总线已经在了，加的是从设备（按下面"加一个 I²C 从设备元件"的配方）：命令/数据由控制字节 0x00/0x40 区分，GDDRAM 按页寻址（8 页 × 128 列），命令集（显示开关、对比度、寻址模式、列/页范围、翻转、反显）。渲染同样按行合并矩形——8192 个点逐点画不行。只写器件，现有的"晚一步"读方向不影响它。 |
 | **Grove SH1107**（128×128，I2C 0x3C） | 骨架与 SSD1306 相同，差别在寻址（页高度、列偏移、纵向寻址模式）。做完 SSD1306 之后很便宜。 |
 | **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
-| **A4988 / 步进电机** | 已有通路：A4988 的 STEP 脉冲只有几微秒，照 `ServoElm` 用 `LogicInputs` 数上升沿，DIR 决定方向；线圈直驱的步进电机按四根线的电平顺序判断步进。 |
+| **`Stepper` / `AccelStepper` 库测试** | 步进电机与 A4988 已按手写时序测过；两个库需要用户先 `arduino-cli lib install "Stepper" "AccelStepper"`，之后照舵机的做法补一组库 fixture。 |
 | **74HC165 / 红外接收 / DHT22 / HC-SR04** | 方向相反：器件要在一个时间步**内**把引脚驱动回板子（`shiftIn` 读 Q7、`pulseIn` 测回波、单总线应答）。现在板子只在步边界读引脚电平，需要给核心加"按周期排好的外部输入事件"，让 `sync_pins` 在指定周期生效。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **226** 起（Java 原版在这一段只用到 216，217–225 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4）；分配前先
+新的 dump type 从 **228** 起（Java 原版在这一段只用到 216，217–227 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -488,7 +513,7 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级 I²C 总线：`attach`（从设备登记）/ `snapshot`（主设备看到谁）/ `deliver`（把事件路由给被寻址的那个）/ `begin_step`（掉线清理，由 `sim.rs` 每步调用） |
 | `crates/circuit-core/src/pin_trace.rs` | 引脚跳变分发：`watch` / `announce` / `publish` / `read`（带游标）/ `join`（标签节点分组）/ `begin_step` / `clear`；接收端 `LogicInputs`（按周期对齐回放）、发布端 `OutputTraces` |
 | `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、共用的 `draw_glass`、`LcdI2cElm`（218 / 219）与 `LcdParallelElm`（224 / 225），由 `LcdPanel` 区分尺寸 |
-| `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
+| `crates/circuit-core/tests/arduino.rs` | e2e：15 个测试，9 组真实固件 + 手算时序 |
 | `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：I2C 模块的接线/供电/地址/往返/改地址与三段固件全链路（含 20x4）；并口模块的 E 锁存、无电源、手写 4 位协议与 `LiquidCrystal` 真实库 |
 | `crates/circuit-core/src/elm/leds.rs` | LED 封装元件：`Channel`（一个管芯 + 按帧平均）、`RgbLedElm`（220）、`LedBarGraphElm`（221） |
 | `crates/circuit-core/tests/leds.rs` | LED 封装元件在真实电路里：共阴/共阳、按帧平均、条形图分段、Uno 的 `analogWrite` 调光 |
@@ -496,8 +521,10 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/elm/servo.rs` | 舵机：脉宽测量与角度换算、`ServoElm` 元件（223） |
 | `crates/circuit-core/tests/shift.rs` | 74HC595 在真实电路里：手动时钟、并联时钟、无电源、Uno 驱动两片级联（四种元件顺序） |
 | `crates/circuit-core/tests/servo.rs` | 舵机在真实电路里：方波源、无电源、Uno 手写脉冲、`Servo` 真实库 |
+| `crates/circuit-core/src/elm/stepper.rs` | 步进电机与 A4988：`field`/`Rotor`（线圈方向 → 半步位置）、`Translator`（步进表、MS 引脚、最近半步的线圈方向）、`StepperMotorElm`（226）、`A4988Elm`（227） |
+| `crates/circuit-core/tests/stepper.rs` | 步进电机与 A4988 在真实电路里：逻辑输入拨线圈与驱动器、ENABLE/VMOT/RESET、Uno 经 A4988 与直接驱动（排列元件顺序） |
 | `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
-| `crates/circuit-core/tests/fixtures/` | 11 组 `.hex` + `.ino.txt`（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
+| `crates/circuit-core/tests/fixtures/` | 20 组 `.hex` + `.ino.txt`（清单见 §1 的状态表），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |
 | `assets/arduino/` | 示例的草图、电路板（`board.txt`、`board-lcd.txt`）、生成出来的 `<name>.txt` |
 | `scripts/build-arduino-examples.mjs` | 编译草图并把固件拼进电路板（`BOARDS` 指定非默认电路板；`--check` 查过期） |

@@ -509,6 +509,19 @@ async function main() {
   // appear with one chart carrying two plots and a real waveform.
   await page.evaluate(() => window.__sim.loadCircuit('capac.txt'));
   await page.waitForSelector('.dock .chart', { timeout: 10000 });
+  // The chart's first frame can be drawn before the dock has its final width
+  // (414 px against a settled 1262 here), and the next frame's layout resizes —
+  // and so clears — the ring. Filling it before then leaves a trace only as wide
+  // as whatever the frames after the resize managed to add.
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector('.dock .chart canvas');
+      const info = JSON.parse(window.__sim.sim.scopeInfo(0));
+      return canvas !== null && info !== null && info.rect[2] === Math.floor(canvas.clientWidth);
+    },
+    null,
+    { timeout: 10000 },
+  );
   // Run long enough that the ring is full: with only a fraction of a window of
   // simulation the left of the plot is the unwritten part of the buffer, which
   // reads as zero — and a crosshair there would be measuring nothing. The core is
