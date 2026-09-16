@@ -315,12 +315,13 @@ fn net(p: (i32, i32), name: &str) -> String {
     format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 - 16, p.1)
 }
 
-/// A board, an A4988 at (-400, 0) and a motor beside it wired as in
-/// `driver_bench`, STEP and DIR reaching the driver over labelled nets.
-/// `order` lists the three element lines in the order the file carries them.
-fn board_driver_motor(cycles_per_step: u32, order: [usize; 3]) -> String {
+/// A board running `hex`, an A4988 at (-400, 0) and a motor beside it wired
+/// as in `driver_bench`, STEP (D2) and DIR (D3) reaching the driver over
+/// labelled nets. `order` lists the three element lines in the order the file
+/// carries them.
+fn board_driver_motor(hex: &str, cycles_per_step: u32, order: [usize; 3]) -> String {
     let lines = [
-        uno(A4988_HEX, cycles_per_step),
+        uno(hex, cycles_per_step),
         "227 -400 0 -288 112 0".to_string(),
         "226 -200 32 -72 80 0".to_string(),
     ];
@@ -366,7 +367,7 @@ fn a_sketch_turns_the_motor_through_the_driver_whatever_order_the_parts_are_in()
     // motor level with the driver's count at every step.
     for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 0, 1]] {
         let what = format!("{order:?}");
-        let mut c = Circuit::new(&board_driver_motor(65536, order));
+        let mut c = Circuit::new(&board_driver_motor(A4988_HEX, 65536, order));
         assert!(
             c.sim.bad_connection_list.is_empty(),
             "{what}: {:?}",
@@ -385,20 +386,17 @@ fn at_the_example_boards_cycle_count_the_motor_keeps_up_too() {
     // 8000 cycles a step is one STEP pulse a timestep. Stepped once: 200
     // steps reached at step 200, the steps back begin at step 404 and end at
     // step 453.
-    let mut c = Circuit::new(&board_driver_motor(8000, [0, 1, 2]));
+    let mut c = Circuit::new(&board_driver_motor(A4988_HEX, 8000, [0, 1, 2]));
     let mut done = 0;
     run_to(&mut c, &mut done, 300, 200.0, "8000");
     run_to(&mut c, &mut done, 500, 150.0, "8000");
 }
 
-/// A board with a motor on D8 (A+), D9 (A-), D10 (B+) and D11 (B-) over
-/// labelled nets, the board's line first or the motor's. (No `+` in the net
-/// names: the file format splits tokens on it.)
-fn board_and_motor(motor_first: bool) -> String {
-    let mut parts = vec![
-        uno(STEPPER_COILS_HEX, 65536),
-        "226 -200 128 -72 176 0".to_string(),
-    ];
+/// A board running `hex` with a motor on D8 (A+), D9 (A-), D10 (B+) and D11
+/// (B-) over labelled nets, the board's line first or the motor's. (No `+`
+/// in the net names: the file format splits tokens on it.)
+fn board_and_motor(hex: &str, motor_first: bool) -> String {
+    let mut parts = vec![uno(hex, 65536), "226 -200 128 -72 176 0".to_string()];
     if motor_first {
         parts.reverse();
     }
@@ -422,7 +420,7 @@ fn a_sketch_walks_a_motor_wired_straight_to_its_pins() {
     // B+ joins it — then 100 steps on reach 100.5 at step 52, and the 30 back
     // end at 70.5 at step 80.
     for motor_first in [false, true] {
-        let mut c = Circuit::new(&board_and_motor(motor_first));
+        let mut c = Circuit::new(&board_and_motor(STEPPER_COILS_HEX, motor_first));
         assert!(
             c.sim.bad_connection_list.is_empty(),
             "{:?}",
@@ -435,4 +433,59 @@ fn a_sketch_walks_a_motor_wired_straight_to_its_pins() {
         c.assert_clean();
         assert_eq!(position(&c), 70.5, "motor first: {motor_first}");
     }
+}
+
+/// `stepper_lib_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno`
+/// 1.8.8, avr-gcc 7.3.0-atmel3.6.1-arduino7) against Stepper 1.1.3: 100 steps
+/// at 120 rpm, a pause, 40 steps back, on D8..D11.
+const STEPPER_LIB_HEX: &str = include_str!("fixtures/stepper_lib_uno.hex");
+
+/// `accelstepper_uno.ino.txt`, compiled the same way against AccelStepper
+/// 1.64: an A4988 on STEP D2 and DIR D3, `runToNewPosition(400)` then
+/// `runToNewPosition(100)` at up to 2000 steps/s and 8000 steps/s².
+const ACCELSTEPPER_HEX: &str = include_str!("fixtures/accelstepper_uno.hex");
+
+#[test]
+fn the_stepper_library_walks_the_motor_through_its_four_wires() {
+    // The library's first step writes pattern 1 (0110) one wire at a time
+    // onto a motor whose wires were all low, and the rotor feels A- alone
+    // before B+ joins it: half a step back. Stepped once, 98.5 at step 62,
+    // the steps back from step 86, and 58.5 at step 110.
+    for motor_first in [false, true] {
+        let mut c = Circuit::new(&board_and_motor(STEPPER_LIB_HEX, motor_first));
+        c.run(75);
+        c.assert_clean();
+        assert_eq!(position(&c), 98.5, "motor first: {motor_first}");
+        c.run(140 - 75);
+        c.assert_clean();
+        assert_eq!(position(&c), 58.5, "motor first: {motor_first}");
+    }
+}
+
+#[test]
+fn accelstepper_ramps_the_driver_out_and_back_on_time() {
+    // Worked through AccelStepper's own recurrence on the host, the move to
+    // 400 takes 0.426 s of firmware and the move back 0.367 s. Stepped once
+    // at 65536 cycles a step (4.096 ms), 400 was reached at step 105 and 100
+    // at step 195. The timing is part of the test: with SBC's Z flag wrong,
+    // the library's float arithmetic came out wrong and the first move took
+    // until step 181.
+    let mut c = Circuit::new(&board_driver_motor(ACCELSTEPPER_HEX, 65536, [0, 1, 2]));
+    let mut furthest = (0.0, 0);
+    for step in 1..=230 {
+        c.run(1);
+        let p = position(&c);
+        if p > furthest.0 {
+            furthest = (p, step);
+        }
+    }
+    c.assert_clean();
+    assert_eq!(furthest.0, 400.0, "it goes out to 400 and no further");
+    assert!(
+        (100..=110).contains(&furthest.1),
+        "400 reached at step {}",
+        furthest.1
+    );
+    assert_eq!(position(&c), 100.0);
+    assert_eq!(info(&c, ElmKind::A4988)[2], "position = 100 steps");
 }

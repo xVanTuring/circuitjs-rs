@@ -18,7 +18,7 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 560 + arduino e2e 15 + 示例 5 + 显示 14 + LED 5 + 595 4 + 舵机 4 + 步进电机 8 + 语料库等，共 21 个桶、860 个测试）
+cargo test -p circuit-core          # 期望：全绿（lib 562 + arduino e2e 16 + 示例 5 + 显示 14 + LED 5 + 595 4 + 舵机 4 + 步进电机 10 + 语料库等，共 21 个桶、865 个测试）
 cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -62,13 +62,13 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 舵机 | `crates/circuit-core/src/elm/servo.rs` | 舵机（**223**）：按跳变记录测脉宽，按 `Servo` 库默认范围换算角度 |
 | 并口 LCD | `crates/circuit-core/src/elm/display.rs` | LCD 16x2 / 20x4 并口版（**224** / **225**）：E 下降沿锁存，四位/八位接口 |
 | 步进电机 | `crates/circuit-core/src/elm/stepper.rs` | 双极步进电机（**226**）：按线圈通电顺序半步转动；A4988 驱动器（**227**）：数 STEP 上升沿，发布自己的输出记录供电机回放 |
-| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 15 个：9 组 `arduino-cli` 固件（含引脚跳变记录）+ 3 段手写汇编 + 空板/上传等 |
+| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 16 个：10 组 `arduino-cli` 固件（含引脚跳变记录、浮点运算）+ 3 段手写汇编 + 空板/上传等 |
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 14 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源、手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序），以及 `LiquidCrystal` 真实库驱动 16x2 与 20x4 |
 | LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
 | 595 测试 | `crates/circuit-core/tests/shift.rs` | 4 个：手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序） |
 | 舵机测试 | `crates/circuit-core/tests/servo.rs` | 4 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时）、`Servo` 真实库的 `write(0/90/180)` |
-| 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 8 个：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
-| fixture | `crates/circuit-core/tests/fixtures/` | 20 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils）+ 1 段手写汇编（lcd_i2c） |
+| 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 10 个（含 `Stepper` 与 `AccelStepper` 真实库，后者对加减速的到达时间下断言）：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
+| fixture | `crates/circuit-core/tests/fixtures/` | 23 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -259,7 +259,8 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 `LiquidCrystal_I2C`（LCD1602 / LCD2004 I2C 模块，地址 0x27/0x3F）、
 `LiquidCrystal`（LCD 16x2 / 20x4 并口模块，四位接线）、
 `shiftOut` 到 74HC595（含级联）、`Servo`（`attach`/`write`，脉宽落在周期上：0°/90°/180° 实测 0.544/1.472/2.400 ms）、
-步进电机（四根线直接接引脚、按 `Stepper` 库的四线顺序逐根 `digitalWrite`；或经 A4988 用 STEP/DIR 脉冲，整步到 1/16 步，电机按半步显示）、
+步进电机（四根线直接接引脚，`Stepper` 库；或经 A4988 用 STEP/DIR 脉冲，`AccelStepper` 的加减速，整步到 1/16 步，电机按半步显示）、
+浮点运算（`float` 的加减乘除、整数与浮点互转、`sqrt`，按位与主机的 IEEE 单精度结果一致）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获）。
 
 不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
@@ -306,6 +307,14 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 
 ## 3. 踩过的坑（别重踩）
 
+- **SBC/SBCI 的 Z 只会被清零，LSR/ROR/ASR/INC/DEC 不改变 H。** SBC/SBCI 原来和 SUB 一样按本字节结果设置 Z；
+  手册写的是"结果为 0 时保持原值，否则清零"（和 CPC 相同），这样多字节减法结束时 Z 才表示整个数为 0。
+  avr-gcc 的浮点乘法 `__mulsf3` 用 `subi r25, 0x7f` / `sbci r21, 0` / `breq` 判断指数，于是 4.0 × 2.5 跳过了规格化、算成 13，
+  整数乘浮点、`sqrt` 全错。**是 `AccelStepper` 的库测试抓出来的**：电机和驱动器计数一致，但加速比理论慢了一倍多；
+  在主机上照库的递推公式算出理论时间，再写草图把中间结果按位打印出来，单步跟踪 `__mulsf3` 找到这条指令。
+  顺带逐条核对了所有改标志位的指令，LSR/ROR/ASR/INC/DEC 清掉了 H，一并修正。
+  回归测试 `sbc_and_sbci_only_ever_clear_z_like_cpc`、`shifts_inc_and_dec_leave_h_alone`，固件级 `a_real_sketch_gets_the_floating_point_answers_right`，
+  以及 `AccelStepper` 测试里对到达时间的断言。**教训：之前的真实固件测试都不做浮点运算；新库要对"时间"而不只是"终点"下断言。**
 - **AND/ANDI/OR/ORI/EOR 不改变 C 和 H，并且清零 V。** 第一版清掉了 C、把 V 设成结果的奇偶位、还清掉了 H，
   指令手册写的是 "- - - ⇔ 0 ⇔ ⇔ -"。avr-gcc 7.3 取一个字节的最高位是 `adc r22,r22`（移进 C）→
   `eor r22,r22`（清零寄存器）→ `adc r22,r22`（把 C 加回来），于是 `shiftOut(..., 0xA5)` 发出的每一位都是 0。
@@ -418,7 +427,6 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SSD1306 OLED**（128×64，I2C 0x3C/0x3D） | 总线已经在了，加的是从设备（按下面"加一个 I²C 从设备元件"的配方）：命令/数据由控制字节 0x00/0x40 区分，GDDRAM 按页寻址（8 页 × 128 列），命令集（显示开关、对比度、寻址模式、列/页范围、翻转、反显）。渲染同样按行合并矩形——8192 个点逐点画不行。只写器件，现有的"晚一步"读方向不影响它。 |
 | **Grove SH1107**（128×128，I2C 0x3C） | 骨架与 SSD1306 相同，差别在寻址（页高度、列偏移、纵向寻址模式）。做完 SSD1306 之后很便宜。 |
 | **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
-| **`Stepper` / `AccelStepper` 库测试** | 步进电机与 A4988 已按手写时序测过；两个库需要用户先 `arduino-cli lib install "Stepper" "AccelStepper"`，之后照舵机的做法补一组库 fixture。 |
 | **74HC165 / 红外接收 / DHT22 / HC-SR04** | 方向相反：器件要在一个时间步**内**把引脚驱动回板子（`shiftIn` 读 Q7、`pulseIn` 测回波、单总线应答）。现在板子只在步边界读引脚电平，需要给核心加"按周期排好的外部输入事件"，让 `sync_pins` 在指定周期生效。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
@@ -473,6 +481,7 @@ GCC=~/Library/Arduino15/packages/arduino/tools/avr-gcc/7.3.0-atmel3.6.1-arduino7
 # 用到的第三方库（安装由用户执行）
 $CLI lib install "LiquidCrystal_I2C@2.0.0"            # 装在 ~/Documents/Arduino/libraries/
 $CLI lib install "LiquidCrystal@1.0.7" "Servo@1.3.0"  # 并口 LCD 与舵机的库测试 fixture
+$CLI lib install "Stepper@1.1.3" "AccelStepper@1.64"  # 步进电机的库测试 fixture
 
 # 编译一个 sketch（--output-dir 里会出 .hex；sketch 必须在同名目录里）
 mkdir -p /tmp/unofw/foo && cp foo.ino /tmp/unofw/foo/

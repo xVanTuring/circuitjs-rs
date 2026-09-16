@@ -73,7 +73,12 @@ fn blink_firmware_toggles_d5_at_the_counted_interval() {
     // The 10 kΩ load carries I = 5 V / (10 kΩ + the 1 Ω drive resistance)
     // = 4.9995e-4 A while the pin is driven.
     let r = c.elm(ElmKind::Resistor);
-    assert_close(c.current(r).abs(), 5.0 / 10001.0, 1e-9, "load current at 5 V");
+    assert_close(
+        c.current(r).abs(),
+        5.0 / 10001.0,
+        1e-9,
+        "load current at 5 V",
+    );
 
     c.run(9); // step 12: ≥ 960 cycles > the first toggle at ≈ 756
     c.assert_clean();
@@ -93,7 +98,11 @@ fn firmware_survives_the_save_reload_round_trip() {
     assert_close(c.v(0, 96), 5.0, 1e-3, "high before the reload");
 
     let text = c.dump();
-    assert_eq!(text, Circuit::from_text(&text).dump(), "dump is a fixed point");
+    assert_eq!(
+        text,
+        Circuit::from_text(&text).dump(),
+        "dump is a fixed point"
+    );
     c.reload();
     c.run(3); // the reloaded board re-runs the same 4-cycle init
     c.assert_clean();
@@ -103,8 +112,8 @@ fn firmware_survives_the_save_reload_round_trip() {
 #[test]
 fn firmware_can_be_uploaded_through_the_core_api() {
     // The class-name path used by the element menus.
-    let elm = registry::construct_element("ArduinoUnoElm", 0, 0)
-        .expect("the class name is registered");
+    let elm =
+        registry::construct_element("ArduinoUnoElm", 0, 0).expect("the class name is registered");
     assert_eq!(elm.kind(), ElmKind::ArduinoUno);
 
     // The trait hook a host (wasm) would call for "upload sketch". The
@@ -117,7 +126,11 @@ fn firmware_can_be_uploaded_through_the_core_api() {
 
     // A bad checksum is rejected and leaves the previous firmware alone.
     assert!(e.load_firmware_hex(":020000000C9470\n").is_err());
-    assert_eq!(e.image.len(), 22, "a rejected upload must not clear the board");
+    assert_eq!(
+        e.image.len(),
+        22,
+        "a rejected upload must not clear the board"
+    );
 }
 
 #[test]
@@ -154,11 +167,14 @@ fn a_pin_above_the_logic_threshold_reads_high() {
         let mut c = Circuit::new(&body);
         c.run(4);
         c.assert_clean();
-        assert_close(c.v(0, 96), level, 1e-3, "{volts} V on A0 -> D5 at {level} V");
+        assert_close(
+            c.v(0, 96),
+            level,
+            1e-3,
+            "{volts} V on A0 -> D5 at {level} V",
+        );
     }
 }
-
-
 
 /// The Uno element line with an explicit instruction budget per timestep.
 fn uno_line_with(hex: &str, cycles_per_step: i64) -> String {
@@ -275,7 +291,6 @@ fn a_real_sketch_reads_the_analog_pin_onto_the_port() {
     }
 }
 
-
 /// `intr.ino` compiled by the same toolchain: `setup()` makes D2 an output,
 /// attaches a rising-edge interrupt to it, then drives exactly seven 1 ms
 /// pulses; `loop()` copies the count onto D8..D13. 1 ms dwarfs the 5 µs
@@ -299,7 +314,6 @@ fn a_real_sketch_counts_external_interrupts() {
     );
 }
 
-
 /// `ee.ino` compiled by the same toolchain: it reads EEPROM byte 0 (a
 /// factory-fresh part reads 0xFF), turns that into 1, writes it back, and
 /// reads it again — the read-back has to wait out the 3.4 ms write before it
@@ -318,7 +332,6 @@ fn a_real_sketch_writes_and_reads_back_the_eeprom() {
     c.run(200);
     assert_eq!(read_port_b(&c), 1, "and stay put");
 }
-
 
 /// `ser.ino` compiled by the same toolchain: `setup()` greets the console
 /// over 9600 baud serial, `loop()` echoes whatever arrives. This is the
@@ -342,15 +355,21 @@ fn a_real_sketch_prints_and_echoes_over_serial() {
 
     // Draining is what a console front-end does; it must not lose the echo.
     c.run(200);
-    assert!(c.sim.elms[i].take_serial().unwrap().is_empty(), "nothing new yet");
+    assert!(
+        c.sim.elms[i].take_serial().unwrap().is_empty(),
+        "nothing new yet"
+    );
 
     c.sim.elms[i].serial_input(b"hi");
     c.run(1000); // two echo frames are 33_280 cycles: 416 timesteps
     c.assert_clean();
     let echo = c.sim.elms[i].take_serial().unwrap();
-    assert_eq!(String::from_utf8(echo).unwrap(), "hi", "the sketch echoed its input");
+    assert_eq!(
+        String::from_utf8(echo).unwrap(),
+        "hi",
+        "the sketch echoed its input"
+    );
 }
-
 
 /// `capture.ino` compiled by the same toolchain: `setup()` arms Timer1's
 /// input capture on ICP1 (D8, rising edge, no prescaler), drives two pulses
@@ -390,7 +409,6 @@ fn a_real_sketch_times_its_own_pulses_through_input_capture() {
     );
 }
 
-
 /// `spi.ino` compiled by the same toolchain: `setup()` opens the SPI in
 /// master mode, prints `SPCR`, transfers four bytes through `SPI.transfer`,
 /// switches to the double-speed divider, transfers one more, and shuts the
@@ -426,7 +444,6 @@ fn a_real_sketch_talks_to_the_spi_shift_register() {
     );
 }
 
-
 /// `twi.ino` compiled by the same toolchain: `setup()` opens the TWI through
 /// the real `Wire` library — `Wire.begin()`, then two `beginTransmission()` /
 /// `write()` / `endTransmission()` probes at different addresses — and prints
@@ -457,6 +474,48 @@ fn a_real_sketch_probes_the_twi_bus() {
         String::from_utf8(text).unwrap(),
         "2\r\n2\r\n",
         "both probes must report an address NACK, and neither may hang"
+    );
+}
+
+/// `float_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): float multiply, divide, add, subtract
+/// and conversions on operands the compiler cannot fold, printed as the bits
+/// of each result, then AccelStepper's step-interval recurrence and a square
+/// root.
+const FLOAT_UNO_HEX: &str = include_str!("fixtures/float_uno.hex");
+
+#[test]
+fn a_real_sketch_gets_the_floating_point_answers_right() {
+    // The expected bits are IEEE single precision worked out on the host
+    // (numpy float32). SBC and SBCI once set Z from the last byte alone, and
+    // `__mulsf3` tests its exponent across two bytes that way: 4.0 * 2.5
+    // skipped normalisation and every AccelStepper move ran slow.
+    let mut c = Circuit::new(&uno_line_with(FLOAT_UNO_HEX, 65536));
+    let i = c.elm(ElmKind::ArduinoUno);
+    let mut text = String::new();
+    for _ in 0..50 {
+        c.run(1);
+        let out = c.sim.elms[i].take_serial().expect("the Uno has a console");
+        text.push_str(&String::from_utf8(out).unwrap());
+        if text.contains("done") {
+            break;
+        }
+    }
+    c.assert_clean();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "41200000", // 4.0 * 2.5 = 10
+            "3FCCCCCD", // 4.0 / 2.5 = 1.6
+            "40D00000", // 4.0 + 2.5 = 6.5
+            "BFC00000", // 2.5 - 4.0 = -1.5
+            "41400000", // (float)3 * 4.0 = 12
+            "2500",     // (long)(2.5 * 1000)
+            "4552988B", // five steps of c - 2c / (4n + 1) from 10689
+            "63.246",   // sqrt(4000)
+            "done",
+        ]
     );
 }
 
@@ -568,6 +627,9 @@ fn a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle() {
     let down = edges(&traces[2], PinDrive::High, PinDrive::Low);
     assert_eq!((up.len(), down.len()), (1, 1), "{up:?} {down:?}");
     let width = down[0] - up[0];
-    assert!((16_000..16_400).contains(&width), "pulse width {width} cycles");
+    assert!(
+        (16_000..16_400).contains(&width),
+        "pulse width {width} cycles"
+    );
     assert!((traces[2][0].seconds(width) - 1e-3).abs() < 25e-6);
 }

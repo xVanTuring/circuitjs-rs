@@ -1,0 +1,17 @@
+// AccelStepper driving an A4988 (STEP on D2, DIR on D3) with acceleration.
+//
+// Everything happens in setup(): accelerate out to position 400 and stop,
+// then back to position 100, at up to 2000 steps a second and 8000 steps a
+// second squared. Each STEP pulse is the library's minimum, 1 us.
+#include <AccelStepper.h>
+
+AccelStepper stepper(AccelStepper::DRIVER, 2, 3);
+
+void setup() {
+  stepper.setMaxSpeed(2000);
+  stepper.setAcceleration(8000);
+  stepper.runToNewPosition(400);
+  stepper.runToNewPosition(100);
+}
+
+void loop() {}
