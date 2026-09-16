@@ -803,6 +803,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.
     ElmKind::Servo,
+    // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.
+    ElmKind::Esp32c3DevKit,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

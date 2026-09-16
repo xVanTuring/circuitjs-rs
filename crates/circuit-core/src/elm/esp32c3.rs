@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The ESP32-C3-DevKitM-1: an ESP32-C3 behind the board's two 15-pin headers.
+//!
+//! CircuitJS1 has no microcontroller element; this file and
+//! [`crate::esp32c3`] are original to this port. The pin-out is Espressif's
+//! (the "ESP32-C3-DevKitM-1 User Guide", header blocks J1 and J3), and the
+//! element follows the Arduino Uno's design (`elm/arduino.rs`):
+//!
+//! * Every GPIO on a header, and RST, is a voltage source driving an internal
+//!   node through a series resistor whose value follows what the pad does:
+//!   1 Ω driven, 45 kΩ for the chip's weak pull-up or pull-down (the
+//!   datasheet's typical internal pull), 1e8 Ω released. RST sits on the
+//!   board's 10 kΩ pull-up.
+//! * Logic is 3.3 V; a pad reads high above half of it.
+//! * The chip advances once per accepted timestep in
+//!   [`Elm::step_finished`], `ticks_per_step` 160 MHz clock periods at a
+//!   time: 800 is real time against the default 5 µs step.
+//! * RST below the threshold holds the chip; letting go restarts it from
+//!   power-on, as CHIP_PU does.
+//! * The power pins (3V3, 5V, GND) are passive, as on the Uno: the board
+//!   does not power anything.
+//! * UART0 (the TX/RX pins) is the serial console, at the byte level: its
+//!   bytes go to the host, not onto the TX pin as a waveform.
+//!
+//! The firmware travels in the circuit file as one base64 token holding the
+//! packed flash image ([`crate::esp32c3::firmware::pack`]).
+
+use crate::avr::{b64_decode, b64_encode};
+use crate::draw::{DisplayList, DrawCtx};
+use crate::elm::{Base, Elm, ElmKind, Point};
+use crate::esp32c3::{firmware, Esp32c3, PadDrive, DEFAULT_FLASH_SIZE, TICKS_PER_SECOND};
+use crate::models::ModelStore;
+use crate::parse::Tokens;
+use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
+use crate::sim::State;
+
+/// The first type code after the Uno's family (217–225).
+pub const ESP32C3_DEVKIT_DUMP_TYPE: i32 = 226;
+pub const CLASS_NAME: &str = "Esp32c3DevKitElm";
+
+pub const POST_COUNT: usize = 30;
+const ROWS: usize = 15;
+const PITCH: i32 = 16;
+const BOARD_W: i32 = 144;
+const BOARD_H: i32 = PITCH * (ROWS as i32 + 1);
+
+const HIGH_V: f64 = 3.3;
+const THRESHOLD: f64 = HIGH_V / 2.0;
+const R_DRIVE: f64 = 1.0;
+const R_PULL: f64 = 45_000.0;
+const R_RST_PULLUP: f64 = 10_000.0;
+const R_FLOAT: f64 = 1e8;
+
+/// Real time at the default 5 µs maximum timestep.
+pub const DEFAULT_TICKS_PER_STEP: i64 = 800;
+
+/// J1 (left, top to bottom) then J3 (right, top to bottom).
+const PIN_LABELS: [&str; POST_COUNT] = [
+    "GND", "3V3", "3V3", "IO2", "IO3", "GND", "RST", "GND", "IO0", "IO1", "IO10", "GND", "5V",
+    "5V", "GND", "GND", "TX", "RX", "GND", "IO9", "IO8", "GND", "IO7", "IO6", "IO5", "IO4", "GND",
+    "IO18", "IO19", "GND",
+];
+
+/// The GPIO behind each header post, in drive order, and the post it is on.
+const GPIO_POSTS: [(usize, usize); 15] = [
+    (2, 3),
+    (3, 4),
+    (0, 8),
+    (1, 9),
+    (10, 10),
+    (21, 16),
+    (20, 17),
+    (9, 19),
+    (8, 20),
+    (7, 22),
+    (6, 23),
+    (5, 24),
+    (4, 25),
+    (18, 27),
+    (19, 28),
+];
+const RST_POST: usize = 6;
+/// Drives: the 15 GPIO posts, then RST.
+const N_DRIVE: usize = GPIO_POSTS.len() + 1;
+
+#[derive(Clone, Copy)]
+struct PinGeom {
+    post: Point,
+    stub: Point,
+    label: Point,
+}
+
+fn pin_drive(d: PadDrive) -> PinDrive {
+    match d {
+        PadDrive::High => PinDrive::High,
+        PadDrive::Low => PinDrive::Low,
+        PadDrive::PullUp => PinDrive::PullUp,
+        PadDrive::PullDown => PinDrive::PullDown,
+        PadDrive::Released => PinDrive::Released,
+    }
+}
+
+pub struct Esp32c3Elm {
+    pub base: Base,
+    pub soc: Esp32c3,
+    /// The flash image as uploaded; `dump` packs this, not the live flash, so
+    /// it is the round-trip fixed point.
+    pub flash: Vec<u8>,
+    /// `flash` packed and base64-encoded, made once per upload: saving,
+    /// undo snapshots and the clipboard all dump the element.
+    token: String,
+    /// Why the flash does not boot, when it does not.
+    pub boot_error: Option<String>,
+    pub ticks_per_step: i64,
+    pins: Vec<PinGeom>,
+    drive_vs: [i32; N_DRIVE],
+    drive_current: [f64; N_DRIVE],
+    drive_curcount: [f64; N_DRIVE],
+    in_reset: bool,
+    /// The levels last presented to the pads.
+    levels: u32,
+    /// What each header GPIO was doing when its trace last ended.
+    pin_drive: [PinDrive; GPIO_POSTS.len()],
+}
+
+impl Esp32c3Elm {
+    fn blank(base: Base) -> Self {
+        let mut e = Esp32c3Elm {
+            base,
+            soc: Esp32c3::new(),
+            flash: Vec::new(),
+            token: "-".to_string(),
+            boot_error: None,
+            ticks_per_step: DEFAULT_TICKS_PER_STEP,
+            pins: vec![
+                PinGeom {
+                    post: Point { x: 0, y: 0 },
+                    stub: Point { x: 0, y: 0 },
+                    label: Point { x: 0, y: 0 },
+                };
+                POST_COUNT
+            ],
+            drive_vs: [-1; N_DRIVE],
+            drive_current: [0.0; N_DRIVE],
+            drive_curcount: [0.0; N_DRIVE],
+            in_reset: false,
+            levels: 0,
+            pin_drive: [PinDrive::Released; GPIO_POSTS.len()],
+        };
+        e.base.no_diagonal = true;
+        e.sync_pin_drive();
+        e
+    }
+
+    pub fn new(x: i32, y: i32) -> Self {
+        let mut e = Self::blank(Base::at(x, y));
+        e.set_points();
+        e.alloc_nodes();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let mut e = Self::blank(Base::at_points(x1, y1, x2, y2, f));
+        if let Some(t) = toks.next_i32() {
+            e.ticks_per_step = i64::from(t).max(0);
+        }
+        if let Some(t) = toks.next() {
+            if t != "-" {
+                if let Some(flash) = b64_decode(&t).and_then(|p| firmware::unpack(&p)) {
+                    e.flash = flash;
+                    e.token = t;
+                    e.power_on();
+                }
+            }
+        }
+        e.set_points();
+        Some(e)
+    }
+
+    /// Start the chip from the stored flash, as power-on does.
+    fn power_on(&mut self) {
+        self.boot_error = None;
+        if self.flash.is_empty() {
+            return;
+        }
+        let mut flash = self.flash.clone();
+        if flash.len() < DEFAULT_FLASH_SIZE {
+            flash.resize(DEFAULT_FLASH_SIZE, crate::esp32c3::ERASED);
+        }
+        if let Err(e) = self.soc.load_flash(&flash) {
+            self.boot_error = Some(e.to_string());
+        }
+        self.soc.take_pad_changes();
+        self.sync_pin_drive();
+    }
+
+    fn sync_pin_drive(&mut self) {
+        for (k, &(gpio, _)) in GPIO_POSTS.iter().enumerate() {
+            self.pin_drive[k] = pin_drive(self.soc.pad_drive(gpio));
+        }
+    }
+
+    /// Make an uploaded file — a merged flash image or an application image —
+    /// the board's firmware, and start it.
+    pub fn set_firmware_bin(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let flash = firmware::flash_from_upload(bytes).map_err(|e| e.to_string())?;
+        self.token = b64_encode(&firmware::pack(&flash));
+        self.flash = flash;
+        self.power_on();
+        match &self.boot_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
+    pub fn firmware_loaded(&self) -> bool {
+        !self.flash.is_empty() && self.boot_error.is_none()
+    }
+
+    fn post_volts(&self, p: usize) -> f64 {
+        self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+
+    /// Hand each watched header GPIO its trace from `from` to `to`.
+    fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
+        let changes = self.soc.take_pad_changes();
+        let watched: Vec<usize> = (0..GPIO_POSTS.len())
+            .filter(|&k| st.pin_traces.watched(self.base.nodes[GPIO_POSTS[k].1]))
+            .collect();
+        let mut traces: Vec<PinTrace> = watched
+            .iter()
+            .map(|&k| PinTrace {
+                from,
+                to,
+                hz: TICKS_PER_SECOND,
+                start: self.pin_drive[k],
+                edges: Vec::new(),
+            })
+            .collect();
+        for c in &changes {
+            let Some(k) = GPIO_POSTS.iter().position(|&(g, _)| g == c.pad) else {
+                continue;
+            };
+            let drive = pin_drive(c.drive);
+            if drive == self.pin_drive[k] {
+                continue;
+            }
+            self.pin_drive[k] = drive;
+            if let Some(w) = watched.iter().position(|&x| x == k) {
+                traces[w].edges.push(PinEdge {
+                    cycle: c.tick.max(from),
+                    drive,
+                });
+            }
+        }
+        for (trace, k) in traces.into_iter().zip(watched) {
+            st.pin_traces
+                .publish(self.base.nodes[GPIO_POSTS[k].1], trace);
+        }
+    }
+
+    fn drive_post(i: usize) -> usize {
+        if i < GPIO_POSTS.len() {
+            GPIO_POSTS[i].1
+        } else {
+            RST_POST
+        }
+    }
+}
+
+impl Elm for Esp32c3Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+
+    fn kind(&self) -> ElmKind {
+        ElmKind::Esp32c3DevKit
+    }
+
+    fn dump_type(&self) -> i32 {
+        ESP32C3_DEVKIT_DUMP_TYPE
+    }
+
+    fn dump(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.dump_base(),
+            self.ticks_per_step,
+            self.token
+        )
+    }
+
+    fn post_count(&self) -> usize {
+        POST_COUNT
+    }
+
+    fn internal_node_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn voltage_source_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn post(&self, n: usize) -> Point {
+        self.pins.get(n).map(|p| p.post).unwrap_or(self.base.point1)
+    }
+
+    fn set_points(&mut self) {
+        let x = self.base.x;
+        let y = self.base.y;
+        for i in 0..POST_COUNT {
+            let side = (i / ROWS) as i32;
+            let row = (i % ROWS) as i32;
+            let px = x + side * BOARD_W;
+            let py = y + PITCH + row * PITCH;
+            let into = if side == 0 { 1 } else { -1 };
+            self.pins[i] = PinGeom {
+                post: Point { x: px, y: py },
+                stub: Point {
+                    x: px + into * (PITCH - 4),
+                    y: py,
+                },
+                label: Point {
+                    x: px + into * (PITCH + 8),
+                    y: py,
+                },
+            };
+        }
+        self.base.point1 = self.pins[0].post;
+        self.base.point2 = self.pins[POST_COUNT - 1].post;
+        self.base.x2 = x + BOARD_W;
+        self.base.y2 = y + BOARD_H;
+        self.set_bbox(x + 8, y, x + BOARD_W - 8, y + BOARD_H);
+    }
+
+    fn set_voltage_source(&mut self, j: usize, vs: i32) {
+        if let Some(slot) = self.drive_vs.get_mut(j) {
+            *slot = vs;
+        }
+    }
+
+    fn connection(&self, _n1: usize, _n2: usize) -> bool {
+        false
+    }
+
+    fn has_ground_connection(&self, n1: usize) -> bool {
+        (0..N_DRIVE).any(|i| Self::drive_post(i) == n1)
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        (0..N_DRIVE)
+            .find(|&i| Self::drive_post(i) == n)
+            .map_or(0.0, |i| self.drive_current[i])
+    }
+
+    fn set_current(&mut self, vn: i32, c: f64) {
+        for i in 0..N_DRIVE {
+            if self.drive_vs[i] == vn {
+                self.drive_current[i] = c;
+            }
+        }
+    }
+
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let vs = self.drive_vs;
+        for (i, &vs) in vs.iter().enumerate() {
+            if vs < 0 {
+                continue;
+            }
+            st.stamp_voltage_source_dynamic(0, self.base.nodes[POST_COUNT + i], vs as usize);
+            st.stamp_non_linear(self.base.nodes[POST_COUNT + i]);
+            st.stamp_non_linear(self.base.nodes[Self::drive_post(i)]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        let vss = self.drive_vs;
+        for (i, &vs) in vss.iter().enumerate() {
+            if vs < 0 {
+                continue;
+            }
+            let (v, r) = match GPIO_POSTS.get(i) {
+                Some(&(gpio, _)) => match self.soc.pad_drive(gpio) {
+                    PadDrive::High => (HIGH_V, R_DRIVE),
+                    PadDrive::Low => (0.0, R_DRIVE),
+                    PadDrive::PullUp => (HIGH_V, R_PULL),
+                    PadDrive::PullDown => (0.0, R_PULL),
+                    PadDrive::Released => (0.0, R_FLOAT),
+                },
+                None => (HIGH_V, R_RST_PULLUP),
+            };
+            let internal = self.base.nodes[POST_COUNT + i];
+            st.update_voltage_source(0, internal, vs as usize, v);
+            st.stamp_resistor(internal, self.base.nodes[Self::drive_post(i)], r);
+        }
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        for &(_, post) in &GPIO_POSTS {
+            st.pin_traces.announce(self.base.nodes[post]);
+        }
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        let from = self.soc.bus.now;
+        let mut levels = 0u32;
+        for &(gpio, post) in &GPIO_POSTS {
+            if self.post_volts(post) > THRESHOLD {
+                levels |= 1 << gpio;
+            }
+        }
+        if levels != self.levels {
+            self.levels = levels;
+            self.soc.set_pad_levels(levels);
+        }
+        let held = self.post_volts(RST_POST) < THRESHOLD;
+        if held {
+            self.in_reset = true;
+        } else if self.in_reset {
+            self.in_reset = false;
+            self.power_on();
+            self.soc.set_pad_levels(self.levels);
+        }
+        if self.firmware_loaded() && !held && self.ticks_per_step > 0 {
+            self.soc.run(self.ticks_per_step as u64);
+        }
+        let to = self.soc.bus.now;
+        self.publish_pin_traces(st, from, to);
+    }
+
+    fn calculate_current(&mut self, _st: &mut State) {}
+
+    fn reset(&mut self) {
+        self.power_on();
+        self.in_reset = false;
+        self.levels = 0;
+        for i in 0..N_DRIVE {
+            self.drive_current[i] = 0.0;
+            self.drive_curcount[i] = 0.0;
+        }
+        let n = self.base.volts.len();
+        self.base.volts[..n].fill(0.0);
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let x = self.base.x;
+        let y = self.base.y;
+
+        // The PCB and the module's shield can.
+        d.set_color(&crate::color::Color::rgb(36, 36, 40));
+        d.fill_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.set_color(&crate::color::Color::rgb(170, 172, 176));
+        d.fill_rect(x + 40, y + 20, BOARD_W - 80, 72);
+
+        let curcounts = self.drive_curcount;
+        for (i, g) in self.pins.iter().enumerate() {
+            let col = ctx.voltage_color(self.post_volts(i), hl);
+            d.set_color(&col);
+            crate::elm::draw_thick_line(d, g.stub, g.post);
+            if let Some(di) = (0..N_DRIVE).find(|&k| Self::drive_post(k) == i) {
+                let cur = self.drive_current[di];
+                self.drive_curcount[di] = crate::elm::dot_count_add(cur, curcounts[di], ctx.s);
+            }
+            let white = ctx.s.white_color.clone();
+            d.set_color(&white);
+            crate::elm::draw_post(d, g.post, &white);
+            d.set_font(9.0, false);
+            let w = ctx.measure(PIN_LABELS[i], 9.0, false);
+            let lx = g.label.x - (w / 2.0) as i32;
+            d.draw_string(PIN_LABELS[i], lx, g.label.y + 3);
+        }
+
+        // Outputs driven high get a marker at the header.
+        for &(gpio, post) in &GPIO_POSTS {
+            if self.soc.pad_drive(gpio) == PadDrive::High {
+                let g = self.pins[post];
+                d.set_color(&crate::color::Color::RED);
+                d.fill_rect(g.post.x - 2, g.post.y - 2, 4, 4);
+            }
+        }
+
+        d.set_color(&crate::color::Color::rgb(30, 30, 30));
+        d.set_font(11.0, true);
+        let title = "ESP32-C3";
+        let w = ctx.measure(title, 11.0, true);
+        d.draw_string(title, x + BOARD_W / 2 - (w / 2.0) as i32, y + 60);
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(9.0, false);
+        let status = match (&self.boot_error, self.flash.is_empty()) {
+            (Some(_), _) => "firmware does not boot".to_string(),
+            (None, true) => "no firmware".to_string(),
+            (None, false) => format!("{} KiB firmware", self.token.len() * 3 / 4 / 1024),
+        };
+        let w = ctx.measure(&status, 9.0, false);
+        d.draw_string(
+            &status,
+            x + BOARD_W / 2 - (w / 2.0) as i32,
+            y + BOARD_H / 2 + 24,
+        );
+    }
+
+    fn load_firmware_bin(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.set_firmware_bin(bytes)
+    }
+
+    fn load_firmware_hex(&mut self, _hex: &str) -> Result<(), String> {
+        Err("the ESP32-C3 takes a .bin image, not Intel HEX".to_string())
+    }
+
+    fn take_serial(&mut self) -> Option<Vec<u8>> {
+        Some(self.soc.take_console())
+    }
+
+    fn serial_input(&mut self, bytes: &[u8]) {
+        self.soc.console_input(bytes);
+    }
+
+    fn firmware_info(&self) -> Option<String> {
+        self.firmware_loaded().then(|| {
+            format!(
+                "{} KiB flash, {:.3} s run",
+                self.flash.len() / 1024,
+                self.soc.bus.now as f64 / TICKS_PER_SECOND as f64
+            )
+        })
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "ESP32-C3-DevKitM-1".to_string();
+        arr[1] = match (&self.boot_error, self.flash.is_empty()) {
+            (Some(e), _) => format!("firmware does not boot: {e}"),
+            (None, true) => "no firmware loaded".to_string(),
+            (None, false) => format!("{} KiB flash image", self.flash.len() / 1024),
+        };
+        arr[2] = format!(
+            "time: {:.6} s",
+            self.soc.bus.now as f64 / TICKS_PER_SECOND as f64
+        );
+        arr[3] = match self.soc.halt() {
+            Some(h) => format!("halted: {h}"),
+            None => format!("PC {:#010x}", self.soc.hart.pc),
+        };
+    }
+}
+
+pub const OWNED_TYPES: &[i32] = &[ESP32C3_DEVKIT_DUMP_TYPE];
+pub const OWNED_CLASSES: &[&str] = &[CLASS_NAME];
+
+pub fn is_ported(tint: i32) -> bool {
+    OWNED_TYPES.contains(&tint)
+}
+
+pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
+    (tint == ESP32C3_DEVKIT_DUMP_TYPE).then_some(ElmKind::Esp32c3DevKit)
+}
+
+#[allow(clippy::too_many_arguments)] // the family entry point's shape
+pub fn create_ce(
+    tint: i32,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    f: i32,
+    toks: &mut Tokens,
+    _models: &mut ModelStore,
+    _grid_size: i32,
+) -> Option<Box<dyn Elm>> {
+    if tint != ESP32C3_DEVKIT_DUMP_TYPE {
+        return None;
+    }
+    Some(Box::new(Esp32c3Elm::undump(x1, y1, x2, y2, f, toks)?))
+}
+
+pub fn construct_element(
+    name: &str,
+    x1: i32,
+    y1: i32,
+    _models: &mut ModelStore,
+) -> Option<Box<dyn Elm>> {
+    (name == CLASS_NAME).then(|| Box::new(Esp32c3Elm::new(x1, y1)) as Box<dyn Elm>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elm::{is_a, ALL_KINDS};
+
+    #[test]
+    fn it_is_its_own_kind() {
+        let e = Esp32c3Elm::new(0, 0);
+        assert_eq!(e.kind(), ElmKind::Esp32c3DevKit);
+        assert!(!is_a(ElmKind::Esp32c3DevKit, ElmKind::ChipElm));
+        assert!(ALL_KINDS.contains(&ElmKind::Esp32c3DevKit));
+    }
+
+    #[test]
+    fn the_headers_follow_j1_and_j3() {
+        let e = Esp32c3Elm::new(96, 64);
+        assert_eq!(e.post_count(), 30);
+        // J1 pin 1 (GND) and pin 15 (GND) on the left.
+        assert_eq!((e.post(0).x, e.post(0).y), (96, 80));
+        assert_eq!((e.post(14).x, e.post(14).y), (96, 304));
+        // J3 pin 6 is IO8, on the right.
+        assert_eq!(PIN_LABELS[20], "IO8");
+        assert_eq!((e.post(20).x, e.post(20).y), (240, 160));
+        // Every GPIO post names its GPIO.
+        for &(gpio, post) in &GPIO_POSTS {
+            let label = PIN_LABELS[post];
+            let named = match gpio {
+                21 => "TX".to_string(),
+                20 => "RX".to_string(),
+                g => format!("IO{g}"),
+            };
+            assert_eq!(label, named);
+        }
+        assert!(e.has_ground_connection(20), "IO8 is driven");
+        assert!(e.has_ground_connection(RST_POST));
+        assert!(!e.has_ground_connection(1), "3V3 is passive");
+    }
+
+    #[test]
+    fn an_empty_board_dumps_as_a_fixed_point() {
+        let e = Esp32c3Elm::new(32, 48);
+        let line = e.dump();
+        assert!(line.starts_with("226 32 48 176 304 0 800 -"), "{line}");
+        let parts: Vec<&str> = line.splitn(7, ' ').collect();
+        let mut t = Tokens::new(parts[6]);
+        let e2 = Esp32c3Elm::undump(32, 48, 176, 304, 0, &mut t).unwrap();
+        assert_eq!(e2.dump(), line);
+    }
+
+    #[test]
+    fn refuses_hex_and_garbage() {
+        let mut e = Esp32c3Elm::new(0, 0);
+        assert!(e.load_firmware_hex(":00000001FF").is_err());
+        assert!(e.load_firmware_bin(b"nonsense").is_err());
+        assert!(!e.firmware_loaded());
+    }
+}

@@ -281,7 +281,7 @@ impl Elm for Hc595Elm {
             let (v, r) = match self.drive(k) {
                 PinDrive::High => (vcc, R_OUT),
                 PinDrive::Low => (gnd, R_OUT),
-                PinDrive::PullUp | PinDrive::Released => (gnd, R_OFF),
+                PinDrive::PullUp | PinDrive::PullDown | PinDrive::Released => (gnd, R_OFF),
             };
             let internal = self.base.nodes[POSTS + k];
             st.update_voltage_source(0, internal, vs as usize, v);

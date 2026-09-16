@@ -13,7 +13,12 @@
 //! functions, ESP-IDF start-up (clocks, flash, heap, eFuse, interrupts),
 //! FreeRTOS scheduling on the system timer, the UART driver, and GPIO.
 
+mod harness;
+
+use circuit_core::elm::esp32c3::Esp32c3Elm;
+use circuit_core::elm::{Elm, ElmKind};
 use circuit_core::esp32c3::{Esp32c3, PadDrive, TICKS_PER_SECOND};
+use harness::*;
 
 const BLINK_SERIAL: &[u8] = include_bytes!("fixtures/esp32c3/blink_serial.bin");
 const PARTITIONS: &[u8] = include_bytes!("fixtures/esp32c3/partitions.bin");
@@ -101,4 +106,128 @@ fn the_sketch_blinks_gpio8_every_half_second() {
         };
         assert!(expected.contains(gap), "gap {k}: {gap} ticks in {gpio8:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The board in a circuit
+// ---------------------------------------------------------------------------
+
+/// Half a millisecond of firmware per 5 µs timestep: the board runs a
+/// hundred times slower than the circuit's clock, which keeps these tests to
+/// a few thousand steps. The pin timing the firmware sees is unchanged.
+const TICKS_PER_STEP: u64 = 80_000;
+
+/// The board line anchored at (0, 0), carrying `app` as an uploaded
+/// application image.
+fn board_line(app: &[u8]) -> String {
+    let mut e = Esp32c3Elm::new(0, 0);
+    e.ticks_per_step = TICKS_PER_STEP as i64;
+    e.load_firmware_bin(app).expect("the application boots");
+    e.dump()
+}
+
+/// J3 pin 6, IO8, is the right-hand column's sixth post: (144, 96) for an
+/// anchor at (0, 0). A 10 kΩ load takes it to ground.
+const IO8: (i32, i32) = (144, 96);
+
+fn blink_circuit() -> Circuit {
+    let body = format!(
+        "{}\n{}\n{}\n",
+        board_line(BLINK_SERIAL),
+        res(IO8, (176, 96), 10_000.0),
+        gnd((176, 96))
+    );
+    Circuit::new(&body)
+}
+
+#[test]
+fn an_empty_board_sits_quietly_in_a_circuit() {
+    let body = format!(
+        "226 0 0 144 256 0 800 -\n{}\n{}\n",
+        res(IO8, (176, 96), 10_000.0),
+        gnd((176, 96))
+    );
+    let mut c = Circuit::new(&body);
+    c.run(20);
+    c.assert_clean();
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    assert!(c.sim.elms[b].firmware_info().is_none());
+    assert_close(c.v(IO8.0, IO8.1), 0.0, 1e-6, "a released pad reads zero");
+}
+
+#[test]
+fn the_board_blinks_io8_into_its_load() {
+    let mut c = blink_circuit();
+    // Sample IO8 once a step; each step is 0.5 ms of firmware.
+    let mut edges = Vec::new();
+    let mut high = false;
+    for step in 0..5_600u32 {
+        c.run(1);
+        let v = c.v(IO8.0, IO8.1);
+        if (v > 1.65) != high {
+            high = !high;
+            edges.push((step, high, v));
+        }
+    }
+    c.assert_clean();
+    assert!(edges.len() >= 5, "{edges:?}");
+    // A driven pad is 3.3 V through 1 Ω into 10 kΩ.
+    let (_, _, v_high) = edges[0];
+    assert_close(v_high, 3.3 * 10_000.0 / 10_001.0, 1e-6, "high level");
+    // 500 ms is 1000 steps; the pad changes within a step of it.
+    for (k, pair) in edges.windows(2).take(3).enumerate() {
+        let gap = pair[1].0 - pair[0].0;
+        assert!(
+            (999..=1001).contains(&gap),
+            "gap {k}: {gap} steps in {edges:?}"
+        );
+    }
+}
+
+#[test]
+fn the_board_hands_its_console_to_the_host() {
+    let mut c = blink_circuit();
+    // 1.1 s of firmware: the greeting and the first uptime.
+    c.run(2_200);
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let out = c.sim.elms[b]
+        .take_serial()
+        .expect("the board has a console");
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("hello from esp32-c3\r\n10"), "{text:?}");
+    assert_eq!(c.sim.elms[b].take_serial().unwrap(), b"", "drained");
+    let info = c.sim.elms[b].firmware_info().unwrap();
+    assert!(info.contains("KiB flash"), "{info}");
+}
+
+#[test]
+fn the_firmware_survives_save_and_reload() {
+    let mut c = blink_circuit();
+    let text = c.dump();
+    assert_eq!(
+        text,
+        Circuit::from_text(&text).dump(),
+        "dump is a fixed point"
+    );
+    c.reload();
+    c.run(2_200);
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert!(out.starts_with("hello from esp32-c3"), "{out:?}");
+}
+
+#[test]
+fn holding_rst_low_stops_the_board() {
+    // RST is J1 pin 7: (0, 112). A 1 Ω resistor to ground holds it low.
+    let body = format!(
+        "{}\n{}\n{}\n",
+        board_line(BLINK_SERIAL),
+        res((0, 112), (-32, 112), 1.0),
+        gnd((-32, 112)),
+    );
+    let mut c = Circuit::new(&body);
+    c.run(2_200);
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    assert!(c.v(0, 112) < 0.1, "RST pulled low: {}", c.v(0, 112));
+    assert_eq!(c.sim.elms[b].take_serial().unwrap(), b"", "held in reset");
 }

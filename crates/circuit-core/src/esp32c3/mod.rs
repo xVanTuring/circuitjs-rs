@@ -36,11 +36,13 @@
 //! Integer arithmetic and fixed tables only: the same flash contents and
 //! the same inputs replay the same instruction sequence everywhere.
 
+pub mod firmware;
 mod flash;
 pub mod flash_chip;
 pub mod gpio;
 pub mod image;
 pub mod intc;
+pub mod md5;
 mod rom;
 pub mod rtc_cntl;
 pub mod spi_mem;

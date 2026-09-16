@@ -26,6 +26,7 @@
 //! Wiring still decides everything: only a pin wired straight to the node —
 //! through wires, not through a resistor — shares its number, and a trace
 //! only says what the *pin* did. A pin that is an input ([`PinDrive::PullUp`],
+//! [`PinDrive::PullDown`],
 //! [`PinDrive::Released`]) does not decide its node, so a watcher reads the
 //! node's voltage for those stretches, as it would with no board at all.
 //!
@@ -51,6 +52,9 @@ pub enum PinDrive {
     High,
     /// An input with its pull-up on: a weak high that anything else wins.
     PullUp,
+    /// An input with its pull-down on: a weak low (the ESP32-C3 has these;
+    /// the AVR does not).
+    PullDown,
     /// An input: the pin leaves the node alone.
     Released,
 }
@@ -72,7 +76,7 @@ impl PinDrive {
         match self {
             PinDrive::High => Some(true),
             PinDrive::Low => Some(false),
-            PinDrive::PullUp | PinDrive::Released => None,
+            PinDrive::PullUp | PinDrive::PullDown | PinDrive::Released => None,
         }
     }
 }

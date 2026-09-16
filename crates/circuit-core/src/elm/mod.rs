@@ -29,6 +29,7 @@ pub mod arduino;
 pub mod digital;
 pub mod discrete;
 pub mod display;
+pub mod esp32c3;
 pub mod leds;
 pub mod logic;
 pub mod magnetics;
@@ -224,6 +225,8 @@ pub enum ElmKind {
     // chips that replay a board's pin traces (also original to this port)
     Hc595,
     Servo,
+    // the ESP32-C3 development board (also original to this port)
+    Esp32c3DevKit,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -325,6 +328,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
         ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
+        // The ESP32-C3 board, for the same reasons as the Uno.
+        Esp32c3DevKit => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
@@ -372,6 +377,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
     ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
     ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
+    ElmKind::Esp32c3DevKit,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
@@ -952,6 +958,13 @@ pub trait Elm {
     /// and surface the error.
     fn load_firmware_hex(&mut self, _hex: &str) -> Result<(), String> {
         Err("element cannot run firmware".to_string())
+    }
+
+    /// Load binary firmware (an ESP flash or application image) into an
+    /// element that can execute it; refused, like
+    /// [`Elm::load_firmware_hex`], by everything else.
+    fn load_firmware_bin(&mut self, _bytes: &[u8]) -> Result<(), String> {
+        Err("element cannot run binary firmware".to_string())
     }
 
     /// One-line firmware status for panels and tooltips, when the element
