@@ -1,0 +1,14 @@
+// Blink GPIO8 and print the uptime on Serial (UART0 on the ESP32-C3).
+void setup() {
+  Serial.begin(115200);
+  pinMode(8, OUTPUT);
+  Serial.println("hello from esp32-c3");
+}
+
+void loop() {
+  digitalWrite(8, HIGH);
+  delay(500);
+  digitalWrite(8, LOW);
+  delay(500);
+  Serial.println(millis());
+}

@@ -23,12 +23,20 @@ fn main() {
         std::process::exit(2);
     };
     let ms: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1000);
-    let calls: usize = args
-        .iter()
-        .position(|a| a == "--calls")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    let flag = |name: &str, k: usize| -> Option<u64> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1 + k))
+            .and_then(|s| s.parse().ok())
+    };
+    let calls = flag("--calls", 0).unwrap_or(0) as usize;
+    // `--window FROM TO`: print every call made between those milliseconds.
+    let window = flag("--window", 0).zip(flag("--window", 1));
+    let calls = if window.is_some() {
+        calls.max(1)
+    } else {
+        calls
+    };
     let image = std::fs::read(path).unwrap_or_else(|e| {
         eprintln!("{path}: {e}");
         std::process::exit(2);
@@ -57,6 +65,12 @@ fn main() {
                 // A call lands somewhere new with ra pointing just past the
                 // instruction that jumped.
                 if pc != before && (ra == before + 4 || ra == before + 2) {
+                    if let Some((from, to)) = window {
+                        let now_ms = soc.bus.now / tick_ms;
+                        if (from..to).contains(&now_ms) {
+                            println!("  {:>12} call {pc:#010x} from {before:#010x}", soc.bus.now);
+                        }
+                    }
                     recent.push_back((pc, ra));
                     if recent.len() > calls {
                         recent.pop_front();
@@ -82,7 +96,7 @@ fn main() {
         last_pc = pc;
         if same == 50 {
             eprintln!("\n[{t} ms] pc stuck at {pc:#010x}");
-            if calls > 0 {
+            if calls > 0 && window.is_none() {
                 break 'run;
             }
         }

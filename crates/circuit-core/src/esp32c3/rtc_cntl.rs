@@ -253,11 +253,18 @@ mod tests {
         assert!(r.write(TIME_UPDATE, TIME_UPDATE_BIT, now));
         assert_eq!(r.read(TIME_LOW0), Some(272_000));
         assert_eq!(r.read(TIME_HIGH0), Some(0));
-        assert_eq!(r.read(TIME_UPDATE), Some(0), "the capture bit is write-only");
+        assert_eq!(
+            r.read(TIME_UPDATE),
+            Some(0),
+            "the capture bit is write-only"
+        );
         // Nine hours: 4_406_400_000 cycles, past 32 bits.
         r.write(TIME_UPDATE, TIME_UPDATE_BIT, 9 * 3600 * TICKS_PER_SECOND);
         assert_eq!(r.read(TIME_HIGH0), Some(1));
-        assert_eq!(r.read(TIME_LOW0), Some((4_406_400_000u64 - (1 << 32)) as u32));
+        assert_eq!(
+            r.read(TIME_LOW0),
+            Some((4_406_400_000u64 - (1 << 32)) as u32)
+        );
     }
 
     #[test]

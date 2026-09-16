@@ -146,7 +146,14 @@ impl Default for Timg {
             t0_load: 0,
             // FLASHBOOT_MOD_EN, SYS/CPU_RESET_LENGTH 1, then prescale 1 and
             // the four hold defaults.
-            wdt: [1 << 14 | 1 << 15 | 1 << 18, 1 << 16, 26_000_000, 134_217_727, 1_048_575, 1_048_575],
+            wdt: [
+                1 << 14 | 1 << 15 | 1 << 18,
+                1 << 16,
+                26_000_000,
+                134_217_727,
+                1_048_575,
+                1_048_575,
+            ],
             wdt_protect: 0,
             wdt_stage: 0,
             wdt_stage_since: 0,
@@ -488,7 +495,12 @@ mod tests {
         w(&mut t, T0CONFIG, T0_INCREASE | 80 << 13, 1000 + 160 * 300);
         assert_eq!(capture(&mut t, 5_000_000), 300);
         // On the crystal the same divider counts half as fast.
-        w(&mut t, T0CONFIG, T0_EN | T0_USE_XTAL | T0_INCREASE | 80 << 13, 5_000_000);
+        w(
+            &mut t,
+            T0CONFIG,
+            T0_EN | T0_USE_XTAL | T0_INCREASE | 80 << 13,
+            5_000_000,
+        );
         assert_eq!(capture(&mut t, 5_000_000 + 320 * 10), 310);
     }
 
@@ -498,7 +510,11 @@ mod tests {
         w(&mut t, T0LOADLO, 0x0000_0010, 0);
         w(&mut t, T0LOADHI, 0xFFFF_FFFF, 0);
         w(&mut t, T0LOAD, 1, 0);
-        assert_eq!(capture(&mut t, 0), 0x003F_FFFF_0000_0010, "HI keeps 22 bits");
+        assert_eq!(
+            capture(&mut t, 0),
+            0x003F_FFFF_0000_0010,
+            "HI keeps 22 bits"
+        );
         w(&mut t, T0LOADHI, 0, 0);
         w(&mut t, T0LOAD, 1, 0);
         w(&mut t, T0CONFIG, T0_EN | 2 << 13, 0);
@@ -521,7 +537,11 @@ mod tests {
         t.update(16_000);
         assert_eq!(t.irq(), (true, false));
         assert_eq!(r(&t, T0CONFIG, 16_000) & T0_ALARM_EN, 0, "alarm disarmed");
-        assert_eq!(capture(&mut t, 16_000 + 160 * 3), 10, "reloaded to 7, then 3 more");
+        assert_eq!(
+            capture(&mut t, 16_000 + 160 * 3),
+            10,
+            "reloaded to 7, then 3 more"
+        );
         assert_eq!(t.next_event(16_000), u64::MAX);
         w(&mut t, INT_CLR, INT_T0, 20_000);
         assert_eq!(t.irq(), (false, false));
@@ -532,7 +552,12 @@ mod tests {
         let mut t = Timg::default();
         w(&mut t, T0CONFIG, T0_EN | T0_INCREASE | 80 << 13, 0);
         w(&mut t, T0ALARMLO, 5, 1600);
-        w(&mut t, T0CONFIG, T0_EN | T0_INCREASE | T0_ALARM_EN | 80 << 13, 1600);
+        w(
+            &mut t,
+            T0CONFIG,
+            T0_EN | T0_INCREASE | T0_ALARM_EN | 80 << 13,
+            1600,
+        );
         assert_eq!(t.next_event(1600), 1600);
     }
 
@@ -603,7 +628,11 @@ mod tests {
         w(&mut t, RTCCALICFG2, 1 << 7, 10_000);
         assert_eq!(r(&t, RTCCALICFG2, 10_007) & 1, 0);
         assert_eq!(r(&t, RTCCALICFG2, 10_008) & 1, 1, "two crystal cycles in");
-        assert_eq!(r(&t, RTCCALICFG2, 10_000 + 1_204_706) & 1, 0, "ready, so no timeout");
+        assert_eq!(
+            r(&t, RTCCALICFG2, 10_000 + 1_204_706) & 1,
+            0,
+            "ready, so no timeout"
+        );
     }
 
     #[test]
@@ -622,7 +651,12 @@ mod tests {
         // Clearing START drops RDY; the 8MD256 clock is 68.36 kHz.
         w(&mut t, RTCCALICFG, cfg | 1 << 13, 3_000_000);
         assert_eq!(r(&t, RTCCALICFG, 3_000_000) & RTC_CALI_RDY, 0);
-        w(&mut t, RTCCALICFG, cfg | 1 << 13 | RTC_CALI_START, 3_000_000);
+        w(
+            &mut t,
+            RTCCALICFG,
+            cfg | 1 << 13 | RTC_CALI_START,
+            3_000_000,
+        );
         // 1024 * 40 MHz * 256 / 17.5 MHz = 599_186.3.
         assert_eq!(r(&t, RTCCALICFG1, 9_000_000) >> 7, 599_186);
     }

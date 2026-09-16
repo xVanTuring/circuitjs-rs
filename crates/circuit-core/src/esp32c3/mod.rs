@@ -38,6 +38,7 @@
 
 mod flash;
 pub mod flash_chip;
+pub mod gpio;
 pub mod image;
 pub mod intc;
 mod rom;
@@ -49,8 +50,9 @@ pub mod uart;
 pub mod usj;
 
 pub use flash::{Mmu, DEFAULT_FLASH_SIZE, ERASED, MMU_ENTRIES, MMU_INVALID, PAGE_SIZE};
-pub use image::{AppImage, ImageError, Partition, Segment};
 pub use flash_chip::FlashChip;
+pub use gpio::{Gpio, PadChange, PadDrive};
+pub use image::{AppImage, ImageError, Partition, Segment};
 pub use intc::Intc;
 pub use rtc_cntl::RtcCntl;
 pub use spi_mem::SpiMem;
@@ -160,6 +162,7 @@ pub struct SocBus {
     pub flash_chip: FlashChip,
     pub mmu: Mmu,
     pub intc: Intc,
+    pub gpio: Gpio,
     /// SPI0 (the cache's controller) and SPI1 (software's flash access).
     pub spi_mem: [SpiMem; 2],
     pub rtc: RtcCntl,
@@ -235,6 +238,7 @@ impl SocBus {
             flash_chip: FlashChip::default(),
             mmu: Mmu::default(),
             intc: Intc::default(),
+            gpio: Gpio::default(),
             spi_mem: [SpiMem::spi0(), SpiMem::spi1()],
             rtc: RtcCntl::default(),
             systimer: Systimer::default(),
@@ -333,7 +337,9 @@ impl SocBus {
         self.intc.set_source(intc::SRC_RTC_CORE, self.rtc.irq());
         self.intc.set_source(intc::SRC_UART0, self.uart[0].irq());
         self.intc.set_source(intc::SRC_UART1, self.uart[1].irq());
-        self.intc.set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
+        self.intc
+            .set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
+        self.intc.set_source(intc::SRC_GPIO, self.gpio.irq());
         let [c0, c1, c2] = self.systimer.irq();
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
@@ -345,7 +351,11 @@ impl SocBus {
         let timers = self.timg.iter().map(|t| t.next_event(now));
         let uarts = self.uart.iter().map(|u| u.next_event());
         let systimer = std::iter::once(self.systimer.next_event(now));
-        self.next_event = timers.chain(uarts).chain(systimer).min().unwrap_or(u64::MAX);
+        self.next_event = timers
+            .chain(uarts)
+            .chain(systimer)
+            .min()
+            .unwrap_or(u64::MAX);
     }
 
     /// A peripheral register read, dispatched to the block that owns it.
@@ -364,6 +374,8 @@ impl SocBus {
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
+            gpio::GPIO_BASE => self.gpio.read_gpio(off),
+            gpio::IO_MUX_BASE => self.gpio.read_io_mux(off),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => Some(self.mmu.entry((off / 4) as usize)),
             _ => None,
         };
@@ -400,9 +412,15 @@ impl SocBus {
             uart::UART0_BASE => self.uart[0].write(off, v, now),
             uart::UART1_BASE => self.uart[1].write(off, v, now),
             usj::BASE => self.usj.write(off, v),
-            spi_mem::SPI0_BASE => self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash),
-            spi_mem::SPI1_BASE => self.spi_mem[1].write(off, v, &mut self.flash_chip, &mut self.flash),
+            spi_mem::SPI0_BASE => {
+                self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
+            }
+            spi_mem::SPI1_BASE => {
+                self.spi_mem[1].write(off, v, &mut self.flash_chip, &mut self.flash)
+            }
             systimer::BASE => self.systimer.write(off, v, now),
+            gpio::GPIO_BASE => self.gpio.write_gpio(off, v, now),
+            gpio::IO_MUX_BASE => self.gpio.write_io_mux(off, v, now),
             MMU_TABLE if off < 4 * MMU_ENTRIES as u32 => {
                 self.mmu.set_entry((off / 4) as usize, v);
                 true
@@ -460,7 +478,11 @@ impl Bus for SocBus {
             return Ok(le_get(&self.rtc_ram, (addr - RTC_RAM_LOW) as usize, width));
         }
         if (ROM_DATA_LOW..ROM_DATA_HIGH - (width as u32 - 1)).contains(&addr) {
-            return Ok(le_get(&self.rom_data, (addr - ROM_DATA_LOW) as usize, width));
+            return Ok(le_get(
+                &self.rom_data,
+                (addr - ROM_DATA_LOW) as usize,
+                width,
+            ));
         }
         if (PERIPH_LOW..PERIPH_HIGH).contains(&addr) {
             return Ok(self.mmio_read(addr, width));
@@ -688,6 +710,24 @@ impl Esp32c3 {
         let now = self.bus.now;
         self.bus.uart[0].receive(bytes, now);
         self.bus.service();
+    }
+
+    /// Present the outside world's logic levels on the pads (bit n is
+    /// GPIOn), as the circuit sees them now. Edges raise GPIO interrupts.
+    pub fn set_pad_levels(&mut self, levels: u32) {
+        self.bus.gpio.set_levels(levels);
+        self.bus.service();
+    }
+
+    /// What GPIOn drives now.
+    pub fn pad_drive(&self, n: usize) -> PadDrive {
+        self.bus.gpio.drive(n)
+    }
+
+    /// Every change to what the pads drive since the last call, stamped with
+    /// its tick.
+    pub fn take_pad_changes(&mut self) -> Vec<PadChange> {
+        self.bus.gpio.take_changes()
     }
 }
 

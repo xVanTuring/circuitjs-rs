@@ -1530,10 +1530,10 @@ mod tests {
         // int cmp(const void *a, const void *b) { return *(u32 *)a - *(u32 *)b; }
         let cmp = 0x4038_0000;
         let code = [
-            load(2, 5, 10, 0),   // lw  t0, 0(a0)
-            load(2, 6, 11, 0),   // lw  t1, 0(a1)
+            load(2, 5, 10, 0),     // lw  t0, 0(a0)
+            load(2, 6, 11, 0),     // lw  t1, 0(a1)
             op(0x20, 0, 10, 5, 6), // sub a0, t0, t1
-            jalr(0, 1, 0),       // ret
+            jalr(0, 1, 0),         // ret
         ];
         for (i, w) in code.iter().enumerate() {
             soc.bus.write(cmp + 4 * i as u32, Width::Word, *w).unwrap();

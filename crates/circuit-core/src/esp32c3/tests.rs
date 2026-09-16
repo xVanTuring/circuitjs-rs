@@ -105,7 +105,8 @@ fn the_mmu_table_is_addressable_as_registers() {
 #[test]
 fn registers_without_a_model_remember_writes_and_are_logged() {
     let mut soc = Esp32c3::new();
-    let reg = 0x6000_4004;
+    // Inside the peripheral window, where no block lives.
+    let reg = 0x600F_F004;
     soc.bus.write(reg, Width::Word, 0x0000_1100).unwrap();
     // A byte write changes one byte of the register.
     soc.bus.write(reg + 1, Width::Byte, 0x22).unwrap();
@@ -121,7 +122,11 @@ fn registers_without_a_model_remember_writes_and_are_logged() {
 fn the_performance_counter_follows_the_clock_once_enabled() {
     let mut soc = Esp32c3::new();
     soc.bus.now = 100;
-    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(100), "counting from the start");
+    assert_eq!(
+        soc.bus.csr_read(CSR_PCCR),
+        Some(100),
+        "counting from the start"
+    );
     assert!(soc.bus.csr_write(CSR_PCMR, 0));
     soc.bus.now = 500;
     assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(100), "stopped");

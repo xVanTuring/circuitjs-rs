@@ -305,7 +305,11 @@ mod tests {
     fn counter_zero_runs_from_reset_at_16_counts_per_microsecond() {
         let mut t = Systimer::default();
         assert_eq!(snapshot(&mut t, 0, 1000 * US), 16_000);
-        assert_eq!(snapshot(&mut t, 1, 1000 * US), 0, "counter 1 is off at reset");
+        assert_eq!(
+            snapshot(&mut t, 1, 1000 * US),
+            0,
+            "counter 1 is off at reset"
+        );
     }
 
     #[test]
@@ -331,7 +335,12 @@ mod tests {
         let conf = t.read(CONF).unwrap();
         w(t, CONF, conf | TARGET_WORK_EN[0], now);
         // select_alarm_mode(PERIOD).
-        w(t, TARGET0_CONF, CONF_UNIT_SEL | CONF_PERIOD_MODE | 16_000, now);
+        w(
+            t,
+            TARGET0_CONF,
+            CONF_UNIT_SEL | CONF_PERIOD_MODE | 16_000,
+            now,
+        );
         w(t, INT_ENA, 1, now);
         let conf = t.read(CONF).unwrap();
         w(t, CONF, conf | UNIT_WORK_EN[1], now);

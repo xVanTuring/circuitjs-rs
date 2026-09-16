@@ -281,7 +281,9 @@ impl SpiMem {
             Vec::new()
         };
         let miso_len = if user & USR_MISO != 0 {
-            ((self.reg(MISO_DLEN) & 0x3FF) as usize + 1).div_ceil(8).min(64)
+            ((self.reg(MISO_DLEN) & 0x3FF) as usize + 1)
+                .div_ceil(8)
+                .min(64)
         } else {
             0
         };
@@ -318,7 +320,15 @@ mod tests {
             self.spi.read(off).unwrap()
         }
         /// What `bootloader_flash_execute_command_common` programs.
-        fn user(&mut self, cmd: u8, addr_bits: u32, addr: u32, mosi_bits: u32, mosi: u32, miso_bits: u32) -> u32 {
+        fn user(
+            &mut self,
+            cmd: u8,
+            addr_bits: u32,
+            addr: u32,
+            mosi_bits: u32,
+            mosi: u32,
+            miso_bits: u32,
+        ) -> u32 {
             let mut user = USR_COMMAND;
             if addr_bits > 0 {
                 user |= USR_ADDR;
@@ -351,7 +361,10 @@ mod tests {
     fn user_rdid_puts_the_id_bytes_in_order_in_w0() {
         let mut rig = Rig::new();
         let id = rig.user(0x9F, 0, 0, 0, 0, 24);
-        assert_eq!(id, u32::from_le_bytes([JEDEC_ID[0], JEDEC_ID[1], JEDEC_ID[2], 0]));
+        assert_eq!(
+            id,
+            u32::from_le_bytes([JEDEC_ID[0], JEDEC_ID[1], JEDEC_ID[2], 0])
+        );
         // bootloader_read_flash_id swaps it into mfr << 16 | type << 8 | cap.
         let dev = ((id & 0xFF) << 16) | ((id >> 16) & 0xFF) | (id & 0xFF00);
         assert_eq!(dev, 0x20_4016);
@@ -383,7 +396,10 @@ mod tests {
         rig.w(ADDR, 5 << 24 | 0x2100);
         rig.w(CMD, CMD_FLASH_WREN);
         rig.w(CMD, CMD_FLASH_PP);
-        assert_eq!(&rig.flash[0x2100..0x2106], &[0x11, 0x22, 0x33, 0x44, 0x55, 0xFF]);
+        assert_eq!(
+            &rig.flash[0x2100..0x2106],
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0xFF]
+        );
         assert_ne!(rig.r(INT_RAW) & INT_ST_END, 0);
     }
     const W1: u32 = 0x05C;
