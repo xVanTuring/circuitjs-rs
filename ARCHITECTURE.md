@@ -149,6 +149,16 @@ port with no Java source to follow. It is split in two on purpose:
 - **`i2c.rs` is a third layer, between elements rather than under one.** It is
   where a display module and a board that are *wired together* meet, and
   `elm/display.rs` is its first inhabitant. See below.
+- **`pin_trace.rs` is the same kind of layer, for pins instead of a bus.** The
+  core logs every change to what its ports present, stamped with the CPU cycle
+  (`avr/pins.rs`, hooked into the `DDRx`/`PORTx`/`TCCRnA` stores and the timer
+  ticks that move a compare output). After each run the board replays that log
+  per pin and publishes a `PinTrace` for every pin whose node an element has
+  watched this step; the watcher replays it in `step_finished`. This is what a
+  device needs whose signals finish between two timesteps — a parallel LCD's
+  enable strobe, `shiftOut` into a 74HC595, a servo's pulse width. Keyed by node,
+  like the bus, so wiring decides who hears what, and cleared on analysis,
+  because node numbers are handed out again.
 
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR

@@ -36,6 +36,7 @@ use crate::draw::{DisplayList, DrawCtx};
 use crate::elm::{Base, Elm, ElmKind, Point};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
+use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
 use crate::sim::State;
 
 /// Reserved by upstream CircuitJS for `OhmMeterElm` in Java, but this port
@@ -67,6 +68,10 @@ const R_FLOAT: f64 = 1e8;
 /// Default firmware execution rate: 16 MHz against the default 5 µs
 /// maximum timestep.
 pub const DEFAULT_CYCLES_PER_STEP: i64 = 80;
+
+/// The Uno's crystal. The core only counts cycles; this is what a pin trace
+/// needs to turn them into firmware time.
+pub const F_CPU: u64 = 16_000_000;
 
 /// (port index 0=B 1=C 2=D, bit) for each of the first 20 drive pins, in
 /// drive order — Uno D0..D13 then A0..A5.
@@ -140,6 +145,9 @@ pub struct ArduinoElm {
     drive_curcount: [f64; N_DRIVE],
     /// Latched reset: the core holds (and re-arms) while RESET is below 1 V.
     in_reset: bool,
+    /// What each I/O pin was doing when the core's pin log was last replayed,
+    /// in drive order: where the next published trace starts.
+    pin_drive: [PinDrive; N_DRIVE - 1],
 }
 
 impl ArduinoElm {
@@ -155,6 +163,7 @@ impl ArduinoElm {
             drive_current: [0.0; N_DRIVE],
             drive_curcount: [0.0; N_DRIVE],
             in_reset: false,
+            pin_drive: [PinDrive::Released; N_DRIVE - 1],
         };
         e.base.no_diagonal = true;
         e.avr.reset_cpu();
@@ -176,6 +185,7 @@ impl ArduinoElm {
             drive_current: [0.0; N_DRIVE],
             drive_curcount: [0.0; N_DRIVE],
             in_reset: false,
+            pin_drive: [PinDrive::Released; N_DRIVE - 1],
         };
         e.base.no_diagonal = true;
         // Tail fields, each optional: older or hand-trimmed lines fall back
@@ -253,6 +263,57 @@ impl ArduinoElm {
     /// The solver voltage currently applied to header post `p` (for tests).
     fn post_volts(&self, p: usize) -> f64 {
         self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+
+    /// Replay the core's pin log from `from` to `to` (cycle stamps) and hand
+    /// each watched pin's part of it to [`crate::pin_trace`].
+    ///
+    /// Every pin's drive is followed through the log whether or not anyone is
+    /// watching, so a trace that starts later still starts from the right
+    /// state.
+    fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
+        let changes = self.avr.take_pin_changes();
+        let watched: Vec<usize> = (0..N_DRIVE - 1)
+            .filter(|&i| st.pin_traces.watched(self.base.nodes[DRIVE_POST[i]]))
+            .collect();
+        let mut traces: Vec<PinTrace> = watched
+            .iter()
+            .map(|&i| PinTrace {
+                from,
+                to,
+                hz: F_CPU,
+                start: self.pin_drive[i],
+                edges: Vec::new(),
+            })
+            .collect();
+
+        for change in &changes {
+            for (i, &(port, bit)) in DRIVE_IO.iter().enumerate() {
+                if port != change.port {
+                    continue;
+                }
+                let drive = PinDrive::from_bits(
+                    change.ddr & (1 << bit) != 0,
+                    change.level & (1 << bit) != 0,
+                );
+                if drive == self.pin_drive[i] {
+                    continue;
+                }
+                self.pin_drive[i] = drive;
+                if let Some(k) = watched.iter().position(|&w| w == i) {
+                    // A change the host made between steps (a reset, a new
+                    // sketch) belongs at the start of this span.
+                    traces[k].edges.push(PinEdge {
+                        cycle: change.cycle.max(from),
+                        drive,
+                    });
+                }
+            }
+        }
+
+        for (trace, i) in traces.into_iter().zip(watched) {
+            st.pin_traces.publish(self.base.nodes[DRIVE_POST[i]], trace);
+        }
     }
 }
 
@@ -405,6 +466,9 @@ impl Elm for ArduinoElm {
     }
 
     fn step_finished(&mut self, st: &mut State) {
+        // Where this step's pin traces start: before a reset below, so the
+        // pins it releases are part of the span.
+        let from = self.avr.cycle_stamp();
         // Sample the solver's pin voltages into the port input registers.
         for i in 0..N_DRIVE - 1 {
             let (port, bit) = DRIVE_IO[i];
@@ -451,6 +515,11 @@ impl Elm for ArduinoElm {
         if !traffic.is_empty() {
             st.i2c.deliver(sda, scl, &traffic);
         }
+
+        // Everything the pins did while the core ran, for whatever is wired
+        // to them and cares about more than the level they were left at.
+        let to = self.avr.cycle_stamp();
+        self.publish_pin_traces(st, from, to);
     }
 
     fn calculate_current(&mut self, _st: &mut State) {
@@ -460,6 +529,9 @@ impl Elm for ArduinoElm {
 
     fn reset(&mut self) {
         self.avr.reset_cpu();
+        // A simulation reset starts the traces over: every pin released.
+        self.avr.take_pin_changes();
+        self.pin_drive = [PinDrive::Released; N_DRIVE - 1];
         self.in_reset = false;
         for i in 0..N_DRIVE {
             self.drive_current[i] = 0.0;

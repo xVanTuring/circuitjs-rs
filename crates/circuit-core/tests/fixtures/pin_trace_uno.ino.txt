@@ -1,0 +1,24 @@
+// Pin activity far faster than a timestep, for the cycle-stamped pin trace.
+//
+// setup() waits 10 ms, then:
+//   1. shiftOut(D2 = data, D3 = clock, MSBFIRST, 0xA5): eight clock pulses,
+//      each a pair of digitalWrite calls, all within a few thousand cycles.
+//   2. a single pulse on D8: digitalWrite HIGH, delayMicroseconds(1000),
+//      digitalWrite LOW - 16 000 cycles of firmware time plus the calls.
+// and then does nothing more, so the trace after that is quiet.
+const int DATA = 2;
+const int CLOCK = 3;
+const int PULSE = 8;
+
+void setup() {
+  pinMode(DATA, OUTPUT);
+  pinMode(CLOCK, OUTPUT);
+  pinMode(PULSE, OUTPUT);
+  delay(10);
+  shiftOut(DATA, CLOCK, MSBFIRST, 0xA5);
+  digitalWrite(PULSE, HIGH);
+  delayMicroseconds(1000);
+  digitalWrite(PULSE, LOW);
+}
+
+void loop() {}

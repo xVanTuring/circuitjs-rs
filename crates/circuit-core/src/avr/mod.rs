@@ -41,6 +41,7 @@
 //! | `eeprom` | the EEPROM array and its write timing |
 //! | `adc` | the analog-to-digital converter |
 //! | `interrupts` | external (INTn) and pin-change interrupts |
+//! | `pins` | the log of pin changes, each stamped with its CPU cycle |
 //! | `hex` | the Intel HEX loader, program image, and flash loading |
 //! | `base64` | the firmware carrier inside the circuit file |
 //!
@@ -54,6 +55,7 @@ mod cpu;
 mod eeprom;
 mod hex;
 mod interrupts;
+mod pins;
 mod spi;
 mod timers;
 mod twi;
@@ -67,6 +69,7 @@ pub use base64::{b64_decode, b64_encode};
 pub use eeprom::{EEARH, EEARL, EECR, EEDR, EEPROM_SIZE};
 pub use hex::{load_image, parse_hex, AvrError, HexImage};
 pub use interrupts::{EICRA, EIFR, EIMSK, PCICR, PCIFR, PCMSK};
+pub use pins::{PortChange, MAX_PIN_CHANGES};
 pub use spi::{SPCR, SPDR, SPSR};
 pub use twi::{TWAMR, TWAR, TWBR, TWCR, TWDR, TWSR};
 pub use usart::{UBRR0H, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0};
@@ -78,6 +81,7 @@ pub use usart::{UBRR0H, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0};
 use self::adc::*;
 use self::eeprom::*;
 use self::interrupts::*;
+use self::pins::*;
 use self::spi::*;
 use self::timers::*;
 use self::twi::*;
@@ -207,6 +211,9 @@ pub struct Avr {
     twi_bus: crate::i2c::I2cSnapshot,
     /// What the TWI has put on that bus since the host last collected it.
     twi_traffic: Vec<crate::i2c::I2cEvent>,
+    /// Every change to what the ports present on their pins, cycle-stamped,
+    /// until the host collects it.
+    pins: PinLog,
 }
 
 impl Default for Avr {
@@ -237,6 +244,7 @@ impl Avr {
             twi: TwiState::default(),
             twi_bus: crate::i2c::I2cSnapshot::default(),
             twi_traffic: Vec::new(),
+            pins: PinLog::default(),
         };
         // The data register starts empty, as it does coming out of reset.
         avr.data[UCSR0A] = UDRE0;
@@ -254,6 +262,7 @@ impl Avr {
     /// and park the stack pointer at the top of SRAM. Each peripheral resets
     /// itself; what survives is documented with the code that clears it.
     pub fn reset_cpu(&mut self) {
+        self.carry_cycle_epoch();
         self.data = [0; DATA_END];
         self.pending = 0;
         self.pc = 0;
@@ -265,6 +274,8 @@ impl Avr {
         self.reset_usart();
         self.reset_spi();
         self.reset_twi();
+        // Every pin comes out of reset as a released input.
+        self.note_pins();
     }
 
     pub fn flash(&self) -> &[u16] {
@@ -499,6 +510,9 @@ impl Avr {
         if let Some(slot) = self.data.get_mut(addr) {
             *slot = value;
         }
+        if Self::is_pin_register(addr) {
+            self.note_pins();
+        }
     }
 
     /// The register file (data `0x00..=0x1F`), borrowed out for the element's
@@ -516,6 +530,10 @@ impl Avr {
     /// each instruction whenever the global enable is set. Returns the cycles
     /// actually consumed, which can exceed the budget by one instruction.
     ///
+    /// The four cycles of an interrupt response are the chip's clock like any
+    /// instruction's: `cycles` counts them and the peripherals tick through
+    /// them.
+    ///
     /// A caller emulating the RESET line simply stops calling this while the
     /// pin is low.
     pub fn run(&mut self, budget: u64) -> u64 {
@@ -528,6 +546,8 @@ impl Avr {
                     self.data[SREG] &= !F_I;
                     self.pc = (vector as u16).wrapping_mul(VECTOR_STRIDE_WORDS);
                     used += 4;
+                    self.cycles += 4;
+                    self.tick_peripherals();
                     continue;
                 }
             }
@@ -601,7 +621,11 @@ impl Avr {
     /// the last instruction consumed.
     fn tick_peripherals(&mut self) {
         let now = self.cycles;
+        let compare = self.compare_outputs();
         self.tick_timers(now);
+        if self.compare_outputs() != compare {
+            self.note_pins();
+        }
         self.tick_adc();
         self.tick_eeprom();
         self.tick_usart();

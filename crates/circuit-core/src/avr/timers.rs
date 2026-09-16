@@ -435,6 +435,26 @@ impl Avr {
         tick8(&mut self.data, &mut self.t2, &TIMER2, now);
     }
 
+    /// Is `addr` one of the `TCCRnA` registers, whose `COMnx` bits connect a
+    /// compare output to its pin or hand the pin back to `PORTx`?
+    pub(super) fn is_compare_control(addr: usize) -> bool {
+        addr == TIMER0.tccr_a || addr == TIMER1.tccr_a || addr == TIMER2.tccr_a
+    }
+
+    /// The six compare-output levels (OC0A, OC0B, OC1A, OC1B, OC2A, OC2B),
+    /// so a tick that moved one of them can be noticed without recomputing
+    /// every pin.
+    pub(super) fn compare_outputs(&self) -> [bool; 6] {
+        [
+            self.t0.pin_a,
+            self.t0.pin_b,
+            self.t1.pin_a,
+            self.t1.pin_b,
+            self.t2.pin_a,
+            self.t2.pin_b,
+        ]
+    }
+
     /// A reset stops all three counters and clears what the compare units
     /// were driving.
     pub(super) fn reset_timers(&mut self) {

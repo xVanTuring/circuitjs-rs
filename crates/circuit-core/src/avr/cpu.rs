@@ -90,15 +90,16 @@ impl Avr {
         self.fix_s();
     }
 
-    /// Z/N/V/S for AND/OR/EOR/COM and their immediate forms: V is the odd
-    /// parity of the result; C is left for the caller to clear (or set).
+    /// Z/N/V/S for AND/OR/EOR/COM and their immediate forms (DOC0856:
+    /// "- - - ⇔ 0 ⇔ ⇔ -"): V is cleared, so S = N, and H and C are left as
+    /// they were. COM, which sets C, does that itself.
+    ///
+    /// Leaving C alone is not a detail: avr-gcc takes a byte's top bit by
+    /// rotating it into C, clearing the register with EOR and adding C back.
     fn flags_logic(&mut self, res: u8) {
-        let v = (res.count_ones() & 1) as u8;
-        self.data[SREG] = (self.data[SREG] & (F_T | F_I | F_C))
+        self.data[SREG] = (self.data[SREG] & (F_T | F_I | F_H | F_C))
             | if res == 0 { F_Z } else { 0 }
-            | if res & 0x80 != 0 { F_N } else { 0 }
-            | (v << 3);
-        self.fix_s();
+            | if res & 0x80 != 0 { F_N | F_S } else { 0 };
     }
 
     /// Shared flag write for the shifts and rotates: C/Z/N/V/S from the
@@ -196,14 +197,12 @@ impl Avr {
             let res = self.reg(d) & self.reg(r);
             self.set_reg(d, res);
             self.flags_logic(res);
-            self.data[SREG] &= !F_C;
             1
         } else if (op & 0xf000) == 0x7000 {
             /* ANDI 0111 KKKK dddd KKKK */
             let res = self.reg(dd) & k8;
             self.set_reg(dd, res);
             self.flags_logic(res);
-            self.data[SREG] &= !F_C;
             1
         } else if (op & 0xfe0f) == 0x9405 {
             /* ASR  1001 010d dddd 0101 */
@@ -345,7 +344,6 @@ impl Avr {
             let res = self.reg(d) ^ self.reg(r);
             self.set_reg(d, res);
             self.flags_logic(res);
-            self.data[SREG] &= !F_C;
             1
         } else if (op & 0xff88) == 0x0308 {
             /* FMUL 0000 0011 0ddd 1rrr */
@@ -580,14 +578,12 @@ impl Avr {
             let res = self.reg(d) | self.reg(r);
             self.set_reg(d, res);
             self.flags_logic(res);
-            self.data[SREG] &= !F_C;
             1
         } else if (op & 0xf000) == 0x6000 {
             /* ORI / SBR  0110 KKKK dddd KKKK */
             let res = self.reg(dd) | k8;
             self.set_reg(dd, res);
             self.flags_logic(res);
-            self.data[SREG] &= !F_C;
             1
         } else if (op & 0xf800) == 0xb800 {
             /* OUT  1011 1AAr rrrr AAAA — the source is the bits-[8:4] field */
@@ -852,14 +848,49 @@ mod tests {
     }
 
     #[test]
-    fn eor_sets_parity_overflow() {
-        // 0xFF ^ 0x0F = 0xF0: N = 1, and V is the odd parity of the result —
-        // four bits are set, so V = 0 and S = N.
-        let mut avr = prog(&[ldi(16, 0xFF), ldi(17, 0x0F), rr(EOR, 16, 17)]);
-        avr.run(3);
-        assert_eq!(avr.reg(16), 0xF0);
-        // 0xF0: N = 1, even parity -> V = 0, S = N^V = 1, C cleared.
-        assert_eq!(avr.sreg() & (F_Z | F_N | F_V | F_C | F_S), F_N | F_S);
+    fn logic_ops_clear_v_and_leave_c_and_h_alone() {
+        // DOC0856 for AND, ANDI, OR, ORI and EOR: "I T H S V N Z C" is
+        // "- - - ⇔ 0 ⇔ ⇔ -" — V is cleared, S = N, and C and H are untouched.
+        // Every result below has an odd number of bits set, which the first
+        // version wrongly put into V; and it cleared C.
+        const AND: u16 = 0x2000;
+        let andi = |rd: u16, k: u16| 0x7000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
+        let ori = |rd: u16, k: u16| 0x6000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
+        let cases: [(&str, [u16; 3], u8); 5] = [
+            ("AND", [ldi(16, 0xF1), ldi(17, 0x8F), rr(AND, 16, 17)], 0x81),
+            ("ANDI", [ldi(16, 0xF1), andi(16, 0x8F), 0], 0x81),
+            ("OR", [ldi(16, 0x80), ldi(17, 0x03), rr(OR, 16, 17)], 0x83),
+            ("ORI", [ldi(16, 0x80), ori(16, 0x03), 0], 0x83),
+            ("EOR", [ldi(16, 0xFF), ldi(17, 0x7C), rr(EOR, 16, 17)], 0x83),
+        ];
+        for (name, words, expected) in cases {
+            let mut avr = prog(&words);
+            avr.data[SREG] = F_C | F_H | F_V;
+            avr.run(3);
+            assert_eq!(avr.reg(16), expected, "{name}");
+            assert_eq!(
+                avr.sreg() & (F_Z | F_N | F_V | F_S | F_C | F_H),
+                F_N | F_S | F_C | F_H,
+                "{name}: N = S = 1, V cleared, C and H as they were"
+            );
+        }
+    }
+
+    #[test]
+    fn eor_keeps_the_carry_gcc_just_shifted_out() {
+        // How avr-gcc 7.3 takes the top bit of a byte in `shiftOut`: rotate
+        // it into C, clear the register with EOR, add C back in. With C
+        // cleared by the EOR every bit came out 0 — the pin trace test caught
+        // `shiftOut(..., 0xA5)` putting 0x00 on the data pin.
+        let mut avr = prog(&[
+            ldi(29, 0xA5),
+            rr(MOV, 22, 29),
+            rr(ADC, 22, 22), // rol r22: C = 1
+            rr(EOR, 22, 22),
+            rr(ADC, 22, 22),
+        ]);
+        avr.run(5);
+        assert_eq!(avr.reg(22), 1);
     }
 
     #[test]

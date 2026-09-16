@@ -459,3 +459,113 @@ fn a_real_sketch_probes_the_twi_bus() {
         "both probes must report an address NACK, and neither may hang"
     );
 }
+
+/// `pin_trace_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): after `delay(10)`, `shiftOut` of 0xA5
+/// on D2 (data) and D3 (clock), then a `delayMicroseconds(1000)` pulse on D8.
+const PIN_TRACE_HEX: &str = include_str!("fixtures/pin_trace_uno.hex");
+
+#[test]
+fn a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle() {
+    use circuit_core::pin_trace::{PinDrive, PinTrace};
+
+    // At 8000 cycles a step the circuit looks at the pins every half
+    // millisecond of firmware time. D2, D3 and D8 sit at (0, 48), (0, 64)
+    // and (0, 144); each is loaded to ground through 10 kΩ.
+    let body = format!(
+        "{}\n\
+         r 0 48 -32 48 0 10000\n\
+         r 0 64 -32 64 0 10000\n\
+         r 0 144 -32 144 0 10000\n\
+         w -32 48 -32 64 0\n\
+         w -32 64 -32 144 0\n\
+         g -32 144 -32 160 0\n",
+        uno_line_with(PIN_TRACE_HEX, 8000)
+    );
+    let mut c = Circuit::new(&body);
+    let (data, clock, pulse) = (c.node_at(0, 48), c.node_at(0, 64), c.node_at(0, 144));
+    let unwatched = c.node_at(0, 224); // D13
+
+    let mut traces: [Vec<PinTrace>; 3] = Default::default();
+    let mut clock_high_at_a_step_end = false;
+    for _ in 0..60 {
+        for n in [data, clock, pulse] {
+            c.sim.st.pin_traces.watch(n as i32);
+        }
+        c.run(1);
+        for (i, n) in [data, clock, pulse].into_iter().enumerate() {
+            traces[i].push(c.sim.st.pin_traces.take(n as i32).expect("a watched pin is traced"));
+        }
+        assert!(c.sim.st.pin_traces.take(unwatched as i32).is_none());
+        clock_high_at_a_step_end |= c.v(0, 64) > 2.5;
+    }
+    c.assert_clean();
+
+    // One trace a step, each starting where the last one ended, and every
+    // edge inside its own step's span.
+    for pin in &traces {
+        for pair in pin.windows(2) {
+            assert_eq!(pair[1].from, pair[0].to);
+            assert_eq!(pair[1].start, pair[0].end());
+        }
+        for t in pin {
+            assert!(t.edges.iter().all(|e| (t.from..=t.to).contains(&e.cycle)));
+        }
+    }
+
+    // Cycles where the pin went from one drive to another. `pinMode(OUTPUT)`
+    // is itself an edge (released to low), which is not a falling edge.
+    let edges = |pin: &[PinTrace], was: PinDrive, to: PinDrive| -> Vec<u64> {
+        let mut prev = pin[0].start;
+        let mut out = Vec::new();
+        for e in pin.iter().flat_map(|t| t.edges.iter()) {
+            if prev == was && e.drive == to {
+                out.push(e.cycle);
+            }
+            prev = e.drive;
+        }
+        out
+    };
+    let data_at = |cycle: u64| {
+        traces[0]
+            .iter()
+            .find(|t| (t.from..=t.to).contains(&cycle))
+            .map(|t| t.drive_at(cycle))
+    };
+
+    // Eight clock pulses, and the data bit standing at each rising edge
+    // spells 0xA5, most significant bit first.
+    let rising = edges(&traces[1], PinDrive::Low, PinDrive::High);
+    let falling = edges(&traces[1], PinDrive::High, PinDrive::Low);
+    assert_eq!(rising.len(), 8, "{rising:?}");
+    assert_eq!(falling.len(), 8, "{falling:?}");
+    let byte = rising.iter().fold(0u8, |acc, &at| {
+        (acc << 1) | u8::from(data_at(at) == Some(PinDrive::High))
+    });
+    assert_eq!(byte, 0xA5);
+
+    // The whole byte went out between two looks at the pins, so the circuit's
+    // own voltage never once caught the clock high. Stepped once: the clock
+    // rose at cycle 160_447 and every 211 cycles after, all inside the step
+    // spanning 160_010..168_010.
+    let byte_step = traces[1]
+        .iter()
+        .find(|t| (t.from..=t.to).contains(&rising[0]))
+        .unwrap();
+    assert_eq!(
+        byte_step.edges.len(),
+        16,
+        "all sixteen clock edges fall inside one timestep: {byte_step:?}"
+    );
+    assert!(!clock_high_at_a_step_end);
+
+    // The pulse: 1000 µs is 16_000 cycles at 16 MHz, plus the calls around it.
+    // Stepped once: up at 162_057, down at 178_192 — 16_135 cycles, two
+    // timesteps later, so the trace has to carry the level across steps.
+    let up = edges(&traces[2], PinDrive::Low, PinDrive::High);
+    let down = edges(&traces[2], PinDrive::High, PinDrive::Low);
+    assert_eq!((up.len(), down.len()), (1, 1), "{up:?} {down:?}");
+    let width = down[0] - up[0];
+    assert!((16_000..16_400).contains(&width), "pulse width {width} cycles");
+    assert!((traces[2][0].seconds(width) - 1e-3).abs() < 25e-6);
+}

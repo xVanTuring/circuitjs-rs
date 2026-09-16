@@ -187,6 +187,15 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   into the serial console, cleared by a push button), so a reader can open a working
   sketch from the menu instead of uploading firmware first. The 2.5 V logic threshold is the simulator's, not
   the datasheet's `V_IH`/`V_IL`.
+- **Pins that change between timesteps are not lost.** The board meets the
+  solver once a step, which on a firmware-centric board is thousands of CPU
+  cycles, so a `shiftOut` clock or a servo pulse would be over before the circuit
+  looked. The core logs every change to what its ports present with the CPU
+  cycle it happened on (`avr/pins.rs`), and the board hands each pin's changes
+  to any element wired straight to it that asks (`pin_trace.rs`) — the channel
+  a parallel LCD, a 74HC595 or a servo needs. Building it found an ALU bug:
+  AND/OR/EOR cleared the carry, which avr-gcc relies on, so every bit `shiftOut`
+  sent was 0.
 - **Neither bus invents a far end.** SPI's shift register is looped back to itself, so
   `SPI.transfer(x)` returns `x` — the MOSI-to-MISO jumper of a bench loopback
   — while the divider table, the write-collision flag and the

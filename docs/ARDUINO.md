@@ -18,7 +18,7 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 521 + arduino e2e 14 + 示例 5 + 显示 10 + LED 5 + 语料库等，共 18 个桶、800 个测试）
+cargo test -p circuit-core          # 期望：全绿（lib 533 + arduino e2e 15 + 示例 5 + 显示 10 + LED 5 + 语料库等，共 18 个桶、813 个测试）
 cargo test -p circuit-wasm          # 期望：69 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
@@ -52,15 +52,16 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 
 | 层 | 文件 | 内容 |
 |---|---|---|
-| AVR 核 | `crates/circuit-core/src/avr/`（12 文件） | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获 |
-| Uno 元件 | `crates/circuit-core/src/elm/arduino.rs` | 排针、GPIO 桥、固件载体、dump/undump、A4/A5 的 I²C 接入 |
+| AVR 核 | `crates/circuit-core/src/avr/`（13 文件） | 指令集、数据空间、HEX/base64、中断、定时器、ADC、外部中断、EEPROM、USART、SPI、TWI、输入捕获、带周期戳的引脚变化日志 |
+| Uno 元件 | `crates/circuit-core/src/elm/arduino.rs` | 排针、GPIO 桥、固件载体、dump/undump、A4/A5 的 I²C 接入、发布引脚跳变 |
 | I²C 总线 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级总线：登记、快照、路由；挂在 `State` 上 |
+| 引脚跳变 | `crates/circuit-core/src/pin_trace.rs` | 板子把一个时间步内每个引脚的跳变（带 CPU 周期戳）交给接在同一节点上的元件；挂在 `State` 上 |
 | 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD 16x2 / 20x4 I2C 元件（dump type **218** / **219**） |
 | LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）；每个通道一个 `Diode`，亮度按帧平均 |
-| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 14 个：8 组 `arduino-cli` 固件 + 3 段手写汇编 + 空板/上传等 |
+| e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 15 个：9 组 `arduino-cli` 固件（含引脚跳变记录）+ 3 段手写汇编 + 空板/上传等 |
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 10 个：电路里的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期） |
 | LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
-| fixture | `crates/circuit-core/tests/fixtures/` | 11 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led）+ 1 段手写汇编（lcd_i2c） |
+| fixture | `crates/circuit-core/tests/fixtures/` | 12 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -75,6 +76,20 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 **时间与中断模型**：`run(budget)` 循环，取向量前每指令检查；向量字地址 `= 2 * _VECTOR(n)`
 （`TIMER0_OVF` = `_VECTOR(16)` → 字 0x20，已用 `avr-gcc` 链接产物核对）。中断是**电平式**：
 外设给 `flag && enable`，核心取最小向量号，进入向量时清掉"提出请求的那个标志"。
+响应中断的 4 个周期和普通指令一样计入 `cycles`，外设也照常推进（数据手册 §6.7.1）。
+
+**引脚变化日志（`avr/pins.rs`）**：写 `DDRx`/`PORTx`/`TCCRnA` 之后，以及定时器比较输出翻转之后，
+核心检查三个端口对外呈现的状态（方向字节 + 电平字节，电平取 `pin_level`，即 PORT 位或接管了引脚的比较输出），
+有变化就记一条 `PortChange`，带周期戳 `cycle_stamp()`（从构造起累计，复位不回零）。只在这两处检查，
+引脚不动时没有开销。宿主用 `take_pin_changes()` 取走；没人取时最多保留 65536 条，满了丢掉较旧的一半。
+
+**引脚跳变分发（`pin_trace.rs`）**：写法照 I²C 总线。想要某节点跳变的元件每步在 `start_iteration` 里
+`st.pin_traces.watch(node)`；Uno 在 `step_finished` 跑完核心后，把日志按引脚重放，给每个被关注的
+I/O 引脚发布一份 `PinTrace`：本步开始时的状态（`PinDrive`：Low / High / PullUp / Released）、之后每次跳变与周期戳，
+以及 `hz = 16_000_000`；关注方在自己的 `step_finished` 里 `take(node)`。只有**用导线直连**到 Uno 引脚的节点
+共享节点号；`PullUp`/`Released` 表示引脚不决定节点电平，这段时间应读节点电压。关注方排在 Uno 前面时拿到的是
+上一步的记录（固定晚一步，顺序不乱）；两步没人取的记录丢弃；重新分析电路时全部清空（节点号会重排）。
+目前还没有元件使用它；这是并口 LCD、74HC595、舵机等快速器件的通路。
 
 **定时器 0/1/2**：预分频（CS=6/7 视为停）、normal/CTC/fast PWM/phase correct、TOP = 0xFF / OCRnA / ICR1、
 比较输出脚 D5/D6/D9/D10/D11/D3、16 位寄存器高字节暂存、`TIFR` 写 1 清零、写 CS 重置预分频相位。
@@ -241,6 +256,17 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 
 ## 3. 踩过的坑（别重踩）
 
+- **AND/ANDI/OR/ORI/EOR 不改变 C 和 H，并且清零 V。** 第一版清掉了 C、把 V 设成结果的奇偶位、还清掉了 H，
+  指令手册写的是 "- - - ⇔ 0 ⇔ ⇔ -"。avr-gcc 7.3 取一个字节的最高位是 `adc r22,r22`（移进 C）→
+  `eor r22,r22`（清零寄存器）→ `adc r22,r22`（把 C 加回来），于是 `shiftOut(..., 0xA5)` 发出的每一位都是 0。
+  旧单元测试 `eor_sets_parity_overflow` 恰好固化了错误的 V；十几个真实固件测试全绿，因为它们都没走这条路径。
+  **是引脚跳变记录的第一个固件测试抓出来的**：数据引脚在 `shiftOut` 期间一个跳变都没有，核心日志里 PORTD
+  第 2 位从未置位，反汇编一看就是这三条指令。回归测试 `logic_ops_clear_v_and_leave_c_and_h_alone`、
+  `eor_keeps_the_carry_gcc_just_shifted_out`。**教训与 `LDD/STD`、`SBRC/SBRS` 两条同源：新的观测手段本身就是探测器。**
+- **中断响应的 4 个周期原来没有计入 `cycles`**（只算进了 `run` 的返回值），定时器在这 4 个周期里也不走。
+  对 `millis()` 的影响只有万分之二量级，但引脚跳变的周期戳要以 `cycles` 为准，所以一并修正；
+  已有的固件测试断言都放在远离跳变的位置，修正后全部不受影响。
+
 - **`LDD/STD` 位移解码（`ld_disp`）**：6 位位移的低 3 位在 op[2:0]、中 2 位在 op[11:10]、最高位在 op[13]。
   旧掩码 `0x30` 丢掉了 op[10]，于是位移 bit3 被清零——`std Z+26` 变 `std Z+18`，
   编译器访问结构体第 8 字节之后的字段全错位（`Serial.begin` 的 C++ 构造函数因此清掉了自己的寄存器指针）。
@@ -323,7 +349,9 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SSD1306 OLED**（128×64，I2C 0x3C/0x3D） | 总线已经在了，加的是从设备（按下面"加一个 I²C 从设备元件"的配方）：命令/数据由控制字节 0x00/0x40 区分，GDDRAM 按页寻址（8 页 × 128 列），命令集（显示开关、对比度、寻址模式、列/页范围、翻转、反显）。渲染同样按行合并矩形——8192 个点逐点画不行。只写器件，现有的"晚一步"读方向不影响它。 |
 | **Grove SH1107**（128×128，I2C 0x3C） | 骨架与 SSD1306 相同，差别在寻址（页高度、列偏移、纵向寻址模式）。做完 SSD1306 之后很便宜。 |
 | **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
-| **并口 LCD 16x2**（`LiquidCrystal`，D4-D7/RS/E） | **暂缓（已与用户确认暂不做）。** `Hd44780` 已经独立可复用，缺的是通路：`LiquidCrystal` 的 E 脉冲只有约 1 µs 宽，5 µs 的时间步采样不到，需要给 `Avr` 加"端口写入历史"（周期戳 + 端口值），元件按周期精度重放边沿。这套机制以后接 74HC595、步进电机等快速并口器件也能用。 |
+| **并口 LCD 16x2**（`LiquidCrystal`，D4-D7/RS/E） | **暂缓（已与用户确认暂不做）。** `Hd44780` 已经独立可复用；通路已经有了：E 脉冲只有约 1 µs 宽，时间步采样不到，但 `pin_trace` 带着周期戳的跳变可以按顺序重放——关注 E、RS、D4–D7 六个节点，在 E 的下降沿处用 `drive_at` 读数据线即可。 |
+| **74HC595 / 74HC165**（`shiftOut`/`shiftIn`） | 通路同上：595 关注 SER、SRCLK、RCLK（及 OE、SRCLR），在 SRCLK 上升沿处读 SER 移位、RCLK 上升沿锁存。`tests/arduino.rs` 的 `a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle` 已经演示了从跳变里重建 `shiftOut` 的字节。165 还需要让元件在步内驱动引脚回来，读方向另议。 |
+| **舵机 / A4988** | 通路同上：脉宽 = 下降沿周期 − 上升沿周期，`PinTrace::seconds` 换算成秒。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
@@ -411,9 +439,10 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 
 | 路径 | 作用 |
 |---|---|
-| `crates/circuit-core/src/avr/` | AVR 核，一个外设一个文件（`mod.rs` 芯片骨架：状态、复位、数据空间分派、运行循环与中断调度；`cpu.rs` 指令解码器；`timers.rs` / `usart.rs` / `spi.rs` / `twi.rs` / `eeprom.rs` / `adc.rs` / `interrupts.rs` 各自带着寄存器、状态、tick、中断线和测试；`hex.rs` Intel HEX 与固件装载；`base64.rs` 电路文件里的固件载体；`testutil.rs` 测试共用的汇编帮手） |
+| `crates/circuit-core/src/avr/` | AVR 核，一个外设一个文件（`mod.rs` 芯片骨架：状态、复位、数据空间分派、运行循环与中断调度；`cpu.rs` 指令解码器；`timers.rs` / `usart.rs` / `spi.rs` / `twi.rs` / `eeprom.rs` / `adc.rs` / `interrupts.rs` 各自带着寄存器、状态、tick、中断线和测试；`pins.rs` 带周期戳的引脚变化日志；`hex.rs` Intel HEX 与固件装载；`base64.rs` 电路文件里的固件载体；`testutil.rs` 测试共用的汇编帮手） |
 | `crates/circuit-core/src/elm/arduino.rs` | Uno 元件：排针几何、GPIO 桥（`do_step`/`step_finished`）、A4/A5 的 I²C 接入、dump/undump、绘制、`pin_debug` |
 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级 I²C 总线：`attach`（从设备登记）/ `snapshot`（主设备看到谁）/ `deliver`（把事件路由给被寻址的那个）/ `begin_step`（掉线清理，由 `sim.rs` 每步调用） |
+| `crates/circuit-core/src/pin_trace.rs` | 引脚跳变分发：`watch`（关注节点）/ `publish`（板子发布本步跳变）/ `take`（关注方取走并按顺序重放）/ `begin_step`（清理过期关注与记录）/ `clear`（重新分析时清空） |
 | `crates/circuit-core/src/elm/display.rs` | 显示器件家族：`Hd44780` 控制器、`Backpack`（PCF8574）、A00 5×8 字库、`dot_runs` 点阵合并、`LcdI2cElm` 元件（`LcdPanel` 区分 16x2 = dump type 218 与 20x4 = 219） |
 | `crates/circuit-core/tests/arduino.rs` | e2e：14 个测试，8 组真实固件 + 手算时序 |
 | `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：接线/供电/地址/往返/改地址，以及三段固件全链路（含 20x4） |

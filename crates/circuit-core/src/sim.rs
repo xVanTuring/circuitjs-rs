@@ -157,6 +157,10 @@ pub struct State {
     /// no I²C traffic — see [`crate::i2c`] for why the protocol sits here
     /// instead of on SDA and SCL.
     pub i2c: crate::i2c::I2cBus,
+
+    /// Where a board hands the cycle-stamped edges of its pins to the
+    /// elements wired to them — see [`crate::pin_trace`].
+    pub pin_traces: crate::pin_trace::PinTraces,
 }
 
 impl Default for State {
@@ -207,6 +211,7 @@ impl Default for State {
             rand: Rng::default_seeded(),
             stop_message: None,
             i2c: crate::i2c::I2cBus::default(),
+            pin_traces: crate::pin_trace::PinTraces::default(),
         }
     }
 }
@@ -606,6 +611,9 @@ impl Simulator {
         }
         self.st.stop_message = None;
         self.st.node_list = Vec::new();
+        // Traces are keyed by node number, and the numbers are about to be
+        // handed out again.
+        self.st.pin_traces.clear();
         self.post_count_map = HashMap::new();
 
         self.calculate_wire_closure();
@@ -1284,6 +1292,9 @@ impl Simulator {
             // off. Slaves attach in `start_iteration`, masters run in
             // `step_finished`, so this has to come before both.
             self.st.i2c.begin_step();
+            // The same for pin traces: watchers watch again in
+            // `start_iteration`, boards publish in `step_finished`.
+            self.st.pin_traces.begin_step();
 
             for i in 0..self.elms.len() {
                 let mut st = std::mem::take(&mut self.st);
