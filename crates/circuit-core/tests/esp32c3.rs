@@ -332,6 +332,46 @@ fn restarts_and_a_panic_reboot_the_chip_and_keep_rtc_memory() {
     assert_eq!(reasons, [12, 12, 12]);
 }
 
+/// `fixtures/esp32c3/wdt.ino.txt`, built the same way: a spin with
+/// interrupts off, then, after the reset, a spin in a task subscribed to the
+/// task watchdog with a 300 ms timeout.
+const WDT: &[u8] = include_bytes!("fixtures/esp32c3/wdt.bin");
+
+#[test]
+fn both_watchdogs_end_a_spin_with_a_panic_and_a_reset() {
+    let mut soc = boot(WDT);
+    let console = console_after(&mut soc, 1_100);
+    let reasons: Vec<&str> = console
+        .lines()
+        .filter(|l| l.starts_with("reason="))
+        .collect();
+    // esp_reset_reason(): ESP_RST_POWERON 1, ESP_RST_INT_WDT 5,
+    // ESP_RST_TASK_WDT 6 (`esp_system.h`).
+    assert_eq!(
+        reasons,
+        ["reason=1 stage=0", "reason=5 stage=1", "reason=6 stage=2"]
+    );
+    assert!(
+        console
+            .contains("Guru Meditation Error: Core  0 panic'ed (Interrupt wdt timeout on CPU0)."),
+        "{console}"
+    );
+    assert!(
+        console.contains("task_wdt:  - loopTask (CPU 0)"),
+        "{console}"
+    );
+    // The interrupt watchdog is 300 ms and its panic stage fires at the
+    // first timeout; the spin starts about 55 ms after power-on.
+    let resets = soc.resets();
+    assert_eq!(resets.len(), 2);
+    let first_ms = resets[0].0 / MS;
+    assert!((350..700).contains(&first_ms), "{resets:?}");
+    // The task watchdog: 300 ms after the task subscribed, which is a little
+    // after the reboot's own start-up.
+    let gap_ms = (resets[1].0 - resets[0].0) / MS;
+    assert!((300..400).contains(&gap_ms), "{resets:?}");
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------

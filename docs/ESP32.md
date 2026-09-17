@@ -20,7 +20,8 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
-cargo test -p circuit-core --release --test esp32c3  # 端到端：6 组真实固件 + 板子接进电路（release 下约 0.2 s）
+cargo test -p circuit-core --release --test esp32c3  # 端到端：7 组真实固件 + 板子接进电路（release 下约 1.6 s）
+cargo test -p circuit-core --release --test esp32c3_examples  # 菜单里的 ESP32 示例电路
 cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
 cargo clippy --workspace --all-targets             # 期望：0 warning
 
@@ -55,8 +56,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
 | 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
-| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 16 个：6 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
-| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` 六个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 17 个：7 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` 七个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
 | 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
 | 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
@@ -71,7 +72,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 **时间**：1 tick = 160 MHz 的一个时钟周期（6.25 ns），每条指令 1 tick。外设都以 tick 计时并报告
 "下一件事发生在哪个 tick"，运行循环到点才服务；`wfi` 直接跳到下一个事件，所以空闲的草图（`delay` 里）
-几乎不花宿主时间。本机 release 构建每秒能执行几千万条指令（开发时量到约 7500 万条）。
+几乎不花宿主时间。本机 release 构建跑满负荷的计算（数素数的循环）约每秒 1.2 亿条指令，比真机慢一些；
+浏览器里的 wasm 更慢，且前端默认速度每秒约 165 个时间步，所以固件密集的电路要调大"每个时间步的时钟周期数"。
 
 **启动**：不跑 ROM 引导与二级 bootloader，而是直接做它们留下的结果——读 0x8000 的分区表，选 factory 或 ota_0，
 校验应用镜像，把 DROM/IROM 段映射进 MMU（128 项、64 KiB 页），把 RAM 段拷进 SRAM/RTC RAM，
@@ -112,7 +114,11 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 变量跨重启保留，以及非法访存后 ESP-IDF 的 panic 报告（Guru Meditation、寄存器与栈转储）与自动重启，
 还有它们底下的 FreeRTOS 调度。
 
-实现了但还没有固件测试：看门狗超时复位、开漏输出（`PAD_DRIVER`，有单元测试）。
+中断看门狗（关中断死循环 300 ms 后 panic 重启，`esp_reset_reason` 为 5）与任务看门狗（订阅的任务不喂狗，
+报告任务名后 panic 重启，原因为 6）也有固件测试。实现了但还没有固件测试：开漏输出（`PAD_DRIVER`，有单元测试）。
+
+已知未解决：看门狗重启之后，中断里打印的早期日志时间戳（`E (625) task_wdt: …`）约是重启后实际时间的两倍；
+重启后应用确实把 ROM 的每微秒周期数更新成了 160，原因还没查清。只影响日志里的数字，不影响计时与复位。
 
 `Esp32c3::resets()` 记下上电以来的每次复位（tick 与 ROM 的复位原因码），`esp32c3_run` 结束时会列出来。
 

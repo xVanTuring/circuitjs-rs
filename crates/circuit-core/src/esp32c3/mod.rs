@@ -712,6 +712,8 @@ impl Esp32c3 {
     fn start(&mut self, retain_rtc: bool) -> Result<AppImage, ImageError> {
         let mut old = std::mem::replace(&mut self.bus, SocBus::new());
         self.bus.now = old.now;
+        // The cycle counter is the CPU's: a reset starts it from zero.
+        self.bus.perf_since = old.now;
         self.bus.flash = old.flash;
         // The flash chip is a separate part: its non-volatile status bits
         // survive, as its contents do.

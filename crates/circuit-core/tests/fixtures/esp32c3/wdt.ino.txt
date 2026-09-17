@@ -1,0 +1,36 @@
+// Watchdogs on the ESP32-C3. After a power-on the sketch spins with
+// interrupts off, which the interrupt watchdog (300 ms) ends with a panic and
+// a reset. After that reset it subscribes its own task to the task watchdog
+// with a 300 ms timeout and spins with interrupts on, which the task watchdog
+// reports and, as this build is configured, turns into a panic and a reset.
+// A counter in RTC memory tells the stages apart.
+#include <esp_task_wdt.h>
+
+RTC_NOINIT_ATTR int stage;
+
+void setup() {
+  Serial.begin(115200);
+  esp_reset_reason_t reason = esp_reset_reason();
+  if (reason == ESP_RST_POWERON) {
+    stage = 0;
+  }
+  Serial.printf("reason=%d stage=%d\n", (int)reason, stage);
+  stage++;
+  Serial.flush();
+  if (stage == 1) {
+    noInterrupts();
+    while (true) {
+    }
+  }
+  if (stage == 2) {
+    esp_task_wdt_config_t config = {.timeout_ms = 300, .idle_core_mask = 0, .trigger_panic = true};
+    esp_task_wdt_reconfigure(&config);
+    esp_task_wdt_add(NULL);
+    while (true) {
+    }
+  }
+}
+
+void loop() {
+  delay(1000);
+}
