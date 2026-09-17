@@ -108,6 +108,66 @@ fn the_sketch_blinks_gpio8_every_half_second() {
     }
 }
 
+/// `fixtures/esp32c3/io.ino.txt`, built the same way: pulls, digitalRead, a
+/// falling-edge interrupt on GPIO9, serial echo, and a boot counter kept in
+/// NVS with `Preferences`.
+const IO: &[u8] = include_bytes!("fixtures/esp32c3/io.bin");
+
+/// Run `ms` milliseconds and return what the console printed meanwhile.
+fn console_after(soc: &mut Esp32c3, ms: u64) -> String {
+    let mut out = Vec::new();
+    for _ in 0..ms {
+        soc.run(MS);
+        out.extend(soc.take_console());
+        assert_eq!(soc.halt(), None);
+    }
+    String::from_utf8(out).expect("console is text")
+}
+
+#[test]
+fn the_io_sketch_reads_pins_counts_interrupts_and_echoes() {
+    let mut soc = boot(IO);
+    assert_eq!(console_after(&mut soc, 200), "boots=1\n");
+    // pinMode(9, INPUT_PULLUP) and pinMode(4, INPUT_PULLDOWN).
+    assert_eq!(soc.pad_drive(9), PadDrive::PullUp);
+    assert_eq!(soc.pad_drive(4), PadDrive::PullDown);
+    assert_eq!(soc.pad_drive(8), PadDrive::Low);
+
+    // GPIO9 sits high on its pull-up; GPIO4 is driven high from outside. The
+    // loop copies GPIO4 to GPIO8 every 10 ms.
+    soc.set_pad_levels(1 << 9 | 1 << 4);
+    assert_eq!(console_after(&mut soc, 30), "");
+    assert_eq!(soc.pad_drive(8), PadDrive::High);
+
+    // A press: GPIO9 falls, the ISR counts it, the loop reports it.
+    soc.set_pad_levels(1 << 4);
+    assert_eq!(console_after(&mut soc, 30), "presses=1\n");
+    // Letting go is a rising edge, which the FALLING interrupt ignores.
+    soc.set_pad_levels(1 << 9 | 1 << 4);
+    assert_eq!(console_after(&mut soc, 30), "");
+    soc.set_pad_levels(1 << 4);
+    assert_eq!(console_after(&mut soc, 30), "presses=2\n");
+
+    // Serial input arrives through UART0's receiver.
+    soc.console_input(b"hi");
+    assert_eq!(console_after(&mut soc, 30), "echo=h\necho=i\n");
+
+    soc.set_pad_levels(0);
+    assert_eq!(console_after(&mut soc, 30), "");
+    assert_eq!(soc.pad_drive(8), PadDrive::Low);
+}
+
+#[test]
+fn a_counter_in_nvs_survives_a_restart() {
+    let mut soc = boot(IO);
+    assert_eq!(console_after(&mut soc, 200), "boots=1\n");
+    // Power-on keeps what the sketch wrote to flash.
+    soc.boot().expect("still boots");
+    assert_eq!(console_after(&mut soc, 200), "boots=2\n");
+    soc.boot().expect("still boots");
+    assert_eq!(console_after(&mut soc, 200), "boots=3\n");
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------
