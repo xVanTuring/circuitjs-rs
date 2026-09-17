@@ -94,12 +94,12 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 | 系统定时器 | `systimer.rs` | 两个计数器、三个比较器（单次/周期），FreeRTOS 节拍靠它 |
 | 定时器组 ×2 | `timg.rs` | T0 定时器、看门狗（超时真的复位芯片，复位原因照实报告）、RTC 慢时钟校准 |
 | RTC 控制器 | `rtc_cntl.rs` | RTC 定时器、复位原因、STORE 寄存器（复位后保留） |
-| eFuse | `efuse.rs` | 出厂熔丝：MAC 02:C3:00:00:00:01（本地管理地址）、芯片版本 v0.4、ADC 校准（与模型 ADC 的直线一致） |
+| eFuse | `efuse.rs` | 出厂熔丝：MAC 02:C3:00:00:00:01（本地管理地址）、芯片版本 v0.4、ADC 校准（校准点在模型 ADC 的直线上） |
 | UART ×2 | `uart.rs` | FIFO、按波特率计时的帧、电平/锁存中断；UART0 是控制台 |
 | USB Serial/JTAG | `usj.rs` | 当作一直在读的主机：日志写进去不阻塞；**不作为控制台**（见 §2） |
 | SPI0/SPI1 + flash 芯片 | `spi_mem.rs`、`flash_chip.rs` | SPI1 执行用户命令与内建命令；flash 芯片照 JEDEC 命令编程/擦除（瞬时完成），NVS 因此可用 |
 | GPIO + IO MUX | `gpio.rs` | 22 个引脚、矩阵输出选择、上下拉、开漏、边沿/电平中断、带 tick 戳的跳变日志 |
-| ADC | `saradc.rs` | 单次采样；GPIO0–4 是 ADC1，GPIO5 是 ADC2；四档衰减满量程 750/1050/1300/2500 mV |
+| ADC | `saradc.rs` | 单次采样；GPIO0–4 是 ADC1，GPIO5 是 ADC2；四档衰减满量程 750/1050/1300/2500 mV；读数按 ESP-IDF 的非线性修正弯曲，`analogReadMilliVolts` 读回引脚电压 |
 | LEDC | `ledc.rs` | 4 个定时器、6 个通道；PWM 边沿按分频精确落到 tick；硬件渐变与完成中断 |
 | RMT（发送） | `rmt.rs` | 通道 0/1；符号在发送器走到时才从 RMT 内存读（发送中补写的符号会发出去）；结束/阈值/循环/越界中断 |
 | I²C | `i2c.rs` | 主机模式命令列表（开始/写/读/停止/结束、ACK 检查），按 SCL 周期计时，走电路的事务级总线 |
@@ -145,10 +145,14 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 - **CPU 频率固定 160 MHz**：`setCpuFrequencyMhz` 改的是时钟寄存器与 ROM 里报告的值，模型运行速度不变；
   只有周期计数器（`esp_cpu_get_cycle_count`）按寄存器选的频率计数，这样 ESP-IDF 换频率时对它的换算才对。
 - **缓存与 MMU**：映射过的 flash 总是可读，没有缓存失效与命中时间；flash 编程/擦除瞬时完成。
-- **ADC 是理想直线**：`raw = round(V / 满量程 × 4095)`，无噪声、无偏置、无非线性。eFuse 里的校准点按这条直线
-  烧写，所以 ESP-IDF 的第一步换算与模型完全一致；但 ESP-IDF 还会**减去它为真实芯片非线性准备的修正多项式**，
-  模型没有那段非线性，于是 `analogReadMilliVolts` 在 12 dB 下的读数比真实电压最多高约 6 mV、最多低 47 mV
-  （0.5 V 读 506，1.65 V 读 1640，1.8 V 读 1786，2.5 V 读 2453）。`analogRead` 的原始值与模型的直线完全一致。
+- **ADC 是一条直线加上 ESP-IDF 预期的非线性**：直线从 0 到满量程，eFuse 里的校准点就在这条直线上，所以 ESP-IDF
+  第一步换算出的正是这条直线；第二步它会减去为 C3 标定的修正多项式（`curve_fitting_coefficients.c` 的
+  `adc1_error_coef_atten`/`adc1_error_sign`，系数从编译好的固件里读出）。模型把读数按这个多项式弯过去：
+  输入电压 V 时，取满足 `u − 修正(u) = V` 的 u（迭代 4 次），`raw = round(u / 满量程 × 4095)`。于是
+  `analogReadMilliVolts` 读回的就是引脚电压，误差只剩 ESP-IDF 整数运算的舍入：12 dB 下 −3.3～+1.1 mV，
+  其余三档 −2.4～+1.5 mV（0.5 V 读 499，1.65 V 读 1650，1.8 V 读 1799）；`analogRead` 的原始值则带着这段弯曲
+  （1.8 V 读 2969，直线是 2948）。读数在 u 到满量程时饱和，四档分别在 744.6/1039.9/1288.3/2452.8 mV，
+  这也是 ESP-IDF 用这组 eFuse 校准点能换算出的最大值。无噪声、无偏置。
 - **LEDC**：占空比寄存器的 4 位小数（抖动）忽略；RC_FAST 时钟按标称 17.5 MHz；`CLK_EN` 不门控
   （ESP-IDF 在 C3 上从不置它）。
 - **I²C 走事务级总线**，与 Uno 相同（理由见 `docs/ARDUINO.md` 与 `i2c.rs` 模块注释）：SDA/SCL 引脚保持上拉电平，

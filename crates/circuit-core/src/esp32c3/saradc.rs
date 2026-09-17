@@ -13,10 +13,13 @@
 //!
 //! Model choices:
 //! * The conversion finishes the moment it starts.
-//! * A reading is the pad voltage against a full scale per attenuation —
+//! * A reading is a straight line from zero to a full scale per attenuation —
 //!   750, 1050, 1300 and 2500 mV for 0, 2.5, 6 and 12 dB, the measurable
-//!   ranges ESP-IDF documents for this chip — as 12 bits, rounded and
-//!   clamped. No noise, no offset, no non-linearity.
+//!   ranges ESP-IDF documents for this chip — bent by the non-linearity
+//!   ESP-IDF's curve-fitting calibration corrects for, as 12 bits, rounded
+//!   and clamped. `analogReadMilliVolts` therefore returns the pad voltage to
+//!   within ESP-IDF's rounding, and `analogRead` bends as ESP-IDF expects of
+//!   this chip. No noise, no offset.
 //! * While the analog calibration switch that grounds a unit's input is on
 //!   (`ADC_SAR1_ENCAL_GND`/`ADC_SAR2_ENCAL_GND`, `regi2c_saradc.h`), that
 //!   unit reads 0, which is what the start-up self-calibration expects.
@@ -93,12 +96,47 @@ impl Default for SarAdc {
     }
 }
 
-/// The 12-bit reading for `microvolts` at attenuation `atten`, rounded half
-/// up.
+/// How this chip's readings bend away from the straight line, per
+/// attenuation: polynomial coefficients, constant term first, of the error in
+/// millivolts at a straight-line reading of `u` millivolts. They are
+/// ESP-IDF's characterisation of the ESP32-C3, which it subtracts when it
+/// turns a reading into millivolts (`adc1_error_coef_atten`, fractions with a
+/// separate sign in `adc1_error_sign`, `curve_fitting_coefficients.c`; read
+/// out of a firmware built with Arduino-ESP32 3.3.11). Both units use them.
+const BEND: [&[f64]; 4] = [
+    &[-0.225966470500043, -7.265418501948e-4, 1.09410402681e-5],
+    &[0.4229623392600516, -7.31527490903e-5, 8.8166562521e-6],
+    &[-1.017859239236435, -9.7159265299153e-3, 1.49794028038e-5],
+    &[
+        -1.4912262772850453,
+        -2.28549975564099e-2,
+        3.56391935717e-5,
+        -1.79964582e-8,
+        4.2046e-12,
+    ],
+];
+
+/// The bend at a straight-line reading of `u` millivolts, within the range.
+fn bend(atten: usize, u: f64) -> f64 {
+    let u = u.clamp(0.0, FULL_SCALE_MV[atten] as f64);
+    BEND[atten].iter().rev().fold(0.0, |acc, c| acc * u + c)
+}
+
+/// The 12-bit reading for `microvolts` at attenuation `atten`.
+///
+/// It is the straight line from zero to full scale, read at the voltage `u`
+/// whose bend takes it back to the input (`u - bend(u) = V`), so ESP-IDF's
+/// correction returns the pad voltage. The bend's slope stays under 0.1 in
+/// range, so each round of `u = V + bend(u)` gains a decimal digit.
 pub fn raw_reading(microvolts: i32, atten: u32) -> u32 {
-    let fs = FULL_SCALE_MV[(atten & 3) as usize] * 1000;
-    let uv = (microvolts as i64).clamp(0, fs);
-    ((uv * 4095 * 2 + fs) / (2 * fs)) as u32
+    let atten = (atten & 3) as usize;
+    let fs = FULL_SCALE_MV[atten] as f64;
+    let v = f64::from(microvolts) / 1000.0;
+    let mut u = v;
+    for _ in 0..4 {
+        u = v + bend(atten, u);
+    }
+    (u / fs * 4095.0).round().clamp(0.0, 4095.0) as u32
 }
 
 impl SarAdc {
@@ -190,12 +228,23 @@ mod tests {
     }
 
     #[test]
-    fn readings_scale_with_attenuation() {
-        assert_eq!(raw_reading(0, 3), 0);
-        assert_eq!(raw_reading(2_500_000, 3), 4095);
-        assert_eq!(raw_reading(1_250_000, 3), 2048, "2047.5 rounds up");
-        assert_eq!(raw_reading(375_000, 0), 2048);
+    fn readings_follow_the_line_bent_the_way_esp_idf_corrects() {
+        // 12 dB, 2.5 V full scale. For 1.8 V the line is read at 1812.38 mV,
+        // where the bend is 12.38 mV (1812.38 - 12.38 = 1800), and
+        // 1812.38 / 2500 * 4095 = 2968.7.
+        assert_eq!(raw_reading(1_800_000, 3), 2969);
+        // Low in the range the bend is negative: -6.00 mV at 494.00 mV,
+        // 809.2.
+        assert_eq!(raw_reading(500_000, 3), 809);
+        // 0 dB, 750 mV full scale: +1.05 mV at 376.05 mV, 2053.2.
+        assert_eq!(raw_reading(375_000, 0), 2053);
+        // The bend at full scale is 47.16 mV, so from 2452.84 mV on the
+        // reading is at the top.
+        assert_eq!(raw_reading(2_452_000, 3), 4094);
+        assert_eq!(raw_reading(2_460_000, 3), 4095);
         assert_eq!(raw_reading(3_300_000, 3), 4095, "clamped");
+        // At 0 V the bend is -1.49 mV: the line would read below zero.
+        assert_eq!(raw_reading(0, 3), 0);
         assert_eq!(raw_reading(-200_000, 3), 0, "clamped");
     }
 
@@ -207,14 +256,16 @@ mod tests {
         let cfg = ADC1_ONETIME_SAMPLE | 2 << 25 | 3 << 23;
         start(&mut adc, cfg, &pads, [false; 2]);
         assert_ne!(adc.read(INT_RAW).unwrap() & INT_ADC1_DONE, 0);
-        // 1000 / 2500 * 4095 = 1638.
-        assert_eq!(adc.read(DATA1).unwrap() & 0xFFF, 1638);
+        // 1 V is read at 997.47 mV on the line (bend -2.53 mV):
+        // 997.47 / 2500 * 4095 = 1633.9.
+        assert_eq!(adc.read(DATA1).unwrap() & 0xFFF, 1634);
         adc.write(INT_CLR, INT_ADC1_DONE, &pads, [false; 2]);
         assert_eq!(adc.read(INT_RAW), Some(0));
         // ADC2 channel 0 is GPIO5.
         let cfg = ADC2_ONETIME_SAMPLE | 8 << 25 | 3 << 23;
         start(&mut adc, cfg, &pads, [false; 2]);
-        assert_eq!(adc.read(DATA2).unwrap() & 0xFFF, 3276);
+        // 2 V: 2019.41 mV on the line (bend +19.41 mV), 3307.8.
+        assert_eq!(adc.read(DATA2).unwrap() & 0xFFF, 3308);
         assert_ne!(adc.read(INT_RAW).unwrap() & INT_ADC2_DONE, 0);
     }
 

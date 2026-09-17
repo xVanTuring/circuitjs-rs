@@ -315,9 +315,10 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   the USB Serial/JTAG port as a console (build with "USB CDC On Boot" disabled,
   which is the DevKitM-1's default — its `Serial` is UART0 through the on-board
   USB-UART bridge), SPI master, RMT receive, I2S, TWAI, the crypto
-  accelerators and sleep modes. The ADC is an ideal straight line, so
-  `analogReadMilliVolts` differs from the true voltage by what ESP-IDF's own
-  non-linearity correction subtracts (−47 to +6 mV at 12 dB).
+  accelerators and sleep modes. The ADC has no noise or offset: it is a
+  straight line bent by the non-linearity ESP-IDF's calibration corrects for
+  on this chip, so `analogReadMilliVolts` gives back the pad voltage to within
+  ESP-IDF's rounding (−3.3 to +1.5 mV), up to 2453 mV at 12 dB.
 
 ## Layout
 

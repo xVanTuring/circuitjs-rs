@@ -15,10 +15,10 @@
 //! * ADC calibration, block version 1 as `esp_efuse_rtc_calib.c` reads it:
 //!   for each attenuation, the reading `digi` the ADC gave at a reference
 //!   voltage of 400, 550, 750 or 1370 mV, stored as `digi - 2000` in sign
-//!   and magnitude (bit 9 is the sign). The readings are the ones the model
-//!   ADC ([`super::saradc`]) gives at those voltages, so ESP-IDF's
-//!   first-step line — millivolts = raw × reference ÷ `digi` — agrees with
-//!   the model. The initial codes are 0.
+//!   and magnitude (bit 9 is the sign). The readings lie on the model ADC's
+//!   straight line ([`super::saradc`]), so ESP-IDF's first-step line —
+//!   millivolts = raw × reference ÷ `digi` — is the model's line, and its
+//!   second step takes out the model's bend. The initial codes are 0.
 
 pub const BASE: u32 = 0x6000_8800;
 
@@ -169,9 +169,15 @@ mod tests {
                 2000 + v
             };
             assert_eq!(decoded, *digi);
-            // The model ADC reads `digi` at the calibration voltage.
-            let raw = super::super::saradc::raw_reading(mv as i32 * 1000, i as u32);
-            assert!(raw.abs_diff(*digi) <= 1, "atten {i}: {raw} vs {digi}");
+            // The calibration point lies on the model ADC's straight line,
+            // the line ESP-IDF's first step draws through it; the bend off
+            // that line is what its second step takes out again.
+            let fs = super::super::saradc::FULL_SCALE_MV[i];
+            let on_line = (i64::from(mv) * 4095 * 2 + fs) / (2 * fs);
+            assert!(
+                on_line.abs_diff(i64::from(*digi)) <= 1,
+                "atten {i}: {on_line} vs {digi}"
+            );
         }
         // A split field: ATTEN0 is bits 31:28 of DATA5 and 5:0 of DATA6.
         assert_eq!(e.read(0x074).unwrap() & 0x3F, 184 >> 4);
