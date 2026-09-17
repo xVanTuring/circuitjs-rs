@@ -651,6 +651,16 @@ impl Esp32c3 {
                 self.bus.mmu.map(seg.load_addr, from, seg.len);
                 continue;
             }
+            // Only RAM segments are copied. esptool pads an image so the code
+            // segment lands on a page boundary, with a segment loaded at
+            // address 0; the bootloader neither maps nor loads such a segment.
+            let ram = |a: u32| {
+                SocBus::sram_offset(a, Width::Byte).is_some()
+                    || (RTC_RAM_LOW..RTC_RAM_HIGH).contains(&a)
+            };
+            if !ram(seg.load_addr) {
+                continue;
+            }
             for k in 0..seg.len {
                 let byte = self.bus.flash[from + k] as u32;
                 self.bus
