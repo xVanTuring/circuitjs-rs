@@ -329,11 +329,12 @@ also why PWM edges and I²C completions land on exact ticks: nothing polls.
 
 **Reset rebuilds the bus.** A watchdog or `esp_restart` constructs a fresh
 `SocBus` and moves across only what outlives a reset on the board: the flash
-and the flash chip, RTC memory and the RTC `STORE` registers, the console, and
-everything that belongs to the circuit rather than the chip (pad voltages, the
-I²C snapshot and traffic not yet delivered). Anything not moved is back at its
-reset value, which is the easiest way to be sure a peripheral's reset state
-matches its header.
+and the flash chip, RTC memory and the RTC `STORE` registers, the console
+(including the bytes UART0 still had queued, which the CPU reset ESP-IDF
+restarts with leaves the UART to send), and everything that belongs to the
+circuit rather than the chip (pad voltages, the I²C snapshot and traffic not
+yet delivered). Anything not moved is back at its reset value, which is the
+easiest way to be sure a peripheral's reset state matches its header.
 
 **The element is the Uno's again.** `elm/esp32c3.rs` presents 30 header posts;
 GPIO pads get a voltage source into an internal node behind a switched

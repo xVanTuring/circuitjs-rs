@@ -20,7 +20,7 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
-cargo test -p circuit-core --release --test esp32c3  # 端到端：5 组真实固件 + 板子接进电路（release 下约 0.2 s）
+cargo test -p circuit-core --release --test esp32c3  # 端到端：6 组真实固件 + 板子接进电路（release 下约 0.2 s）
 cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
 cargo clippy --workspace --all-targets             # 期望：0 warning
 
@@ -55,8 +55,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
 | 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布 |
-| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 15 个：5 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
-| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` 五个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 16 个：6 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` 六个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
 | 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
 | 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
@@ -108,10 +108,13 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 （含 `INPUT_PULLUP`/`INPUT_PULLDOWN`）、`attachInterrupt`、`analogRead`、`analogReadMilliVolts`、`analogWrite`、
 `ledcAttach`/`ledcRead`/`ledcFadeWithInterrupt`、`Wire`（主机：扫描、写、`requestFrom`）、`Preferences`（NVS，
 重新上电后还在）、`ESP.getChipModel`/`getChipRevision`/`getEfuseMac`、`LED_BUILTIN`（Arduino 的 C3 变体把它定义成
-板载 RGB LED，`digitalWrite` 走 RMT）与 `rgbLedWrite`，以及它们底下的 FreeRTOS 调度。
+板载 RGB LED，`digitalWrite` 走 RMT）与 `rgbLedWrite`、`ESP.restart`、`esp_reset_reason`、`RTC_NOINIT_ATTR`
+变量跨重启保留，以及非法访存后 ESP-IDF 的 panic 报告（Guru Meditation、寄存器与栈转储）与自动重启，
+还有它们底下的 FreeRTOS 调度。
 
-实现了但还没有固件测试：`ESP.restart`（ROM 的软件复位会真的重启芯片）、看门狗超时复位、开漏输出
-（`PAD_DRIVER`，有单元测试）。
+实现了但还没有固件测试：看门狗超时复位、开漏输出（`PAD_DRIVER`，有单元测试）。
+
+`Esp32c3::resets()` 记下上电以来的每次复位（tick 与 ROM 的复位原因码），`esp32c3_run` 结束时会列出来。
 
 不能用（会停机报告缺失的 ROM 函数，或卡在没有模型的寄存器上）：
 
@@ -185,6 +188,9 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
     `rgbLedWrite` 走 RMT。没有 RMT 模型时，最普通的 Blink 例子会在等发送完成时永远阻塞，控制台一个字也没有。
 17. **web-next 的串口面板按元件序号记板子**：换成另一个元件数相同的电路时，同一序号上的板子种类可能变了，
     要按种类重新扫描，否则上传会走错加载函数、旧日志也会串过来（smoke 里有这一条）。
+18. **CPU 复位不复位 UART**：ESP-IDF 每次重启（包括 panic 之后）都用 ROM 的 `software_reset_cpu`，真机上 UART
+    会把 FIFO 里剩下的字节继续发完。模型复位时整条总线重建，起初把这些字节丢了，panic 报告总在栈转储中间断掉；
+    现在复位时把 UART0 还没发出的字节并入控制台，ROM 的 `uart_tx_wait_idle` 也按帧时长真的等待。
 
 ---
 
