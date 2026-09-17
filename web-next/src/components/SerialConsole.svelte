@@ -71,20 +71,26 @@
     return typeof session.sim?.takeArduinoSerial === 'function';
   }
 
+  /** The kind of element `i`, or '' when its info does not parse. */
+  function kindOf(i: number): string {
+    try {
+      return (JSON.parse(session.sim?.elementInfo(i) ?? '{}') as { kind?: string }).kind ?? '';
+    } catch {
+      return '';
+    }
+  }
+
   /** Every board in the document, with or without firmware. */
   function scan(): void {
     const sim = session.sim;
     if (sim === null) return;
     const found: Board[] = [];
     for (let i = 0; i < sim.elementCount(); i++) {
-      let kind = '';
-      try {
-        kind = (JSON.parse(sim.elementInfo(i)) as { kind?: string }).kind ?? '';
-      } catch {
-        continue;
-      }
+      const kind = kindOf(i);
       if (!BOARD_KINDS.includes(kind)) continue;
-      const known = boards.find((b) => b.index === i);
+      // A log belongs to the board that printed it: another kind of board in
+      // the same slot starts empty.
+      const known = boards.find((b) => b.index === i && b.kind === kind);
       found.push({ index: i, kind, firmware: sim.arduinoFirmware?.(i) ?? '', log: known?.log ?? '' });
     }
     boards = found;
@@ -138,7 +144,12 @@
     const stop = session.onFrame(() => {
       if (!available()) return;
       frame++;
-      if (frame % RESCAN_EVERY === 0 || boards.length === 0 || session.elements !== lastCount) scan();
+      // A rescan parses every element's info, so it runs on a timer, on a change
+      // in size, and when a board's slot now holds another kind: loading a
+      // circuit with an ESP32-C3 where an Uno was keeps the count, and until the
+      // next rescan an upload would go to the other board's loader.
+      const stale = boards.some((b) => kindOf(b.index) !== b.kind);
+      if (frame % RESCAN_EVERY === 0 || boards.length === 0 || session.elements !== lastCount || stale) scan();
       else refresh();
       // Keep the newest line in sight unless the reader scrolled back.
       if (logEl !== null && logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24) {

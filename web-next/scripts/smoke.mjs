@@ -1064,6 +1064,62 @@ async function main() {
   const echoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
   check('the sketch echoes a line typed into the console', echoed.includes('ping'), JSON.stringify(echoed.slice(-40)));
 
+  // ---- ESP32-C3 board: .bin upload and its console ----------------------------
+  // The same panel, the other board: a bare ESP32-C3-DevKitM-1, the application
+  // image of the core's `io` end-to-end sketch (real arduino-cli output), and a
+  // run long enough to boot. 80_000 ticks a timestep is half a millisecond of
+  // firmware, so the sketch's "boots=1" (printed about 200 ms in, after NVS) needs
+  // ~400 timesteps; run 600.
+  const espCircuit =
+    '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' +
+    '226 0 0 144 256 0 80000 -\n';
+  await page.evaluate((text) => window.__sim.loadText(text, 'esp32-serial'), espCircuit);
+  // The Uno's panel is still up from the section above, in the same slot (one
+  // element each), so wait for the panel to name the new board rather than for
+  // a panel to exist.
+  const espPanel = await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('[data-testid="serial-out"]').length === 1 &&
+        (document.querySelector('.console .title')?.textContent ?? '').includes('ESP32-C3'),
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true, () => false);
+  const espTitle = await page.evaluate(() => document.querySelector('.console .title')?.textContent ?? '');
+  const espLog = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    "an ESP32-C3 board gets its own console panel, without the Uno's log",
+    espPanel && espLog === '',
+    `${JSON.stringify(espTitle)}, log ${JSON.stringify(espLog.slice(0, 40))}`,
+  );
+  await page.setInputFiles(
+    '[data-testid="serial-upload"]',
+    path.join(webRoot, '..', 'crates', 'circuit-core', 'tests', 'fixtures', 'esp32c3', 'io.bin'),
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('.console .firmware')?.textContent ?? '').includes('KiB'),
+    null,
+    { timeout: 10000 },
+  );
+  await page.evaluate(() => window.__sim.sim.run(600));
+  await page.evaluate(() => window.__sim.step(0));
+  const espBooted = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check('the ESP32-C3 console shows what the uploaded .bin printed', espBooted.includes('boots=1'), JSON.stringify(espBooted.slice(0, 60)));
+
+  // The sketch echoes each byte it reads as "echo=<byte>"; 50 ms covers the
+  // 10 ms loop and the frames at 115200 baud many times over.
+  await page.fill('[data-testid="serial-input"]', 'hi');
+  await page.press('[data-testid="serial-input"]', 'Enter');
+  await page.evaluate(() => window.__sim.sim.run(100));
+  await page.evaluate(() => window.__sim.step(0));
+  const espEchoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    'the ESP32-C3 sketch reads what is typed into the console',
+    espEchoed.includes('echo=h\necho=i'),
+    JSON.stringify(espEchoed.slice(-40)),
+  );
+
   // Opening a circuit without a board removes the panel. Its log element goes with
   // it, and the per-frame autoscroll once read `scrollHeight` off the null that
   // `bind:this` leaves behind — every frame after the switch threw, and the page
