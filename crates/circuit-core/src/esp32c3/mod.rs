@@ -46,6 +46,7 @@ pub mod image;
 pub mod intc;
 pub mod ledc;
 pub mod md5;
+pub mod rmt;
 mod rom;
 pub mod rtc_cntl;
 pub mod saradc;
@@ -181,6 +182,7 @@ pub struct SocBus {
     pub efuse: efuse::Efuse,
     pub ledc: ledc::Ledc,
     pub i2c: i2c::I2c,
+    pub rmt: rmt::Rmt,
     /// Microvolts on GPIO0..GPIO5, the pads the ADC can sample.
     pad_microvolts: [i32; 6],
     /// The earliest tick at which some peripheral has something to do
@@ -262,6 +264,7 @@ impl SocBus {
             efuse: efuse::Efuse::default(),
             ledc: ledc::Ledc::default(),
             i2c: i2c::I2c::default(),
+            rmt: rmt::Rmt::default(),
             pad_microvolts: [0; 6],
             next_event: u64::MAX,
             reset_request: None,
@@ -339,6 +342,7 @@ impl SocBus {
             u.update(now);
         }
         self.ledc.update(now);
+        self.rmt.update(now);
         self.route_signals();
         self.i2c.update(now);
         let sent = self.uart[0].take_sent();
@@ -347,9 +351,13 @@ impl SocBus {
         self.reschedule();
     }
 
-    /// Hand peripheral output signals to the GPIO matrix, edge by edge.
+    /// Hand peripheral output signals to the GPIO matrix, edge by edge, in
+    /// tick order across peripherals.
     fn route_signals(&mut self) {
-        for (tick, signal, level) in self.ledc.take_edges() {
+        let mut edges = self.ledc.take_edges();
+        edges.extend(self.rmt.take_edges());
+        edges.sort_by_key(|e| e.0);
+        for (tick, signal, level) in edges {
             self.gpio.set_signal(signal, level, tick);
         }
     }
@@ -371,6 +379,7 @@ impl SocBus {
         self.intc.set_source(intc::SRC_APB_ADC, self.saradc.irq());
         self.intc.set_source(intc::SRC_LEDC, self.ledc.irq());
         self.intc.set_source(intc::SRC_I2C_EXT0, self.i2c.irq());
+        self.intc.set_source(intc::SRC_RMT, self.rmt.irq());
         let [c0, c1, c2] = self.systimer.irq();
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
@@ -384,11 +393,13 @@ impl SocBus {
         let systimer = std::iter::once(self.systimer.next_event(now));
         let ledc = std::iter::once(self.ledc.next_event(now));
         let i2c = std::iter::once(self.i2c.next_event());
+        let rmt = std::iter::once(self.rmt.next_event());
         self.next_event = timers
             .chain(uarts)
             .chain(systimer)
             .chain(ledc)
             .chain(i2c)
+            .chain(rmt)
             .min()
             .unwrap_or(u64::MAX);
     }
@@ -413,6 +424,7 @@ impl SocBus {
             saradc::BASE => self.saradc.read(off),
             ledc::BASE => self.ledc.read(off, now),
             i2c::BASE => self.i2c.read(off),
+            rmt::BASE => self.rmt.read(off),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
@@ -463,6 +475,7 @@ impl SocBus {
             }
             ledc::BASE => self.ledc.write(off, v, now),
             i2c::BASE => self.i2c.write(off, v, now),
+            rmt::BASE => self.rmt.write(off, v, now),
             spi_mem::SPI0_BASE => {
                 self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
             }

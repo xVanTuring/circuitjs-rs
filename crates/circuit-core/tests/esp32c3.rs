@@ -234,6 +234,62 @@ fn the_analog_sketch_reads_volts_and_writes_pwm() {
     assert_eq!(low, "raw=819 mv=506\n");
 }
 
+/// `fixtures/esp32c3/rgb.ino.txt`, built the same way: `LED_BUILTIN`, which
+/// the core's ESP32-C3 variant makes the on-board WS2812 on GPIO8, switched
+/// with `digitalWrite`, and `rgbLedWrite` — both through RMT.
+const RGB: &[u8] = include_bytes!("fixtures/esp32c3/rgb.bin");
+
+#[test]
+fn led_builtin_is_the_rgb_led_driven_through_rmt() {
+    let mut soc = boot(RGB);
+    let mut led = circuit_core::elm::esp32c3::Ws2812::default();
+    let mut console = String::new();
+    let mut highs = Vec::new();
+    let mut rose = None;
+    let mut seen = Vec::new();
+    for _ in 0..700 {
+        soc.run(MS);
+        console.push_str(&String::from_utf8(soc.take_console()).unwrap());
+        for c in soc.take_pad_changes().into_iter().filter(|c| c.pad == 8) {
+            let high = c.drive == PadDrive::High;
+            led.edge(c.tick, high);
+            match (high, rose) {
+                (true, None) => rose = Some(c.tick),
+                (false, Some(r)) => {
+                    highs.push(c.tick - r);
+                    rose = None;
+                }
+                _ => {}
+            }
+        }
+        led.settle(soc.bus.now);
+        if seen.last() != Some(&led.rgb) {
+            seen.push(led.rgb);
+        }
+    }
+    assert!(
+        console.starts_with("on\r\ncolour\r\noff\r\non\r\n"),
+        "{console:?}"
+    );
+    // digitalWrite(LED_BUILTIN, HIGH) is all three channels at the core's
+    // RGB_BRIGHTNESS, 64; then the colour; then off; then on again.
+    assert_eq!(
+        seen,
+        vec![
+            None,
+            Some((64, 64, 64)),
+            Some((10, 20, 30)),
+            Some((0, 0, 0)),
+            Some((64, 64, 64))
+        ]
+    );
+    // rmtInit(…, 10_000_000): 100 ns channel ticks, and the core's bit
+    // encoding is 4 ticks high for a 0 and 8 for a 1 — 400 and 800 ns, which
+    // are 64 and 128 simulator ticks.
+    assert!(highs.iter().all(|&h| h == 64 || h == 128), "{highs:?}");
+    assert_eq!(highs.len(), 4 * 24);
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------
@@ -432,6 +488,24 @@ fn with_the_bus_unwired_wire_finds_nothing() {
     let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
     assert_eq!(out, "found:\r\ngot=0 port=00\n");
     assert_eq!(panel(&c, lcd), vec!["                ", "                "]);
+}
+
+#[test]
+fn the_board_shows_its_rgb_led() {
+    let mut c = Circuit::new(&board_line(RGB));
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let led = |c: &Circuit| {
+        let mut info = vec![String::new(); 8];
+        c.sim.elms[b].get_info(&mut info);
+        info[4].clone()
+    };
+    assert_eq!(led(&c), "", "nothing latched yet");
+    // Boot and the first digitalWrite: well inside 100 ms, and the colour
+    // write comes 200 ms after it.
+    c.run(200);
+    assert_eq!(led(&c), "RGB LED: 64 64 64");
+    c.run(400);
+    assert_eq!(led(&c), "RGB LED: 10 20 30");
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub const SRC_GPIO: usize = 16;
 pub const SRC_UART0: usize = 21;
 pub const SRC_UART1: usize = 22;
 pub const SRC_LEDC: usize = 23;
+pub const SRC_RMT: usize = 28;
 pub const SRC_I2C_EXT0: usize = 29;
 pub const SRC_USB_SERIAL_JTAG: usize = 26;
 pub const SRC_RTC_CORE: usize = 27;

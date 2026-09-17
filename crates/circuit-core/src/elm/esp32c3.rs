@@ -90,6 +90,58 @@ const RST_POST: usize = 6;
 /// Drives: the 15 GPIO posts, then RST.
 const N_DRIVE: usize = GPIO_POSTS.len() + 1;
 
+/// The board's addressable RGB LED sits on GPIO8.
+const RGB_LED_GPIO: usize = 8;
+/// WS2812B bit and reset timing (Worldsemi datasheet): a 0 is 0.4 µs high, a
+/// 1 is 0.8 µs high, each ±150 ns, so 0.6 µs splits them; the data latches
+/// after at least 50 µs low.
+const WS2812_ONE_TICKS: u64 = TICKS_PER_SECOND * 6 / 10_000_000;
+const WS2812_RESET_TICKS: u64 = TICKS_PER_SECOND / 20_000;
+
+/// The on-board WS2812: decodes GPIO8's pulses into the colour it latched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ws2812 {
+    rose: Option<u64>,
+    fell: u64,
+    bits: u32,
+    count: u8,
+    /// The colour latched last, as (red, green, blue).
+    pub rgb: Option<(u8, u8, u8)>,
+}
+
+impl Ws2812 {
+    /// The data line went `high` or low at `tick`.
+    pub fn edge(&mut self, tick: u64, high: bool) {
+        if high {
+            if self.rose.is_none() {
+                self.settle(tick);
+                self.rose = Some(tick);
+            }
+        } else if let Some(rose) = self.rose.take() {
+            self.fell = tick;
+            if self.count < 24 {
+                let one = tick - rose >= WS2812_ONE_TICKS;
+                self.bits = self.bits << 1 | one as u32;
+                self.count += 1;
+            }
+        }
+    }
+
+    /// Latch the first 24 bits (green, red, blue, most significant first)
+    /// once the line has been low for a reset; later bits belong to the next
+    /// LED in a chain, which this board does not have.
+    pub fn settle(&mut self, now: u64) {
+        if self.rose.is_none() && self.count > 0 && now - self.fell >= WS2812_RESET_TICKS {
+            if self.count == 24 {
+                let [_, g, r, b] = self.bits.to_be_bytes();
+                self.rgb = Some((r, g, b));
+            }
+            self.bits = 0;
+            self.count = 0;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PinGeom {
     post: Point,
@@ -128,6 +180,8 @@ pub struct Esp32c3Elm {
     levels: u32,
     /// What each header GPIO was doing when its trace last ended.
     pin_drive: [PinDrive; GPIO_POSTS.len()],
+    /// The on-board RGB LED on GPIO8.
+    pub rgb_led: Ws2812,
 }
 
 impl Esp32c3Elm {
@@ -153,6 +207,7 @@ impl Esp32c3Elm {
             in_reset: false,
             levels: 0,
             pin_drive: [PinDrive::Released; GPIO_POSTS.len()],
+            rgb_led: Ws2812::default(),
         };
         e.base.no_diagonal = true;
         e.sync_pin_drive();
@@ -214,6 +269,7 @@ impl Esp32c3Elm {
         self.token = b64_encode(&firmware::pack(&flash));
         self.flash = flash;
         self.power_on();
+        self.rgb_led = Ws2812::default();
         match &self.boot_error {
             Some(e) => Err(e.clone()),
             None => Ok(()),
@@ -251,6 +307,9 @@ impl Esp32c3Elm {
             })
             .collect();
         for c in &changes {
+            if c.pad == RGB_LED_GPIO {
+                self.rgb_led.edge(c.tick, c.drive == PadDrive::High);
+            }
             let Some(k) = GPIO_POSTS.iter().position(|&(g, _)| g == c.pad) else {
                 continue;
             };
@@ -266,6 +325,7 @@ impl Esp32c3Elm {
                 });
             }
         }
+        self.rgb_led.settle(to);
         for (trace, k) in traces.into_iter().zip(watched) {
             st.pin_traces
                 .publish(self.base.nodes[GPIO_POSTS[k].1], trace);
@@ -477,6 +537,9 @@ impl Elm for Esp32c3Elm {
 
     fn reset(&mut self) {
         self.power_on();
+        // The LED keeps its colour through the chip's RST, as it is powered
+        // from the board's 3V3, but not through a reset of the simulation.
+        self.rgb_led = Ws2812::default();
         self.in_reset = false;
         self.levels = 0;
         for i in 0..N_DRIVE {
@@ -531,6 +594,21 @@ impl Elm for Esp32c3Elm {
                 d.fill_rect(g.post.x - 2, g.post.y - 2, 4, 4);
             }
         }
+
+        // The RGB LED. Its colour is drawn brighter than the bytes say, so
+        // that the dim values sketches use (the core's RGB_BRIGHTNESS is 64)
+        // still read as a colour on screen; an LED that is off is dark grey.
+        let led = match self.rgb_led.rgb {
+            Some((r, g, b)) if (r, g, b) != (0, 0, 0) => {
+                let lift = |c: u8| if c == 0 { 0 } else { 64 + c as i32 * 191 / 255 };
+                crate::color::Color::rgb(lift(r), lift(g), lift(b))
+            }
+            _ => crate::color::Color::rgb(64, 64, 64),
+        };
+        d.set_color(&led);
+        d.fill_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
+        d.set_color(&ctx.s.light_gray_color.clone());
+        d.draw_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
 
         d.set_color(&crate::color::Color::rgb(30, 30, 30));
         d.set_font(11.0, true);
@@ -594,6 +672,9 @@ impl Elm for Esp32c3Elm {
             Some(h) => format!("halted: {h}"),
             None => format!("PC {:#010x}", self.soc.hart.pc),
         };
+        if let Some((r, g, b)) = self.rgb_led.rgb {
+            arr[4] = format!("RGB LED: {r} {g} {b}");
+        }
     }
 }
 
@@ -682,6 +763,44 @@ mod tests {
         let mut t = Tokens::new(parts[6]);
         let e2 = Esp32c3Elm::undump(32, 48, 176, 304, 0, &mut t).unwrap();
         assert_eq!(e2.dump(), line);
+    }
+
+    /// Clock `grb` out as WS2812 pulses from `t`, then the line stays low.
+    fn send(led: &mut Ws2812, t: u64, grb: u32) -> u64 {
+        let bit = TICKS_PER_SECOND / 800_000; // 1.25 µs a bit
+        let mut t = t;
+        for k in (0..24).rev() {
+            let high = if grb >> k & 1 != 0 {
+                bit * 2 / 3
+            } else {
+                bit / 3
+            };
+            led.edge(t, true);
+            led.edge(t + high, false);
+            t += bit;
+        }
+        t
+    }
+
+    #[test]
+    fn the_rgb_led_latches_grb_after_a_reset_gap() {
+        let mut led = Ws2812::default();
+        // Green 0x14, red 0x0A, blue 0x1E: what rgbLedWrite(8, 10, 20, 30) sends.
+        let end = send(&mut led, 1000, 0x14_0A_1E);
+        led.settle(end + 100);
+        assert_eq!(led.rgb, None, "not latched before 50 µs of low");
+        led.settle(end + WS2812_RESET_TICKS);
+        assert_eq!(led.rgb, Some((10, 20, 30)));
+        // A short frame is dropped; the colour stays.
+        led.edge(end + 20_000, true);
+        led.edge(end + 20_064, false);
+        led.settle(end + 40_000);
+        assert_eq!(led.rgb, Some((10, 20, 30)));
+        // The next frame replaces it; a rising edge after the gap also
+        // latches what came before.
+        let end = send(&mut led, end + 50_000, 0x00_FF_00);
+        let _ = send(&mut led, end + WS2812_RESET_TICKS, 0);
+        assert_eq!(led.rgb, Some((255, 0, 0)));
     }
 
     #[test]

@@ -13,8 +13,8 @@
 //!
 //! Model choices:
 //! * Peripheral output signals reach a pad through the matrix when their
-//!   peripheral reports them ([`Gpio::set_signal`]): the LEDC outputs so
-//!   far. The UART transmit signals and the I²C lines sit at their idle
+//!   peripheral reports them ([`Gpio::set_signal`]): the LEDC and RMT
+//!   outputs. The UART transmit signals and the I²C lines sit at their idle
 //!   high level. A pad routed to any other signal does not drive.
 //! * A pad with `PAD_DRIVER` set is open-drain: it drives low and releases
 //!   instead of driving high.
@@ -66,6 +66,8 @@ const SIG_U0TXD: u32 = 6;
 const SIG_U1TXD: u32 = 9;
 /// `LEDC_LS_SIG_OUT0_IDX`..`LEDC_LS_SIG_OUT5_IDX`.
 const SIG_LEDC: std::ops::RangeInclusive<u32> = 45..=50;
+/// `RMT_SIG_OUT0_IDX`, `RMT_SIG_OUT1_IDX`.
+const SIG_RMT: std::ops::RangeInclusive<u32> = 51..=52;
 /// `I2CEXT0_SCL_OUT_IDX`, `I2CEXT0_SDA_OUT_IDX`: the bytes travel on the
 /// circuit's transaction-level bus ([`crate::i2c`]), so the lines stay at
 /// their idle level, which an open-drain pad shows as its pull-up.
@@ -190,7 +192,11 @@ impl Gpio {
         let level = match signal {
             SIG_GPIO_OUT => self.out >> n & 1 != 0,
             SIG_U0TXD | SIG_U1TXD => true,
-            s if SIG_LEDC.contains(&s) || s == SIG_I2C_SCL || s == SIG_I2C_SDA => {
+            s if SIG_LEDC.contains(&s)
+                || SIG_RMT.contains(&s)
+                || s == SIG_I2C_SCL
+                || s == SIG_I2C_SDA =>
+            {
                 self.signals >> s & 1 != 0
             }
             _ => return pull,
