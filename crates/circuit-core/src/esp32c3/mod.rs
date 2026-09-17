@@ -373,8 +373,15 @@ impl SocBus {
         self.rmt.update(now);
         self.route_signals();
         self.i2c.update(now);
-        let sent = self.uart[0].take_sent();
-        self.console.extend_from_slice(&sent);
+        self.usj.update(now);
+        // The console is UART0, which the DevKitM-1's USB-to-UART bridge
+        // carries, until the program opens a serial port of its own on USB
+        // Serial/JTAG ("USB CDC On Boot" makes that `Serial`); from then on it
+        // is that port, as on a board whose USB connector is the chip's.
+        // ESP-IDF writes its console output to both, so only one is kept.
+        let uart = self.uart[0].take_sent();
+        let usb = self.usj.take_sent();
+        self.console.extend(if self.usj.cdc() { usb } else { uart });
         self.sync_interrupts();
         self.reschedule();
     }
@@ -402,7 +409,7 @@ impl SocBus {
         self.intc.set_source(intc::SRC_UART0, self.uart[0].irq());
         self.intc.set_source(intc::SRC_UART1, self.uart[1].irq());
         self.intc
-            .set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
+            .set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq(self.now));
         self.intc.set_source(intc::SRC_GPIO, self.gpio.irq());
         self.intc.set_source(intc::SRC_APB_ADC, self.saradc.irq());
         self.intc.set_source(intc::SRC_LEDC, self.ledc.irq());
@@ -422,12 +429,14 @@ impl SocBus {
         let ledc = std::iter::once(self.ledc.next_event(now));
         let i2c = std::iter::once(self.i2c.next_event());
         let rmt = std::iter::once(self.rmt.next_event());
+        let usj = std::iter::once(self.usj.next_event(now));
         self.next_event = timers
             .chain(uarts)
             .chain(systimer)
             .chain(ledc)
             .chain(i2c)
             .chain(rmt)
+            .chain(usj)
             .min()
             .unwrap_or(u64::MAX);
     }
@@ -448,7 +457,7 @@ impl SocBus {
             timg::TIMG1_BASE => self.timg[1].read(off, now),
             uart::UART0_BASE => self.uart[0].read(off),
             uart::UART1_BASE => self.uart[1].read(off),
-            usj::BASE => self.usj.read(off),
+            usj::BASE => self.usj.read(off, now),
             saradc::BASE => self.saradc.read(off),
             ledc::BASE => self.ledc.read(off, now),
             i2c::BASE => self.i2c.read(off),
@@ -501,7 +510,7 @@ impl SocBus {
             timg::TIMG1_BASE => self.timg[1].write(off, v, now),
             uart::UART0_BASE => self.uart[0].write(off, v, now),
             uart::UART1_BASE => self.uart[1].write(off, v, now),
-            usj::BASE => self.usj.write(off, v),
+            usj::BASE => self.usj.write(off, v, now),
             saradc::BASE => {
                 let grounded = self.adc_grounded();
                 self.saradc.write(off, v, &self.pad_microvolts, grounded)
@@ -787,7 +796,17 @@ impl Esp32c3 {
         // this model lets them out as well rather than cut a last line short.
         self.bus.console = old.console;
         let queued = old.uart[0].drain();
-        self.bus.console.extend(queued);
+        if retain_rtc {
+            // USB Serial/JTAG stays connected through a reset of the chip:
+            // the host still takes what was written, and a program that had
+            // the port as its serial port keeps it as the console.
+            if !old.usj.cdc() {
+                self.bus.console.extend(queued);
+            }
+            self.bus.usj.carry_over(old.usj);
+        } else {
+            self.bus.console.extend(queued);
+        }
         // The circuit outside survives too: the voltages on the pads, and
         // what is wired to the I²C pads.
         self.bus.pad_microvolts = old.pad_microvolts;
@@ -880,17 +899,28 @@ impl Esp32c3 {
         }
     }
 
-    /// Collect what UART0 has sent since the last call.
+    /// Collect what the console port has sent since the last call: UART0,
+    /// or USB Serial/JTAG once the program has made it its serial port.
     pub fn take_console(&mut self) -> Vec<u8> {
         self.bus.service();
         std::mem::take(&mut self.bus.console)
     }
 
-    /// Send bytes to UART0's receiver, as a terminal on the other end would.
+    /// Send bytes to the console port's receiver, as a terminal on the other
+    /// end would.
     pub fn console_input(&mut self, bytes: &[u8]) {
         let now = self.bus.now;
-        self.bus.uart[0].receive(bytes, now);
+        if self.bus.usj.cdc() {
+            self.bus.usj.receive(bytes);
+        } else {
+            self.bus.uart[0].receive(bytes, now);
+        }
         self.bus.service();
+    }
+
+    /// Whether the console is on USB Serial/JTAG rather than UART0.
+    pub fn console_on_usb(&self) -> bool {
+        self.bus.usj.cdc()
     }
 
     /// Present the outside world's logic levels on the pads (bit n is

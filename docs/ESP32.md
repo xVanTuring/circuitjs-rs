@@ -20,7 +20,7 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
-cargo test -p circuit-core --release --test esp32c3  # 端到端：8 组真实固件 + 板子接进电路（release 下约 1.6 s）
+cargo test -p circuit-core --release --test esp32c3  # 端到端：9 组真实固件 + 板子接进电路（release 下约 1.6 s）
 cargo test -p circuit-core --release --test esp32c3_examples  # 菜单里的 ESP32 示例电路
 cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
 cargo clippy --workspace --all-targets             # 期望：0 warning
@@ -56,8 +56,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
 | 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
-| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 18 个：8 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗 / 周期计数器）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
-| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` / `cycles` 八个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 20 个：9 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗 / 周期计数器 / USB CDC 串口）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板、控制台切到 USB） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` / `cycles` / `usb_cdc` 九个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
 | 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
 | 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
@@ -96,7 +96,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 | RTC 控制器 | `rtc_cntl.rs` | RTC 定时器、复位原因、STORE 寄存器（复位后保留） |
 | eFuse | `efuse.rs` | 出厂熔丝：MAC 02:C3:00:00:00:01（本地管理地址）、芯片版本 v0.4、ADC 校准（校准点在模型 ADC 的直线上） |
 | UART ×2 | `uart.rs` | FIFO、按波特率计时的帧、电平/锁存中断；UART0 是控制台 |
-| USB Serial/JTAG | `usj.rs` | 当作一直在读的主机：日志写进去不阻塞；**不作为控制台**（见 §2） |
+| USB Serial/JTAG | `usj.rs` | 接着一台 USB 主机：每毫秒一个帧起始标志（`SOF` 中断位、`FRAM_NUM`），交出的包按全速总线上一次传输的时长取走，输入按包送进 OUT 端点；程序打开接收中断（Arduino 的 `HWCDC`）后，控制台改用这个口（见 §2） |
 | SPI0/SPI1 + flash 芯片 | `spi_mem.rs`、`flash_chip.rs` | SPI1 执行用户命令与内建命令；flash 芯片照 JEDEC 命令编程/擦除（瞬时完成），NVS 因此可用 |
 | GPIO + IO MUX | `gpio.rs` | 22 个引脚、矩阵输出选择、上下拉、开漏、边沿/电平中断、带 tick 戳的跳变日志 |
 | ADC | `saradc.rs` | 单次采样；GPIO0–4 是 ADC1，GPIO5 是 ADC2；四档衰减满量程 750/1050/1300/2500 mV；读数按 ESP-IDF 的非线性修正弯曲，`analogReadMilliVolts` 读回引脚电压 |
@@ -106,7 +106,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 
 ### 现在能用什么 / 不能用什么
 
-能用，并有真实固件测试：`Serial`（收发）、`millis`/`delay`、`pinMode`/`digitalWrite`/`digitalRead`
+能用，并有真实固件测试：`Serial`（收发；"USB CDC On Boot" 打开时走芯片自带 USB，含 `while (!Serial)`）、`millis`/`delay`、`pinMode`/`digitalWrite`/`digitalRead`
 （含 `INPUT_PULLUP`/`INPUT_PULLDOWN`）、`attachInterrupt`、`analogRead`、`analogReadMilliVolts`、`analogWrite`、
 `ledcAttach`/`ledcRead`/`ledcFadeWithInterrupt`、`Wire`（主机：扫描、写、`requestFrom`）、`Preferences`（NVS，
 重新上电后还在）、`ESP.getChipModel`/`getChipRevision`/`getEfuseMac`、`LED_BUILTIN`（Arduino 的 C3 变体把它定义成
@@ -126,7 +126,6 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 不能用（会停机报告缺失的 ROM 函数，或卡在没有模型的寄存器上）：
 
 - **Wi-Fi / 蓝牙**：射频、PHY 与协议栈的 ROM 函数一个都没做，这是最大的缺口，短期也不打算做。
-- **"USB CDC On Boot" 打开的固件**：此时 `Serial` 走 USB Serial/JTAG，控制台看不到（见 §2）。
 - SPI 主机（GPSPI2）、RMT 接收、I2S、TWAI、温度传感器、硬件加解密加速器
   （SHA/AES/RSA，`mbedtls` 会用到）、Light/Deep sleep 的唤醒、I²C 从机模式、ADC 连续采样（DMA）。
 - 不经 Arduino 的二级 bootloader、flash 加密、安全启动、OTA 切换分区（启动只认 factory/ota_0）。
@@ -158,9 +157,14 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 - **I²C 走事务级总线**，与 Uno 相同（理由见 `docs/ARDUINO.md` 与 `i2c.rs` 模块注释）：SDA/SCL 引脚保持上拉电平，
   不出现波形；一整张命令列表在它的比特时长结束时一次执行；无仲裁、时钟拉伸、超时。读到的是从设备上一个时间步
   排好的字节。板子在固件把控制器接到引脚之前，按 Arduino 默认的 SDA=IO8、SCL=IO9 去取总线快照。
-- **控制台只接 UART0**：DevKitM-1 的 `Serial` 经板上 USB 转串口芯片接在 UART0。Arduino 的 C3 构建把
-  USB Serial/JTAG 设为 ESP-IDF 的第二控制台，启动日志会同时写两边，所以模型把 USB Serial/JTAG 当作一直在读的
-  主机、字节单独存着不并入控制台，否则日志会重复。代价是打开 "USB CDC On Boot" 编译的固件，`Serial` 输出看不到。
+- **控制台跟着程序的 `Serial` 走**：DevKitM-1 的 USB 口接的是板上 USB 转串口芯片，也就是 UART0，所以控制台默认是
+  UART0。但 XIAO_ESP32C3、ESP32C3 Super Mini 这类板子的 USB 口直接接芯片自带的 USB Serial/JTAG，Arduino 按它们
+  编译时默认打开 "USB CDC On Boot"，`Serial` 走那个口。为了让这类固件在仿真里也能用，程序一旦打开 USB Serial/JTAG
+  的接收中断（`HWCDC::begin` 会这样做；ESP-IDF 自己往这个口写日志时从不开中断），控制台就改用这个口，输出与输入都
+  走它，UART0 的输出不再进控制台（ESP-IDF 的日志两个口都写，两边都收会重复）。芯片复位后保持，重新上电或重新上传
+  才回到 UART0。板子信息里会多一行 `serial console: USB Serial/JTAG`。真实的 DevKitM-1 做不到这一点：这类固件在
+  它的 USB 口上没有输出。模型里的 USB 主机从上电起一直连着；它交出的包立即开始传输、按全速总线上一次传输的比特数计时，
+  不会因为总线上别的通信而让程序等待。
 - **随机数是固定种子的 xorshift32**：真机混入射频与 ADC 噪声；这里同一份固件同样输入逐位复现。
 - **eFuse 是只读的**：编程命令会完成但不烧写任何位。MAC 地址用本地管理地址，避免与真实设备混淆。
 - **板子不供电**：3V3/5V/GND 排针是无源的，和 Uno 一样；引脚高电平是 3.3 V 电压源经 1 Ω，内部上下拉 45 kΩ，
@@ -214,6 +218,12 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
     设成 PLL 80 MHz（`bootloader_clock_configure` 跑 `rtc_clk_init`；ESP-IDF 的 `esp_restart_noos` 重启前会先切回晶振，
     所以重启后 bootloader 同样设 80 MHz），计数器按寄存器选的频率计数，`RTC_APB_FREQ_REG`（STORE5）也记下 80 MHz。
     C3 的 bootloader ELF 在 `esp32c3-libs/3.3.11/bin/`，带符号，可以直接反汇编。
+21. **USB 主机要每毫秒给一个帧起始标志**：`HWCDC::isPlugged()` 调 `usb_serial_jtag_is_connected()`，它看的是 FreeRTOS
+    节拍钩子 `usb_serial_jtag_sof_tick_hook` 维护的状态：每个节拍读 `INT_RAW` 的 `SOF` 位再清掉，连续 3 个节拍没看到就算断开。
+    没有这个位，`while (!Serial)` 永远出不来，写入也走"未连接"的丢弃路径。
+22. **主机取包不能按帧等**：起初让主机每毫秒只取一个包，ESP-IDF 的日志控制台每写一行就交包并等主机取走，panic
+    打印字符写满 64 字节也要等，看门狗测试里的 panic 报告因此多花了约 270 ms，第二次复位时间超出预期。现在按全速总线上
+    一次传输的比特数计时（64 字节约 51 µs）。
 
 ---
 
@@ -224,12 +234,10 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 1. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
 2. **WS2812 灯带元件**：板子上的解码器（`elm/esp32c3.rs` 的 `Ws2812`）已经按引脚跳变记录工作，挪成独立元件读
    `pin_trace` 即可，Uno 也能用。
-3. **USB Serial/JTAG 作为控制台**：给 "USB CDC On Boot" 打开的固件用；要先弄清 Arduino 的 HWCDC 怎么判断
-   主机已连接，并想清楚与启动日志重复的问题。
-4. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
-5. **更多开发板**（ESP32-C3 SuperMini、XIAO ESP32C3）：只是排针布局不同，芯片模型复用。
-6. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。
-7. Wi-Fi/蓝牙：不做。
+3. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
+4. **更多开发板**（ESP32-C3 SuperMini、XIAO ESP32C3）：只是排针布局不同，芯片模型复用；控制台已经能跟着 USB CDC 走。
+5. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。
+6. Wi-Fi/蓝牙：不做。
 
 ### 配方 A：让一份新固件跑起来
 
@@ -275,7 +283,8 @@ brew install arduino-cli
 arduino-cli core install esp32:esp32@3.3.11
 ```
 
-编译（默认板子选项：4 MiB QIO flash、CPU 160 MHz、"USB CDC On Boot" 关闭、默认分区表）：
+编译（默认板子选项：4 MiB QIO flash、CPU 160 MHz、"USB CDC On Boot" 关闭、默认分区表；要打开 USB CDC，
+板子写成 `esp32:esp32:esp32c3:CDCOnBoot=cdc`，`usb_cdc` fixture 就是这样编的）：
 
 ```bash
 arduino-cli compile -b esp32:esp32:esp32c3 \

@@ -290,17 +290,18 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 - **The peripherals the Arduino API reaches are modelled from the register
   headers**: the system timer (the FreeRTOS tick), both timer groups with their
   watchdogs, the RTC controller, the interrupt matrix, both UARTs (UART0 is the
-  console), the SPI flash controller and a flash chip (so `Preferences`/NVS
+  console), the USB Serial/JTAG serial port with a host on it, the SPI flash
+  controller and a flash chip (so `Preferences`/NVS
   survives a power cycle), GPIO with the matrix and IO MUX, the one-shot ADC,
   LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the RMT transmitter, the
   I²C master (`Wire`, on the same transaction-level bus as the Uno, so the I²C
   LCD works with it), and factory eFuses including an ADC calibration
-  consistent with the model's ADC. Eight sketches compiled by `arduino-cli`
+  consistent with the model's ADC. Nine sketches compiled by `arduino-cli`
   are end-to-end tests: a blink with its uptime, inputs with an interrupt,
   serial echo and an NVS boot counter, analog in and out with a hardware fade,
   a `Wire` bus scan that prints "Hi" on an LCD1602 I²C wired to IO8/IO9,
-  `LED_BUILTIN`, restarts and a panic, both watchdogs, and the cycle counter
-  against the system timer.
+  `LED_BUILTIN`, restarts and a panic, both watchdogs, the cycle counter
+  against the system timer, and `Serial` on USB with "USB CDC On Boot".
 - **The board's RGB LED is drawn.** The Arduino core's ESP32-C3 variant makes
   `LED_BUILTIN` the on-board WS2812 on GPIO8, so even the stock Blink example
   goes through RMT. The board decodes GPIO8's own pulses with the WS2812B's
@@ -311,11 +312,14 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   the board can be tried without the ESP32 toolchain. Its LCD is on IO7/IO6,
   not the core's default IO8/IO9: GPIO8 is the RGB LED, and driving the LED
   takes the pin away from the bus, on the bench as here.
+- **The serial console follows the sketch's `Serial`.** It is UART0, which
+  the DevKitM-1's USB connector reaches through its USB-to-UART bridge, until
+  a sketch opens `Serial` on the chip's own USB Serial/JTAG port — what a
+  build with "USB CDC On Boot" does, the default for boards such as
+  XIAO_ESP32C3 and the ESP32C3 Super Mini — and from then on it is that port,
+  with a USB host attached. A real DevKitM-1 shows nothing from such a build.
 - **Not modelled**: Wi-Fi and Bluetooth (no radio, PHY or stack ROM functions),
-  the USB Serial/JTAG port as a console (build with "USB CDC On Boot" disabled,
-  which is the DevKitM-1's default — its `Serial` is UART0 through the on-board
-  USB-UART bridge), SPI master, RMT receive, I2S, TWAI, the crypto
-  accelerators and sleep modes. The ADC has no noise or offset: it is a
+  SPI master, RMT receive, I2S, TWAI, the crypto accelerators and sleep modes. The ADC has no noise or offset: it is a
   straight line bent by the non-linearity ESP-IDF's calibration corrects for
   on this chip, so `analogReadMilliVolts` gives back the pad voltage to within
   ESP-IDF's rounding (−3.3 to +1.5 mV), up to 2453 mV at 12 dB.

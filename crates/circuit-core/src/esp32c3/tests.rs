@@ -263,6 +263,60 @@ fn console_bytes_queued_at_a_reset_still_come_out() {
 }
 
 #[test]
+fn the_console_follows_a_serial_port_opened_on_usb() {
+    let img = build(0x4200_0020, &[(0x4200_0020, &words(&[jal(0, 0)]))]);
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    let usb = |soc: &mut Esp32c3, off: u32, v: u32| {
+        soc.bus.write(usj::BASE + off, Width::Word, v).unwrap();
+    };
+    let put_usb = |soc: &mut Esp32c3, text: &[u8]| {
+        for b in text {
+            usb(soc, usj::EP1, u32::from(*b));
+        }
+        usb(soc, usj::EP1_CONF, usj::WR_DONE);
+    };
+    // ESP-IDF's console writes to both ports: the console is UART0. Two
+    // milliseconds are enough for the host to take the packet and for three
+    // bytes at 115 200 baud.
+    let now = soc.bus.now;
+    soc.bus.uart[0].transmit_blocking(b"log", now);
+    put_usb(&mut soc, b"log");
+    soc.run(2 * usj::FRAME_TICKS);
+    assert_eq!(soc.take_console(), b"log");
+    assert!(!soc.console_on_usb());
+
+    // HWCDC::begin enables the receive interrupt: from here on the console
+    // is the USB port, and UART0 is not heard.
+    usb(
+        &mut soc,
+        usj::INT_ENA,
+        usj::INT_SERIAL_IN_EMPTY | usj::INT_SERIAL_OUT_RECV_PKT,
+    );
+    assert!(soc.console_on_usb());
+    let now = soc.bus.now;
+    soc.bus.uart[0].transmit_blocking(b"uart", now);
+    put_usb(&mut soc, b"usb");
+    soc.run(2 * usj::FRAME_TICKS);
+    assert_eq!(soc.take_console(), b"usb");
+    // Typed input goes to the USB port, a transaction later (which is where
+    // this run would stop, so one tick more).
+    soc.console_input(b"k");
+    soc.run(usj::transaction_ticks(1) + 1);
+    assert_eq!(
+        soc.bus.read(usj::BASE + usj::EP1, Width::Word),
+        Ok(u32::from(b'k'))
+    );
+
+    // A reset of the chip keeps the port as the console; a power-on does
+    // not.
+    soc.reset(rom::RTC_SW_CPU_RESET);
+    assert!(soc.console_on_usb());
+    soc.boot().unwrap();
+    assert!(!soc.console_on_usb());
+}
+
+#[test]
 fn erased_flash_does_not_boot() {
     let mut soc = Esp32c3::new();
     assert_eq!(soc.load_flash(&[]), Err(ImageError::NoPartitionTable));

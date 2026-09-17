@@ -334,9 +334,17 @@ because ESP-IDF rescales the count whenever it changes that frequency.
 `SocBus` and moves across only what outlives a reset on the board: the flash
 and the flash chip, RTC memory and the RTC `STORE` registers, the console
 (including the bytes UART0 still had queued, which the CPU reset ESP-IDF
-restarts with leaves the UART to send), and everything that belongs to the
+restarts with leaves the UART to send), the USB host's side of USB
+Serial/JTAG (what it has still to take and to send, and whether the program
+had made the port its serial console), and everything that belongs to the
 circuit rather than the chip (pad voltages, the I²C snapshot and traffic not
-yet delivered). Anything not moved is back at its reset value, which is the
+yet delivered).
+
+**The console is whichever serial port the sketch uses.** UART0 by default;
+once the program enables USB Serial/JTAG's receive interrupt, which only a
+serial driver such as Arduino's `HWCDC` does, the console is that port.
+ESP-IDF writes its own log to both, so the other port's bytes are dropped
+rather than merged. Anything not moved is back at its reset value, which is the
 easiest way to be sure a peripheral's reset state matches its header.
 
 **The element is the Uno's again.** `elm/esp32c3.rs` presents 30 header posts;

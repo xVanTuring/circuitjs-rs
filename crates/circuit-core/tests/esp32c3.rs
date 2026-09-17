@@ -157,6 +157,29 @@ fn the_io_sketch_reads_pins_counts_interrupts_and_echoes() {
     assert_eq!(soc.pad_drive(8), PadDrive::Low);
 }
 
+/// `fixtures/esp32c3/usb_cdc.ino.txt`, built with "USB CDC On Boot" enabled
+/// (`-b esp32:esp32:esp32c3:CDCOnBoot=cdc`): `Serial` is Arduino's `HWCDC` on
+/// the chip's USB Serial/JTAG port.
+const USB_CDC: &[u8] = include_bytes!("fixtures/esp32c3/usb_cdc.bin");
+
+#[test]
+fn with_usb_cdc_on_boot_serial_is_the_usb_port() {
+    let mut soc = boot(USB_CDC);
+    // `while (!Serial)` gets past once the host's start-of-frame marks have
+    // been seen; the 300-digit line is longer than a packet and than HWCDC's
+    // 256-byte buffer, so it only comes out whole if writes wait for the
+    // host. The line on UART0 is not the console's.
+    let digits = "0123456789".repeat(30);
+    assert_eq!(
+        console_after(&mut soc, 200),
+        format!("usb hello\r\n{digits}\r\n")
+    );
+    assert!(soc.console_on_usb());
+    // What is typed goes to the USB port.
+    soc.console_input(b"hi");
+    assert_eq!(console_after(&mut soc, 30), "echo=h\necho=i\n");
+}
+
 #[test]
 fn a_counter_in_nvs_survives_a_restart() {
     let mut soc = boot(IO);
@@ -500,6 +523,28 @@ fn the_board_hands_its_console_to_the_host() {
     assert_eq!(c.sim.elms[b].take_serial().unwrap(), b"", "drained");
     let info = c.sim.elms[b].firmware_info().unwrap();
     assert!(info.contains("KiB flash"), "{info}");
+}
+
+#[test]
+fn the_board_console_follows_serial_onto_usb() {
+    let mut c = Circuit::new(&board_line(USB_CDC));
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let usb_line = |c: &Circuit| {
+        let mut info = vec![String::new(); 8];
+        c.sim.elms[b].get_info(&mut info);
+        info[5].clone()
+    };
+    assert_eq!(usb_line(&c), "", "UART0 until the sketch opens Serial");
+    // 100 ms of firmware.
+    c.run(200);
+    let out = c.sim.elms[b].take_serial().unwrap();
+    assert!(out.starts_with(b"usb hello\r\n"), "{out:?}");
+    assert_eq!(usb_line(&c), "serial console: USB Serial/JTAG");
+    let info = c.sim.elms[b].firmware_info().unwrap();
+    assert!(info.ends_with(", serial on USB"), "{info}");
+    c.sim.elms[b].serial_input(b"z");
+    c.run(40);
+    assert_eq!(c.sim.elms[b].take_serial().unwrap(), b"echo=z\n");
 }
 
 #[test]

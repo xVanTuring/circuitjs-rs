@@ -6,7 +6,8 @@
  * The serial console for firmware elements.
  *
  * A sketch on the Arduino Uno element talks to the world through USART0 (on the
- * ESP32-C3 board, UART0), which the core captures: `takeArduinoSerial` hands
+ * ESP32-C3 board, UART0, or its USB Serial/JTAG port once the sketch opens
+ * `Serial` there), which the core captures: `takeArduinoSerial` hands
  * out what it printed since the last call and `arduinoSerialInput` feeds it
  * what the keyboard typed. Without
  * this panel those bytes have nowhere to go, which makes every interactive

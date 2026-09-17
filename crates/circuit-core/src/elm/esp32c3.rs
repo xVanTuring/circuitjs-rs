@@ -24,7 +24,11 @@
 //! * The power pins (3V3, 5V, GND) are passive, as on the Uno: the board
 //!   does not power anything.
 //! * UART0 (the TX/RX pins) is the serial console, at the byte level: its
-//!   bytes go to the host, not onto the TX pin as a waveform.
+//!   bytes go to the host, not onto the TX pin as a waveform. A sketch built
+//!   with "USB CDC On Boot" opens `Serial` on the chip's own USB Serial/JTAG
+//!   port instead, and from then on the console is that port, as on boards
+//!   whose USB connector is the chip's (the DevKitM-1's is the USB-to-UART
+//!   bridge's).
 //! * The I²C controller talks to the devices wired to its SDA and SCL pads
 //!   through the circuit's transaction-level bus ([`crate::i2c`]), as the
 //!   Uno's TWI does; the two pads themselves stay at their pull-ups.
@@ -675,9 +679,14 @@ impl Elm for Esp32c3Elm {
     fn firmware_info(&self) -> Option<String> {
         self.firmware_loaded().then(|| {
             format!(
-                "{} KiB flash, {:.3} s run",
+                "{} KiB flash, {:.3} s run{}",
                 self.flash.len() / 1024,
-                self.soc.bus.now as f64 / TICKS_PER_SECOND as f64
+                self.soc.bus.now as f64 / TICKS_PER_SECOND as f64,
+                if self.soc.console_on_usb() {
+                    ", serial on USB"
+                } else {
+                    ""
+                }
             )
         })
     }
@@ -699,6 +708,9 @@ impl Elm for Esp32c3Elm {
         };
         if let Some((r, g, b)) = self.rgb_led.rgb {
             arr[4] = format!("RGB LED: {r} {g} {b}");
+        }
+        if self.soc.console_on_usb() {
+            arr[5] = "serial console: USB Serial/JTAG".to_string();
         }
     }
 }
