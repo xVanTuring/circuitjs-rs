@@ -1,9 +1,9 @@
 Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602 I2C）已合并进 `main`。
 后续扩展的现状、候选方向与配方见 **`docs/ARDUINO.md`**。
 
-## 进行中：`arduino-parts` 分支（未合并进 `main`，未推送）
+## 常用元件：`arduino-parts` 分支（已快进合并进 `main`，未推送）
 
-照 Wokwi 元件清单补常用元件。已提交（从旧到新）：
+照 Wokwi 元件清单补常用元件。提交（从旧到新）：
 
 | 提交 | 内容 |
 |---|---|
