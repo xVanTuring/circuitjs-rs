@@ -54,6 +54,7 @@ pub const SRC_SPI1: usize = 18;
 pub const SRC_SYSTIMER_TARGET0: usize = 37;
 pub const SRC_SYSTIMER_TARGET1: usize = 38;
 pub const SRC_SYSTIMER_TARGET2: usize = 39;
+pub const SRC_APB_ADC: usize = 43;
 pub const SRC_FROM_CPU_0: usize = 50;
 
 pub struct Intc {

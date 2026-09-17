@@ -75,7 +75,9 @@ fn a_padding_segment_at_address_zero_is_skipped() {
         &[(0x3FC8_0000, &[9]), (0, &[0; 64]), (0x4200_0020, &[0; 4])],
     );
     let mut soc = Esp32c3::new();
-    let app = soc.load_flash(&flash_with(&img)).expect("padding does not stop the boot");
+    let app = soc
+        .load_flash(&flash_with(&img))
+        .expect("padding does not stop the boot");
     assert_eq!(app.segments.len(), 3);
     assert_eq!(soc.bus.read(0x3FC8_0000, Width::Byte), Ok(9));
 }

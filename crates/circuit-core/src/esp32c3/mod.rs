@@ -36,6 +36,7 @@
 //! Integer arithmetic and fixed tables only: the same flash contents and
 //! the same inputs replay the same instruction sequence everywhere.
 
+pub mod efuse;
 pub mod firmware;
 mod flash;
 pub mod flash_chip;
@@ -45,6 +46,7 @@ pub mod intc;
 pub mod md5;
 mod rom;
 pub mod rtc_cntl;
+pub mod saradc;
 pub mod spi_mem;
 pub mod systimer;
 pub mod timg;
@@ -57,6 +59,7 @@ pub use gpio::{Gpio, PadChange, PadDrive};
 pub use image::{AppImage, ImageError, Partition, Segment};
 pub use intc::Intc;
 pub use rtc_cntl::RtcCntl;
+pub use saradc::SarAdc;
 pub use spi_mem::SpiMem;
 pub use systimer::Systimer;
 pub use timg::Timg;
@@ -172,6 +175,10 @@ pub struct SocBus {
     pub timg: [Timg; 2],
     pub uart: [Uart; 2],
     pub usj: UsbSerialJtag,
+    pub saradc: SarAdc,
+    pub efuse: efuse::Efuse,
+    /// Microvolts on GPIO0..GPIO5, the pads the ADC can sample.
+    pad_microvolts: [i32; 6],
     /// The earliest tick at which some peripheral has something to do
     /// (`u64::MAX` when none has). The run loop calls
     /// [`SocBus::service`] when time reaches it.
@@ -179,8 +186,8 @@ pub struct SocBus {
     /// A reset a peripheral asked for, with the reason the ROM will report.
     reset_request: Option<u32>,
     /// The analog blocks behind the internal I²C bus (`esp_rom_regi2c_*`),
-    /// by (block, host, register). Nothing analog is simulated: the bytes
-    /// are only stored.
+    /// by (block, host, register). The bytes are stored; the ADC's
+    /// calibration ground switches are the only bits anything reacts to.
     analog: BTreeMap<(u8, u8, u8), u8>,
     /// The performance counter CSRs: event select, mode, and the counter's
     /// value at `perf_since`.
@@ -247,6 +254,9 @@ impl SocBus {
             timg: [Timg::default(), Timg::default()],
             uart: [Uart::rom_console(), Uart::default()],
             usj: UsbSerialJtag::default(),
+            saradc: SarAdc::default(),
+            efuse: efuse::Efuse::default(),
+            pad_microvolts: [0; 6],
             next_event: u64::MAX,
             reset_request: None,
             analog: BTreeMap::new(),
@@ -342,6 +352,7 @@ impl SocBus {
         self.intc
             .set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
         self.intc.set_source(intc::SRC_GPIO, self.gpio.irq());
+        self.intc.set_source(intc::SRC_APB_ADC, self.saradc.irq());
         let [c0, c1, c2] = self.systimer.irq();
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
@@ -367,12 +378,17 @@ impl SocBus {
         let block = reg & !0xFFF;
         let modelled = match block {
             intc::BASE => self.intc.read(off),
+            // The eFuse controller shares the RTC controller's page.
+            rtc_cntl::BASE if off >= efuse::BASE & 0xFFF => {
+                self.efuse.read(off - (efuse::BASE & 0xFFF))
+            }
             rtc_cntl::BASE => self.rtc.read(off),
             timg::TIMG0_BASE => self.timg[0].read(off, now),
             timg::TIMG1_BASE => self.timg[1].read(off, now),
             uart::UART0_BASE => self.uart[0].read(off),
             uart::UART1_BASE => self.uart[1].read(off),
             usj::BASE => self.usj.read(off),
+            saradc::BASE => self.saradc.read(off),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
@@ -408,12 +424,19 @@ impl SocBus {
         let block = reg & !0xFFF;
         let modelled = match block {
             intc::BASE => self.intc.write(off, v),
+            rtc_cntl::BASE if off >= efuse::BASE & 0xFFF => {
+                self.efuse.write(off - (efuse::BASE & 0xFFF), v)
+            }
             rtc_cntl::BASE => self.rtc.write(off, v, now),
             timg::TIMG0_BASE => self.timg[0].write(off, v, now),
             timg::TIMG1_BASE => self.timg[1].write(off, v, now),
             uart::UART0_BASE => self.uart[0].write(off, v, now),
             uart::UART1_BASE => self.uart[1].write(off, v, now),
             usj::BASE => self.usj.write(off, v),
+            saradc::BASE => {
+                let grounded = self.adc_grounded();
+                self.saradc.write(off, v, &self.pad_microvolts, grounded)
+            }
             spi_mem::SPI0_BASE => {
                 self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
             }
@@ -554,6 +577,14 @@ impl Bus for SocBus {
 }
 
 impl SocBus {
+    /// Whether each ADC unit's input is switched to ground for calibration:
+    /// `ADC_SAR1_ENCAL_GND` and `ADC_SAR2_ENCAL_GND`, bits 5 and 7 of
+    /// register 7 of the `I2C_SAR_ADC` (0x69) block (`regi2c_saradc.h`).
+    fn adc_grounded(&self) -> [bool; 2] {
+        let reg = self.analog.get(&(0x69, 0, 7)).copied().unwrap_or(0);
+        [reg & 1 << 5 != 0, reg & 1 << 7 != 0]
+    }
+
     fn perf_count(&self) -> u32 {
         if self.perf_mode & 1 != 0 && self.perf_event != 0 {
             self.perf_base
@@ -629,6 +660,8 @@ impl Esp32c3 {
         // survive, as its contents do.
         self.bus.flash_chip = old.flash_chip;
         self.bus.console = old.console;
+        // So are the voltages the circuit puts on the pads.
+        self.bus.pad_microvolts = old.pad_microvolts;
         if retain_rtc {
             self.bus.rtc_ram = old.rtc_ram;
             self.bus.rtc.retain_from(&old.rtc);
@@ -729,6 +762,12 @@ impl Esp32c3 {
     pub fn set_pad_levels(&mut self, levels: u32) {
         self.bus.gpio.set_levels(levels);
         self.bus.service();
+    }
+
+    /// Present the voltages on GPIO0..GPIO5 to the ADC. They are rounded to
+    /// whole microvolts, so a run stays integer from here on.
+    pub fn set_pad_voltages(&mut self, volts: [f64; 6]) {
+        self.bus.pad_microvolts = volts.map(|v| (v * 1e6).round().clamp(-1e9, 1e9) as i32);
     }
 
     /// What GPIOn drives now.

@@ -74,31 +74,93 @@ pub const QSORT: u32 = 0x4000_0434;
 pub const ITOA: u32 = 0x4000_0448;
 // esp32c3.rom.newlib.ld
 pub const STRTOUL: u32 = 0x4000_0458;
-// esp32c3.rom.libgcc.ld
+// esp32c3.rom.libgcc.ld: every helper but the complex-number ones
+// (`__divdc3`, `__divsc3`, `__muldc3`, `__mulsc3`) and `__udiv_w_sdiv`.
+pub const ABSVDI2: u32 = 0x4000_0764;
+pub const ABSVSI2: u32 = 0x4000_0768;
 pub const ADDDF3: u32 = 0x4000_076C;
+pub const ADDSF3: u32 = 0x4000_0770;
+pub const ADDVDI3: u32 = 0x4000_0774;
+pub const ADDVSI3: u32 = 0x4000_0778;
 pub const ASHLDI3: u32 = 0x4000_077C;
+pub const ASHRDI3: u32 = 0x4000_0780;
 pub const BSWAPDI2: u32 = 0x4000_0784;
+pub const BSWAPSI2: u32 = 0x4000_0788;
+pub const CLEAR_CACHE: u32 = 0x4000_078C;
+pub const CLRSBDI2: u32 = 0x4000_0790;
+pub const CLRSBSI2: u32 = 0x4000_0794;
+pub const CLZDI2: u32 = 0x4000_0798;
 pub const CLZSI2: u32 = 0x4000_079C;
+pub const CMPDI2: u32 = 0x4000_07A0;
+pub const CTZDI2: u32 = 0x4000_07A4;
+pub const CTZSI2: u32 = 0x4000_07A8;
 pub const DIVDF3: u32 = 0x4000_07B0;
+pub const DIVDI3: u32 = 0x4000_07B4;
+pub const DIVSF3: u32 = 0x4000_07BC;
+pub const DIVSI3: u32 = 0x4000_07C0;
 pub const EQDF2: u32 = 0x4000_07C4;
+pub const EQSF2: u32 = 0x4000_07C8;
 pub const EXTENDSFDF2: u32 = 0x4000_07CC;
+pub const FFSDI2: u32 = 0x4000_07D0;
 pub const FFSSI2: u32 = 0x4000_07D4;
+pub const FIXDFDI: u32 = 0x4000_07D8;
 pub const FIXDFSI: u32 = 0x4000_07DC;
+pub const FIXSFDI: u32 = 0x4000_07E0;
+pub const FIXSFSI: u32 = 0x4000_07E4;
+pub const FIXUNSDFSI: u32 = 0x4000_07E8;
+pub const FIXUNSSFDI: u32 = 0x4000_07EC;
 pub const FIXUNSSFSI: u32 = 0x4000_07F0;
+pub const FLOATDIDF: u32 = 0x4000_07F4;
+pub const FLOATDISF: u32 = 0x4000_07F8;
 pub const FLOATSIDF: u32 = 0x4000_07FC;
+pub const FLOATSISF: u32 = 0x4000_0800;
+pub const FLOATUNDIDF: u32 = 0x4000_0804;
+pub const FLOATUNDISF: u32 = 0x4000_0808;
 pub const FLOATUNSIDF: u32 = 0x4000_080C;
 pub const FLOATUNSISF: u32 = 0x4000_0810;
+pub const GCC_BCMP: u32 = 0x4000_0814;
+pub const GEDF2: u32 = 0x4000_0818;
+pub const GESF2: u32 = 0x4000_081C;
 pub const GTDF2: u32 = 0x4000_0820;
+pub const GTSF2: u32 = 0x4000_0824;
 pub const LEDF2: u32 = 0x4000_0828;
+pub const LESF2: u32 = 0x4000_082C;
 pub const LSHRDI3: u32 = 0x4000_0830;
 pub const LTDF2: u32 = 0x4000_0834;
+pub const LTSF2: u32 = 0x4000_0838;
+pub const MODDI3: u32 = 0x4000_083C;
+pub const MODSI3: u32 = 0x4000_0840;
 pub const MULDF3: u32 = 0x4000_0848;
+pub const MULDI3: u32 = 0x4000_084C;
 pub const MULSF3: u32 = 0x4000_0854;
+pub const MULSI3: u32 = 0x4000_0858;
+pub const MULVDI3: u32 = 0x4000_085C;
+pub const MULVSI3: u32 = 0x4000_0860;
 pub const NEDF2: u32 = 0x4000_0864;
+pub const NEGDF2: u32 = 0x4000_0868;
+pub const NEGDI2: u32 = 0x4000_086C;
+pub const NEGSF2: u32 = 0x4000_0870;
+pub const NEGVDI2: u32 = 0x4000_0874;
+pub const NEGVSI2: u32 = 0x4000_0878;
+pub const NESF2: u32 = 0x4000_087C;
+pub const PARITYSI2: u32 = 0x4000_0880;
+pub const POPCOUNTDI2: u32 = 0x4000_0884;
+pub const POPCOUNTSI2: u32 = 0x4000_0888;
+pub const POWIDF2: u32 = 0x4000_088C;
+pub const POWISF2: u32 = 0x4000_0890;
 pub const SUBDF3: u32 = 0x4000_0894;
+pub const SUBSF3: u32 = 0x4000_0898;
+pub const SUBVDI3: u32 = 0x4000_089C;
+pub const SUBVSI3: u32 = 0x4000_08A0;
+pub const TRUNCDFSF2: u32 = 0x4000_08A4;
+pub const UCMPDI2: u32 = 0x4000_08A8;
 pub const UDIVDI3: u32 = 0x4000_08AC;
+pub const UDIVMODDI4: u32 = 0x4000_08B0;
+pub const UDIVSI3: u32 = 0x4000_08B4;
 pub const UMODDI3: u32 = 0x4000_08BC;
+pub const UMODSI3: u32 = 0x4000_08C0;
 pub const UNORDDF2: u32 = 0x4000_08C4;
+pub const UNORDSF2: u32 = 0x4000_08C8;
 
 /// Reset reasons (`RESET_REASON` in `esp_rom/…/rom/rtc.h`).
 pub const POWERON_RESET: u32 = 1;
@@ -565,74 +627,173 @@ impl Esp32c3 {
             }
             STRTOUL => return self.rom_strtoul(),
             QSORT => return self.rom_qsort(),
-            ASHLDI3 => {
-                let v = self.arg64(0) << (self.arg(2) & 63);
-                self.ret64(v);
-            }
-            LSHRDI3 => {
-                let v = self.arg64(0) >> (self.arg(2) & 63);
-                self.ret64(v);
-            }
-            BSWAPDI2 => {
-                let v = self.arg64(0).swap_bytes();
-                self.ret64(v);
-            }
-            CLZSI2 => self.ret(self.arg(0).leading_zeros()),
-            FFSSI2 => {
-                let v = self.arg(0);
-                self.ret(if v == 0 { 0 } else { v.trailing_zeros() + 1 });
-            }
-            UDIVDI3 => {
-                let (a, b) = (self.arg64(0), self.arg64(2));
-                self.ret64(a.checked_div(b).unwrap_or(u64::MAX));
-            }
-            UMODDI3 => {
-                let (a, b) = (self.arg64(0), self.arg64(2));
-                self.ret64(a.checked_rem(b).unwrap_or(a));
-            }
-            ADDDF3 | SUBDF3 | MULDF3 | DIVDF3 => {
-                let (a, b) = (self.double(0), self.double(2));
-                let r = match addr {
-                    ADDDF3 => a + b,
-                    SUBDF3 => a - b,
-                    MULDF3 => a * b,
-                    _ => a / b,
-                };
-                self.ret64(r.to_bits());
-            }
-            MULSF3 => {
-                let r = self.float(0) * self.float(1);
-                self.ret(r.to_bits());
-            }
-            EQDF2 | NEDF2 | GTDF2 | LTDF2 | LEDF2 | UNORDDF2 => {
-                let (a, b) = (self.double(0), self.double(2));
-                self.ret(compare_df(addr, a, b) as u32);
-            }
-            EXTENDSFDF2 => {
-                let r = self.float(0) as f64;
-                self.ret64(r.to_bits());
-            }
-            FIXDFSI => {
-                let a = self.double(0);
-                self.ret(fix_df_si(a) as u32);
-            }
-            FIXUNSSFSI => {
-                let a = self.float(0);
-                self.ret(fixuns_sf_si(a));
-            }
-            FLOATSIDF => {
-                let r = self.arg(0) as i32 as f64;
-                self.ret64(r.to_bits());
-            }
-            FLOATUNSIDF => {
-                let r = self.arg(0) as f64;
-                self.ret64(r.to_bits());
-            }
-            FLOATUNSISF => {
-                let r = self.arg(0) as f32;
-                self.ret(r.to_bits());
-            }
+            ABSVDI2..=UNORDSF2 => return self.rom_libgcc(addr),
             _ => return Err(Halt::UnimplementedRom(addr)),
+        }
+        Ok(CALL_TICKS)
+    }
+
+    /// The libgcc runtime helpers. Integer division by zero, which the C
+    /// standard leaves undefined, answers as the RISC-V `div`/`rem`
+    /// instructions do: an all-ones quotient and the dividend as remainder.
+    /// The overflow-trapping variants (`__addvsi3` and so on) wrap instead
+    /// of aborting.
+    fn rom_libgcc(&mut self, addr: u32) -> Result<u64, Halt> {
+        let (a32, b32) = (self.arg(0), self.arg(1));
+        let (a64, b64) = (self.arg64(0), self.arg64(2));
+        let (fa, fb) = (self.float(0), self.float(1));
+        let (da, db) = (self.double(0), self.double(2));
+        enum R {
+            W(u32),
+            L(u64),
+        }
+        use R::{L, W};
+        let r = match addr {
+            ABSVSI2 => W((a32 as i32).wrapping_abs() as u32),
+            ABSVDI2 => L((a64 as i64).wrapping_abs() as u64),
+            ADDVSI3 => W(a32.wrapping_add(b32)),
+            ADDVDI3 => L(a64.wrapping_add(b64)),
+            SUBVSI3 => W(a32.wrapping_sub(b32)),
+            SUBVDI3 => L(a64.wrapping_sub(b64)),
+            MULSI3 | MULVSI3 => W(a32.wrapping_mul(b32)),
+            MULDI3 | MULVDI3 => L(a64.wrapping_mul(b64)),
+            NEGVSI2 => W(a32.wrapping_neg()),
+            NEGDI2 | NEGVDI2 => L(a64.wrapping_neg()),
+            // A 64-bit value and an int shift count: a0, a1, a2.
+            ASHLDI3 => L(a64.wrapping_shl(self.arg(2))),
+            LSHRDI3 => L(a64.wrapping_shr(self.arg(2))),
+            ASHRDI3 => L((a64 as i64).wrapping_shr(self.arg(2)) as u64),
+            BSWAPSI2 => W(a32.swap_bytes()),
+            BSWAPDI2 => L(a64.swap_bytes()),
+            CLZSI2 => W(a32.leading_zeros()),
+            CLZDI2 => W(a64.leading_zeros()),
+            CTZSI2 => W(a32.trailing_zeros()),
+            CTZDI2 => W(a64.trailing_zeros()),
+            CLRSBSI2 => W((a32 ^ ((a32 as i32 >> 31) as u32)).leading_zeros() - 1),
+            CLRSBDI2 => W((a64 ^ ((a64 as i64 >> 63) as u64)).leading_zeros() - 1),
+            FFSSI2 => W(if a32 == 0 {
+                0
+            } else {
+                a32.trailing_zeros() + 1
+            }),
+            FFSDI2 => W(if a64 == 0 {
+                0
+            } else {
+                a64.trailing_zeros() + 1
+            }),
+            PARITYSI2 => W(a32.count_ones() & 1),
+            POPCOUNTSI2 => W(a32.count_ones()),
+            POPCOUNTDI2 => W(a64.count_ones()),
+            // 0, 1, 2 for less, equal, greater.
+            CMPDI2 => W(((a64 as i64).cmp(&(b64 as i64)) as i32 + 1) as u32),
+            UCMPDI2 => W((a64.cmp(&b64) as i32 + 1) as u32),
+            DIVSI3 => W(match b32 {
+                0 => u32::MAX,
+                _ => (a32 as i32).wrapping_div(b32 as i32) as u32,
+            }),
+            MODSI3 => W(match b32 {
+                0 => a32,
+                _ => (a32 as i32).wrapping_rem(b32 as i32) as u32,
+            }),
+            UDIVSI3 => W(a32.checked_div(b32).unwrap_or(u32::MAX)),
+            UMODSI3 => W(a32.checked_rem(b32).unwrap_or(a32)),
+            DIVDI3 => L(match b64 {
+                0 => u64::MAX,
+                _ => (a64 as i64).wrapping_div(b64 as i64) as u64,
+            }),
+            MODDI3 => L(match b64 {
+                0 => a64,
+                _ => (a64 as i64).wrapping_rem(b64 as i64) as u64,
+            }),
+            UDIVDI3 => L(a64.checked_div(b64).unwrap_or(u64::MAX)),
+            UMODDI3 => L(a64.checked_rem(b64).unwrap_or(a64)),
+            UDIVMODDI4 => {
+                let rem = self.arg(4);
+                if rem != 0 {
+                    let r = a64.checked_rem(b64).unwrap_or(a64);
+                    for (k, word) in [r as u32, (r >> 32) as u32].into_iter().enumerate() {
+                        let at = rem.wrapping_add(4 * k as u32);
+                        self.bus.write(at, Width::Word, word).map_err(|_| {
+                            Halt::RomAccessFault {
+                                function: addr,
+                                addr: at,
+                            }
+                        })?;
+                    }
+                }
+                L(a64.checked_div(b64).unwrap_or(u64::MAX))
+            }
+            GCC_BCMP => {
+                // `int __gcc_bcmp(const void *, const void *, size_t)`: the
+                // difference of the first unequal bytes.
+                let n = self.arg(2);
+                let mut r = 0i32;
+                for k in 0..n {
+                    let x = self.peek8(addr, a32.wrapping_add(k))?;
+                    let y = self.peek8(addr, b32.wrapping_add(k))?;
+                    if x != y {
+                        r = x as i32 - y as i32;
+                        break;
+                    }
+                }
+                self.ret(r as u32);
+                return Ok(CALL_TICKS + n as u64 * 4);
+            }
+            CLEAR_CACHE => W(a32),
+            ADDSF3 => W((fa + fb).to_bits()),
+            SUBSF3 => W((fa - fb).to_bits()),
+            MULSF3 => W((fa * fb).to_bits()),
+            DIVSF3 => W((fa / fb).to_bits()),
+            NEGSF2 => W((-fa).to_bits()),
+            ADDDF3 => L((da + db).to_bits()),
+            SUBDF3 => L((da - db).to_bits()),
+            MULDF3 => L((da * db).to_bits()),
+            DIVDF3 => L((da / db).to_bits()),
+            NEGDF2 => L((-da).to_bits()),
+            EQDF2 | NEDF2 | GEDF2 | GTDF2 | LTDF2 | LEDF2 | UNORDDF2 => {
+                W(compare_df(addr, da, db) as u32)
+            }
+            // The single-precision comparisons answer as the double ones do
+            // on the same values; widening keeps order and NaN.
+            EQSF2 | NESF2 | GESF2 | GTSF2 | LTSF2 | LESF2 | UNORDSF2 => {
+                let which = match addr {
+                    EQSF2 => EQDF2,
+                    NESF2 => NEDF2,
+                    GESF2 => GEDF2,
+                    GTSF2 => GTDF2,
+                    LTSF2 => LTDF2,
+                    LESF2 => LEDF2,
+                    _ => UNORDDF2,
+                };
+                W(compare_df(which, fa as f64, fb as f64) as u32)
+            }
+            EXTENDSFDF2 => L((fa as f64).to_bits()),
+            TRUNCDFSF2 => W((da as f32).to_bits()),
+            FIXSFSI => W(fix_df_si(fa as f64) as u32),
+            FIXDFSI => W(fix_df_si(da) as u32),
+            FIXSFDI => L(fix_df_di(fa as f64) as u64),
+            FIXDFDI => L(fix_df_di(da) as u64),
+            FIXUNSSFSI => W(fixuns_df_si(fa as f64)),
+            FIXUNSDFSI => W(fixuns_df_si(da)),
+            FIXUNSSFDI => L(fixuns_df_di(fa as f64)),
+            // Integer to floating point rounds to nearest, ties to even.
+            FLOATSISF => W((a32 as i32 as f32).to_bits()),
+            FLOATSIDF => L((a32 as i32 as f64).to_bits()),
+            FLOATUNSISF => W((a32 as f32).to_bits()),
+            FLOATUNSIDF => L((a32 as f64).to_bits()),
+            FLOATDISF => W((a64 as i64 as f32).to_bits()),
+            FLOATDIDF => L((a64 as i64 as f64).to_bits()),
+            FLOATUNDISF => W((a64 as f32).to_bits()),
+            FLOATUNDIDF => L((a64 as f64).to_bits()),
+            // A double in a0/a1 and an int in a2; a float in a0 and an int
+            // in a1.
+            POWIDF2 => L(powi(da, self.arg(2) as i32).to_bits()),
+            POWISF2 => W(powi(fa, b32 as i32).to_bits()),
+            _ => return Err(Halt::UnimplementedRom(addr)),
+        };
+        match r {
+            W(v) => self.ret(v),
+            L(v) => self.ret64(v),
         }
         Ok(CALL_TICKS)
     }
@@ -966,7 +1127,7 @@ fn compare_df(which: u32, a: f64, b: f64) -> i32 {
     match which {
         UNORDDF2 => unordered as i32,
         EQDF2 | NEDF2 => (unordered || order != 0) as i32,
-        GTDF2 if unordered => -2,
+        GEDF2 | GTDF2 if unordered => -2,
         LTDF2 | LEDF2 if unordered => 2,
         _ => order,
     }
@@ -985,13 +1146,59 @@ fn fix_df_si(a: f64) -> i32 {
     a as i32
 }
 
-/// `__fixunssfsi`: truncate toward zero; negative values give 0 and values
+/// `__fixdfdi`: as [`fix_df_si`], to 64 bits.
+fn fix_df_di(a: f64) -> i64 {
+    if a.is_nan() {
+        return if a.is_sign_negative() {
+            i64::MIN
+        } else {
+            i64::MAX
+        };
+    }
+    a as i64
+}
+
+/// `__fixunsdfsi`: truncate toward zero; negative values give 0 and values
 /// too large (a positive NaN included) give `u32::MAX`.
-fn fixuns_sf_si(a: f32) -> u32 {
+fn fixuns_df_si(a: f64) -> u32 {
     if a.is_nan() {
         return if a.is_sign_negative() { 0 } else { u32::MAX };
     }
     a as u32
+}
+
+/// `__fixunssfdi`: as [`fixuns_df_si`], to 64 bits.
+fn fixuns_df_di(a: f64) -> u64 {
+    if a.is_nan() {
+        return if a.is_sign_negative() { 0 } else { u64::MAX };
+    }
+    a as u64
+}
+
+/// `__powidf2`/`__powisf2`: libgcc's square-and-multiply loop, step for step,
+/// so the rounding matches (`libgcc2.c`).
+fn powi<T>(x: T, m: i32) -> T
+where
+    T: Copy + std::ops::Mul<Output = T> + std::ops::Div<Output = T> + From<u8>,
+{
+    let mut n = m.unsigned_abs();
+    let mut x = x;
+    let mut y = if n % 2 == 1 { x } else { T::from(1) };
+    loop {
+        n >>= 1;
+        if n == 0 {
+            break;
+        }
+        x = x * x;
+        if n % 2 == 1 {
+            y = y * x;
+        }
+    }
+    if m < 0 {
+        T::from(1) / y
+    } else {
+        y
+    }
 }
 
 #[cfg(test)]
@@ -1476,9 +1683,126 @@ mod tests {
         assert_eq!(fix_df_si(-3e10), i32::MIN);
         assert_eq!(fix_df_si(f64::NAN), i32::MAX);
         assert_eq!(fix_df_si(-f64::NAN), i32::MIN);
-        assert_eq!(fixuns_sf_si(2.9), 2);
-        assert_eq!(fixuns_sf_si(-2.9), 0);
-        assert_eq!(fixuns_sf_si(5e9), u32::MAX);
-        assert_eq!(fixuns_sf_si(f32::NAN), u32::MAX);
+        assert_eq!(fixuns_df_si(2.9), 2);
+        assert_eq!(fixuns_df_si(-2.9), 0);
+        assert_eq!(fixuns_df_si(5e9), u32::MAX);
+        assert_eq!(fixuns_df_si(f64::NAN), u32::MAX);
+        assert_eq!(fix_df_di(-3e10), -30_000_000_000);
+        assert_eq!(fix_df_di(-f64::NAN), i64::MIN);
+        assert_eq!(fixuns_df_di(1e19), 10_000_000_000_000_000_000);
+        assert_eq!(fixuns_df_di(-1.0), 0);
+    }
+
+    /// Two 64-bit arguments as four registers, low words first.
+    fn args64(a: u64, b: u64) -> [u32; 4] {
+        [a as u32, (a >> 32) as u32, b as u32, (b >> 32) as u32]
+    }
+
+    fn result64(soc: &Esp32c3) -> u64 {
+        (soc.hart.x(A0 + 1) as u64) << 32 | soc.hart.x(A0) as u64
+    }
+
+    #[test]
+    fn the_rest_of_the_integer_helpers() {
+        let mut soc = chip();
+        let neg = |v: i32| v as u32;
+        assert_eq!(call(&mut soc, CTZSI2, &[0x0001_0000]), 16);
+        call(&mut soc, CTZDI2, &args64(1 << 40, 0));
+        assert_eq!(soc.hart.x(A0), 40);
+        call(&mut soc, CLZDI2, &args64(1 << 40, 0));
+        assert_eq!(soc.hart.x(A0), 23);
+        assert_eq!(call(&mut soc, CLRSBSI2, &[neg(-1)]), 31);
+        assert_eq!(call(&mut soc, CLRSBSI2, &[1]), 30);
+        assert_eq!(call(&mut soc, POPCOUNTSI2, &[0xF0F0]), 8);
+        assert_eq!(call(&mut soc, PARITYSI2, &[0b111]), 1);
+        assert_eq!(call(&mut soc, BSWAPSI2, &[0x1234_5678]), 0x7856_3412);
+        assert_eq!(call(&mut soc, DIVSI3, &[neg(-7), 2]), neg(-3));
+        assert_eq!(call(&mut soc, MODSI3, &[neg(-7), 2]), neg(-1));
+        assert_eq!(call(&mut soc, DIVSI3, &[5, 0]), u32::MAX);
+        assert_eq!(call(&mut soc, MODSI3, &[5, 0]), 5);
+        assert_eq!(
+            call(&mut soc, DIVSI3, &[neg(i32::MIN), neg(-1)]),
+            neg(i32::MIN)
+        );
+        assert_eq!(call(&mut soc, UDIVSI3, &[7, 2]), 3);
+        assert_eq!(call(&mut soc, UMODSI3, &[7, 2]), 1);
+        assert_eq!(call(&mut soc, MULSI3, &[0x1_0001, 0x1_0001]), 0x2_0001);
+        call(&mut soc, DIVDI3, &args64(-7i64 as u64, 2));
+        assert_eq!(result64(&soc) as i64, -3);
+        call(&mut soc, MODDI3, &args64(-7i64 as u64, 2));
+        assert_eq!(result64(&soc) as i64, -1);
+        call(&mut soc, MULDI3, &args64(1 << 32 | 3, 5));
+        assert_eq!(result64(&soc), 5 << 32 | 15);
+        let a = args64(-256i64 as u64, 0);
+        call(&mut soc, ASHRDI3, &[a[0], a[1], 4]);
+        assert_eq!(result64(&soc) as i64, -16);
+        call(&mut soc, NEGDI2, &args64(5, 0));
+        assert_eq!(result64(&soc) as i64, -5);
+        assert_eq!(call(&mut soc, CMPDI2, &args64(-1i64 as u64, 1)), 0);
+        assert_eq!(call(&mut soc, CMPDI2, &args64(1, 1)), 1);
+        assert_eq!(call(&mut soc, UCMPDI2, &args64(u64::MAX, 1)), 2);
+        let rem = BUF + 0x40;
+        let [a0, a1, b0, b1] = args64(123_456_789_012, 1_000_000);
+        call(&mut soc, UDIVMODDI4, &[a0, a1, b0, b1, rem]);
+        assert_eq!(result64(&soc), 123_456);
+        assert_eq!(soc.bus.read(rem, Width::Word), Ok(789_012));
+        assert_eq!(soc.bus.read(rem + 4, Width::Word), Ok(0));
+        put_str(&mut soc, BUF, b"abcd");
+        put_str(&mut soc, BUF + 8, b"abzd");
+        assert_eq!(call(&mut soc, GCC_BCMP, &[BUF, BUF + 8, 2]), 0);
+        assert_eq!(
+            call(&mut soc, GCC_BCMP, &[BUF, BUF + 8, 4]),
+            neg(-(b'z' as i32 - b'c' as i32))
+        );
+    }
+
+    #[test]
+    fn the_rest_of_the_floating_point_helpers() {
+        let mut soc = chip();
+        let f = |v: f32| v.to_bits();
+        let d = |v: f64| [v.to_bits() as u32, (v.to_bits() >> 32) as u32];
+        let getd = |soc: &Esp32c3| f64::from_bits(result64(soc));
+        assert_eq!(call(&mut soc, ADDSF3, &[f(1.5), f(0.25)]), f(1.75));
+        assert_eq!(call(&mut soc, SUBSF3, &[f(1.5), f(0.25)]), f(1.25));
+        assert_eq!(call(&mut soc, DIVSF3, &[f(1.5), f(0.25)]), f(6.0));
+        assert_eq!(call(&mut soc, NEGSF2, &[f(0.0)]), f(-0.0));
+        let x = d(2.5);
+        call(&mut soc, NEGDF2, &x);
+        assert_eq!(getd(&soc), -2.5);
+        assert_eq!(call(&mut soc, TRUNCDFSF2, &d(0.1)), f(0.1));
+        assert_eq!(call(&mut soc, FLOATSISF, &[(-3i32) as u32]), f(-3.0));
+        call(&mut soc, FLOATDIDF, &args64(-5i64 as u64, 0)[..2]);
+        assert_eq!(getd(&soc), -5.0);
+        // 2^53 + 1 does not fit a double: ties to even.
+        call(&mut soc, FLOATUNDIDF, &args64((1 << 53) + 1, 0)[..2]);
+        assert_eq!(getd(&soc), 9_007_199_254_740_992.0);
+        assert_eq!(
+            call(&mut soc, FLOATUNDISF, &args64(u64::MAX, 0)[..2]),
+            f(18_446_744_073_709_551_615.0)
+        );
+        assert_eq!(call(&mut soc, FIXSFSI, &[f(-2.5)]), (-2i32) as u32);
+        call(&mut soc, FIXDFDI, &d(-1e12));
+        assert_eq!(result64(&soc) as i64, -1_000_000_000_000);
+        assert_eq!(call(&mut soc, FIXUNSDFSI, &d(3.9)), 3);
+        for (a, b) in [(1.0f32, 2.0f32), (2.0, 1.0), (1.0, 1.0), (f32::NAN, 1.0)] {
+            let ge = call(&mut soc, GESF2, &[f(a), f(b)]) as i32 >= 0;
+            assert_eq!(ge, a >= b, "{a} >= {b}");
+            let lt = (call(&mut soc, LTSF2, &[f(a), f(b)]) as i32) < 0;
+            assert_eq!(lt, a < b, "{a} < {b}");
+            let ne = call(&mut soc, NESF2, &[f(a), f(b)]) != 0;
+            assert_eq!(ne, a != b, "{a} != {b}");
+            let unord = call(&mut soc, UNORDSF2, &[f(a), f(b)]) != 0;
+            assert_eq!(unord, a.is_nan() || b.is_nan());
+            let [a0, a1] = d(a as f64);
+            let [b0, b1] = d(b as f64);
+            let ge = call(&mut soc, GEDF2, &[a0, a1, b0, b1]) as i32 >= 0;
+            assert_eq!(ge, a >= b, "{a} >= {b} as doubles");
+        }
+        let [x0, x1] = d(1.1);
+        call(&mut soc, POWIDF2, &[x0, x1, 5]);
+        assert_eq!(getd(&soc), 1.1 * 1.1 * (1.1 * 1.1) * 1.1);
+        call(&mut soc, POWIDF2, &[d(2.0)[0], d(2.0)[1], (-2i32) as u32]);
+        assert_eq!(getd(&soc), 0.25);
+        assert_eq!(call(&mut soc, POWISF2, &[f(3.0), 3]), f(27.0));
     }
 }
