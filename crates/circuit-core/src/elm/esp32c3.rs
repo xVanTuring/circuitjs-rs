@@ -38,7 +38,7 @@
 
 use crate::avr::{b64_decode, b64_encode};
 use crate::draw::{DisplayList, DrawCtx};
-use crate::elm::{Base, Elm, ElmKind, Point};
+use crate::elm::{Base, EditInfo, Elm, ElmKind, Point};
 use crate::esp32c3::{firmware, Esp32c3, PadDrive, DEFAULT_FLASH_SIZE, TICKS_PER_SECOND};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
@@ -635,6 +635,27 @@ impl Elm for Esp32c3Elm {
         );
     }
 
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        // How much firmware time each timestep carries. 800 keeps the chip's
+        // clock in step with the circuit's at the default 5 µs; firmware that
+        // waits a lot (`delay`, a slow bus) wants far more.
+        (n == 0).then(|| {
+            EditInfo::text(
+                "Clock ticks per timestep (160 MHz)",
+                self.ticks_per_step as f64,
+            )
+            .with_dimensionless(true)
+            .with_no_sliders(true)
+        })
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 && ei.value.is_finite() {
+            // A second of firmware per step at most.
+            self.ticks_per_step = (ei.value.round() as i64).clamp(0, TICKS_PER_SECOND as i64);
+        }
+    }
+
     fn load_firmware_bin(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.set_firmware_bin(bytes)
     }
@@ -756,6 +777,29 @@ mod tests {
         assert!(e.has_ground_connection(20), "IO8 is driven");
         assert!(e.has_ground_connection(RST_POST));
         assert!(!e.has_ground_connection(1), "3V3 is passive");
+    }
+
+    #[test]
+    fn ticks_per_step_is_editable_and_saved() {
+        let mut e = Esp32c3Elm::new(0, 0);
+        let mut st = State::default();
+        let mut row = e.edit_info(0).expect("one row");
+        assert_eq!(row.value, 800.0);
+        assert!(e.edit_info(1).is_none());
+        row.value = 80_000.0;
+        e.set_edit_value(0, &row, &mut st);
+        assert!(
+            e.dump().starts_with("226 0 0 144 256 0 80000 -"),
+            "{}",
+            e.dump()
+        );
+        // Out of range values are held to [0, one second].
+        row.value = -5.0;
+        e.set_edit_value(0, &row, &mut st);
+        assert_eq!(e.ticks_per_step, 0);
+        row.value = 1e12;
+        e.set_edit_value(0, &row, &mut st);
+        assert_eq!(e.ticks_per_step, TICKS_PER_SECOND as i64);
     }
 
     #[test]
