@@ -14,9 +14,8 @@
 //! Model choices:
 //! * Peripheral output signals reach a pad through the matrix when their
 //!   peripheral reports them ([`Gpio::set_signal`]): the LEDC outputs so
-//!   far. The UART transmit signals idle high. A pad routed to any other
-//!   signal does not drive (open-drain buses idle high through their
-//!   pull-ups, which is what I²C expects).
+//!   far. The UART transmit signals and the I²C lines sit at their idle
+//!   high level. A pad routed to any other signal does not drive.
 //! * A pad with `PAD_DRIVER` set is open-drain: it drives low and releases
 //!   instead of driving high.
 //! * A pad left in another IO MUX function (the UART0 pads out of reset)
@@ -67,6 +66,11 @@ const SIG_U0TXD: u32 = 6;
 const SIG_U1TXD: u32 = 9;
 /// `LEDC_LS_SIG_OUT0_IDX`..`LEDC_LS_SIG_OUT5_IDX`.
 const SIG_LEDC: std::ops::RangeInclusive<u32> = 45..=50;
+/// `I2CEXT0_SCL_OUT_IDX`, `I2CEXT0_SDA_OUT_IDX`: the bytes travel on the
+/// circuit's transaction-level bus ([`crate::i2c`]), so the lines stay at
+/// their idle level, which an open-drain pad shows as its pull-up.
+const SIG_I2C_SCL: u32 = 53;
+const SIG_I2C_SDA: u32 = 54;
 /// `GPIO_PINn_PAD_DRIVER`: open-drain.
 const PAD_DRIVER: u32 = 1 << 2;
 const OUT_INV_SEL: u32 = 1 << 8;
@@ -156,7 +160,7 @@ impl Default for Gpio {
             pads,
             io_mux_date: 0x0200_6050,
             levels: 0,
-            signals: 0,
+            signals: 1 << SIG_I2C_SCL | 1 << SIG_I2C_SDA,
             drive: [PadDrive::Released; PADS],
             changes: Vec::new(),
         };
@@ -186,7 +190,9 @@ impl Gpio {
         let level = match signal {
             SIG_GPIO_OUT => self.out >> n & 1 != 0,
             SIG_U0TXD | SIG_U1TXD => true,
-            s if SIG_LEDC.contains(&s) => self.signals >> s & 1 != 0,
+            s if SIG_LEDC.contains(&s) || s == SIG_I2C_SCL || s == SIG_I2C_SDA => {
+                self.signals >> s & 1 != 0
+            }
             _ => return pull,
         };
         let level = level ^ (cfg & OUT_INV_SEL != 0);
@@ -206,6 +212,13 @@ impl Gpio {
             (true, false) => PadDrive::Low,
             (false, _) => pull,
         }
+    }
+
+    /// The lowest pad in the GPIO function whose output is `signal`.
+    pub fn pad_for_signal(&self, signal: u32) -> Option<usize> {
+        (0..PADS).find(|&n| {
+            self.out_sel[n] & 0xFF == signal && (self.pads[n] >> MCU_SEL_SHIFT) & 7 == PIN_FUNC_GPIO
+        })
     }
 
     /// A peripheral's output signal `signal` changed to `level` at `tick`.

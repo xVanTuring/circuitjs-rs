@@ -1,0 +1,42 @@
+// I2C on the ESP32-C3 with Wire (SDA GPIO8, SCL GPIO9, the core's
+// defaults): a bus scan, a PCF8574-backed HD44780 display driven with the
+// port bytes LiquidCrystal_I2C sends for init(), backlight() and
+// print("Hi"), and a read back from the expander.
+#include <Wire.h>
+
+const uint8_t LCD = 0x27;
+
+const uint8_t TABLE[] = {
+  0x30, 0x34, 0x30, 0x30, 0x34, 0x30, 0x30, 0x34, 0x30, 0x20, 0x24, 0x20,
+  0x20, 0x24, 0x20, 0x80, 0x84, 0x80,  // function set 0x28
+  0x00, 0x04, 0x00, 0xC0, 0xC4, 0xC0,  // display on 0x0C
+  0x00, 0x04, 0x00, 0x10, 0x14, 0x10,  // clear 0x01
+  0x00, 0x04, 0x00, 0x60, 0x64, 0x60,  // entry mode 0x06
+  0x08,                                // backlight on
+  0x49, 0x4D, 0x49, 0x89, 0x8D, 0x89,  // 'H'
+  0x69, 0x6D, 0x69, 0x99, 0x9D, 0x99,  // 'i'
+};
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  Serial.print("found:");
+  for (uint8_t a = 1; a < 127; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf(" %02x", a);
+    }
+  }
+  Serial.println();
+  for (uint8_t b : TABLE) {
+    Wire.beginTransmission(LCD);
+    Wire.write(b);
+    Wire.endTransmission();
+  }
+  uint8_t got = Wire.requestFrom(LCD, (uint8_t)1);
+  Serial.printf("got=%u port=%02x\n", got, got ? Wire.read() : 0);
+}
+
+void loop() {
+  delay(1000);
+}

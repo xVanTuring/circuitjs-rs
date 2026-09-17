@@ -41,6 +41,7 @@ pub mod firmware;
 mod flash;
 pub mod flash_chip;
 pub mod gpio;
+pub mod i2c;
 pub mod image;
 pub mod intc;
 pub mod ledc;
@@ -179,6 +180,7 @@ pub struct SocBus {
     pub saradc: SarAdc,
     pub efuse: efuse::Efuse,
     pub ledc: ledc::Ledc,
+    pub i2c: i2c::I2c,
     /// Microvolts on GPIO0..GPIO5, the pads the ADC can sample.
     pad_microvolts: [i32; 6],
     /// The earliest tick at which some peripheral has something to do
@@ -259,6 +261,7 @@ impl SocBus {
             saradc: SarAdc::default(),
             efuse: efuse::Efuse::default(),
             ledc: ledc::Ledc::default(),
+            i2c: i2c::I2c::default(),
             pad_microvolts: [0; 6],
             next_event: u64::MAX,
             reset_request: None,
@@ -337,6 +340,7 @@ impl SocBus {
         }
         self.ledc.update(now);
         self.route_signals();
+        self.i2c.update(now);
         let sent = self.uart[0].take_sent();
         self.console.extend_from_slice(&sent);
         self.sync_interrupts();
@@ -366,6 +370,7 @@ impl SocBus {
         self.intc.set_source(intc::SRC_GPIO, self.gpio.irq());
         self.intc.set_source(intc::SRC_APB_ADC, self.saradc.irq());
         self.intc.set_source(intc::SRC_LEDC, self.ledc.irq());
+        self.intc.set_source(intc::SRC_I2C_EXT0, self.i2c.irq());
         let [c0, c1, c2] = self.systimer.irq();
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
@@ -378,10 +383,12 @@ impl SocBus {
         let uarts = self.uart.iter().map(|u| u.next_event());
         let systimer = std::iter::once(self.systimer.next_event(now));
         let ledc = std::iter::once(self.ledc.next_event(now));
+        let i2c = std::iter::once(self.i2c.next_event());
         self.next_event = timers
             .chain(uarts)
             .chain(systimer)
             .chain(ledc)
+            .chain(i2c)
             .min()
             .unwrap_or(u64::MAX);
     }
@@ -405,6 +412,7 @@ impl SocBus {
             usj::BASE => self.usj.read(off),
             saradc::BASE => self.saradc.read(off),
             ledc::BASE => self.ledc.read(off, now),
+            i2c::BASE => self.i2c.read(off),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
@@ -454,6 +462,7 @@ impl SocBus {
                 self.saradc.write(off, v, &self.pad_microvolts, grounded)
             }
             ledc::BASE => self.ledc.write(off, v, now),
+            i2c::BASE => self.i2c.write(off, v, now),
             spi_mem::SPI0_BASE => {
                 self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
             }
@@ -677,8 +686,10 @@ impl Esp32c3 {
         // survive, as its contents do.
         self.bus.flash_chip = old.flash_chip;
         self.bus.console = old.console;
-        // So are the voltages the circuit puts on the pads.
+        // The circuit outside survives too: the voltages on the pads, and
+        // what is wired to the I²C pads.
         self.bus.pad_microvolts = old.pad_microvolts;
+        self.bus.i2c.carry_over(old.i2c);
         if retain_rtc {
             self.bus.rtc_ram = old.rtc_ram;
             self.bus.rtc.retain_from(&old.rtc);
@@ -779,6 +790,25 @@ impl Esp32c3 {
     pub fn set_pad_levels(&mut self, levels: u32) {
         self.bus.gpio.set_levels(levels);
         self.bus.service();
+    }
+
+    /// What the circuit has wired to the I²C controller's pads, for the
+    /// coming run.
+    pub fn set_i2c_bus(&mut self, bus: crate::i2c::I2cSnapshot) {
+        self.bus.i2c.set_bus(bus);
+    }
+
+    /// What the I²C controller put on the bus since the last call.
+    pub fn take_i2c_traffic(&mut self) -> Vec<crate::i2c::I2cEvent> {
+        self.bus.i2c.take_traffic()
+    }
+
+    /// The pads the GPIO matrix routes the I²C controller's SDA and SCL to,
+    /// when it routes both.
+    pub fn i2c_pads(&self) -> Option<(usize, usize)> {
+        let sda = self.bus.gpio.pad_for_signal(i2c::SIG_SDA)?;
+        let scl = self.bus.gpio.pad_for_signal(i2c::SIG_SCL)?;
+        Some((sda, scl))
     }
 
     /// Present the voltages on GPIO0..GPIO5 to the ADC. They are rounded to

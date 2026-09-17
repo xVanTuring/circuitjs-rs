@@ -25,6 +25,9 @@
 //!   does not power anything.
 //! * UART0 (the TX/RX pins) is the serial console, at the byte level: its
 //!   bytes go to the host, not onto the TX pin as a waveform.
+//! * The I²C controller talks to the devices wired to its SDA and SCL pads
+//!   through the circuit's transaction-level bus ([`crate::i2c`]), as the
+//!   Uno's TWI does; the two pads themselves stay at their pull-ups.
 //!
 //! The firmware travels in the circuit file as one base64 token holding the
 //! packed flash image ([`crate::esp32c3::firmware::pack`]).
@@ -223,6 +226,12 @@ impl Esp32c3Elm {
 
     fn post_volts(&self, p: usize) -> f64 {
         self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+
+    /// The circuit node behind GPIO`pad`, when a header post carries it.
+    fn pad_node(&self, pad: usize) -> Option<crate::elm::NodeRef> {
+        let &(_, post) = GPIO_POSTS.iter().find(|&&(gpio, _)| gpio == pad)?;
+        self.base.nodes.get(post).copied()
     }
 
     /// Hand each watched header GPIO its trace from `from` to `to`.
@@ -442,8 +451,23 @@ impl Elm for Esp32c3Elm {
             self.power_on();
             self.soc.set_pad_levels(self.levels);
         }
+        // The two-wire bus, as the Uno does it: a picture of what is wired to
+        // the I²C pads before the chip runs, its traffic to those same
+        // devices afterwards. Until the sketch routes the controller to
+        // pads, the Arduino core's defaults are assumed (SDA IO8, SCL IO9),
+        // so a Wire.begin() and a first transfer inside one step still find
+        // the bus.
+        let (sda_pad, scl_pad) = self.soc.i2c_pads().unwrap_or((8, 9));
+        let bus_nodes = self.pad_node(sda_pad).zip(self.pad_node(scl_pad));
+        if let Some((sda, scl)) = bus_nodes {
+            self.soc.set_i2c_bus(st.i2c.snapshot(sda, scl));
+        }
         if self.firmware_loaded() && !held && self.ticks_per_step > 0 {
             self.soc.run(self.ticks_per_step as u64);
+        }
+        let traffic = self.soc.take_i2c_traffic();
+        if let Some((sda, scl)) = bus_nodes {
+            st.i2c.deliver(sda, scl, &traffic);
         }
         let to = self.soc.bus.now;
         self.publish_pin_traces(st, from, to);

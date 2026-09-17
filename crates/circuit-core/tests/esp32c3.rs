@@ -369,6 +369,83 @@ fn the_board_reads_a_divider_on_io2() {
     assert!((1630..=1660).contains(&mv), "{reading}");
 }
 
+/// `fixtures/esp32c3/i2c.ino.txt`, built the same way: `Wire` on the core's
+/// default pins scans the bus, sends a PCF8574-backed display the bytes
+/// `LiquidCrystal_I2C` sends for `init(); backlight(); print("Hi")`, and
+/// reads the expander's port back.
+const I2C: &[u8] = include_bytes!("fixtures/esp32c3/i2c.bin");
+
+/// The board at (0, 0) and an LCD1602 I²C module (address 0x27) anchored at
+/// (400, 48), whose GND, VCC, SDA and SCL posts sit at x = 400 on rows 64,
+/// 80, 96 and 112. SDA is IO8, (144, 96), straight across. SCL is IO9,
+/// (144, 80), which is above SDA on the board and below it on the module,
+/// so its wire dips under the SDA wire (crossing wires do not connect). The
+/// module has its own 5 V rail.
+fn board_and_lcd(bus: bool) -> String {
+    let mut parts = vec![
+        board_line(I2C),
+        "218 400 48 662 134 0 39".to_string(),
+        wire((400, 80), (320, 80)),
+        "R 320 80 320 48 0 0 40 5 0 0 0.5".to_string(),
+        wire((400, 64), (256, 64)),
+        gnd((256, 64)),
+    ];
+    if bus {
+        parts.extend([
+            wire((144, 96), (400, 96)),
+            wire((144, 80), (224, 80)),
+            wire((224, 80), (224, 128)),
+            wire((224, 128), (380, 128)),
+            wire((380, 128), (380, 112)),
+            wire((380, 112), (400, 112)),
+        ]);
+    }
+    join(&parts)
+}
+
+/// The LCD's two lines, from its info panel.
+fn panel(c: &Circuit, elm: usize) -> Vec<String> {
+    let mut info = vec![String::new(); 8];
+    c.sim.elms[elm].get_info(&mut info);
+    vec![
+        info[3]
+            .trim_matches(|ch| ch == '[' || ch == ']')
+            .to_string(),
+        info[4]
+            .trim_matches(|ch| ch == '[' || ch == ']')
+            .to_string(),
+    ]
+}
+
+#[test]
+fn wire_finds_the_display_and_prints_on_it() {
+    let mut c = Circuit::new(&board_and_lcd(true));
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+    // 400 ms of firmware: boot, 126 probes and 49 one-byte transfers at
+    // 100 kHz (about 20 SCL periods, 0.2 ms, each), and the read.
+    c.run(800);
+    c.assert_clean();
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    // The expander reads back as its port, which the display holds at the
+    // last byte written; the bus hands a read the value from the step
+    // before, which by then is that same byte.
+    assert_eq!(out, "found: 27\r\ngot=1 port=99\n");
+    assert_eq!(panel(&c, lcd), vec!["Hi              ", "                "]);
+}
+
+#[test]
+fn with_the_bus_unwired_wire_finds_nothing() {
+    let mut c = Circuit::new(&board_and_lcd(false));
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+    c.run(800);
+    c.assert_clean();
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert_eq!(out, "found:\r\ngot=0 port=00\n");
+    assert_eq!(panel(&c, lcd), vec!["                ", "                "]);
+}
+
 #[test]
 fn holding_rst_low_stops_the_board() {
     // RST is J1 pin 7: (0, 112). A 1 Ω resistor to ground holds it low.
