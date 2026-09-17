@@ -94,17 +94,6 @@ fn drive(c: &mut Circuit, addr: u8, events: &[I2cEvent]) {
     c.run(1);
 }
 
-/// What the panel shows, as two 16-character lines.
-fn panel(c: &Circuit, elm: usize) -> Vec<String> {
-    let mut info = vec![String::new(); 8];
-    c.sim.elms[elm].get_info(&mut info);
-    // `get_info` puts the two lines in rows 3 and 4, bracketed.
-    vec![
-        info[3].trim_matches(|ch| ch == '[' || ch == ']').to_string(),
-        info[4].trim_matches(|ch| ch == '[' || ch == ']').to_string(),
-    ]
-}
-
 #[test]
 fn a_powered_module_shows_what_the_bus_told_it_to() {
     let mut c = Circuit::new(&format!("{LCD}{SUPPLY}{BUS}"));

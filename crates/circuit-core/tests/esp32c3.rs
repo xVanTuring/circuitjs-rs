@@ -196,10 +196,12 @@ fn the_analog_sketch_reads_volts_and_writes_pwm() {
     // The fuses: revision v0.4, and the MAC 02:C3:00:00:00:01, which
     // getEfuseMac() packs into an integer first byte lowest.
     let first = console_after(&mut soc, 60);
-    // 1.8 V of the 2.5 V range at 12 dB is 2948 of 4095. ESP-IDF turns that
-    // into millivolts with the eFuse reference point, which matches the
-    // model's line exactly, then subtracts its own curve correction for the
-    // chip's non-linearity (14 mV here), which the model does not have.
+    // 1.8 V of the 2.5 V range at 12 dB is round(1800 / 2500 * 4095) = 2948.
+    // ESP-IDF turns that into millivolts with the eFuse reference point —
+    // 2948 * floor(65536 * 1370 / 2244) >> 16 = 1799, the model's own line —
+    // then subtracts its curve correction for the chip's non-linearity, which
+    // the model does not have: the atten-3 polynomial from
+    // `curve_fitting_coefficients.c` gives 13 mV at 1799 mV. 1799 - 13 = 1786.
     assert_eq!(first, "ESP32-C3 rev 4 mac 01000000c302\nraw=2948 mv=1786\n");
 
     // analogWrite(3, 64): 1 kHz from the 40 MHz crystal, 64/256 high.
@@ -225,7 +227,8 @@ fn the_analog_sketch_reads_volts_and_writes_pwm() {
         "full duty holds the pad high"
     );
 
-    // Low in the range the correction goes the other way: 6 mV up.
+    // 0.5 V: round(500 / 2500 * 4095) = 819, which the line puts at 500 mV;
+    // low in the range the correction is -6 mV, so it reads 506.
     soc.set_pad_voltages([0.0, 0.0, 0.5, 0.0, 0.0, 0.0]);
     let low = console_after(&mut soc, 100);
     assert_eq!(low, "raw=819 mv=506\n");
@@ -363,10 +366,9 @@ fn the_board_reads_a_divider_on_io2() {
         .find(|l| l.starts_with("raw="))
         .unwrap_or_else(|| panic!("no reading in {out:?}"));
     // The released pad loads the divider with 100 MΩ: 1.64992 V, which is
-    // 2702.6 of 4095 over 2.5 V.
-    assert!(reading.starts_with("raw=2703 mv="), "{reading}");
-    let mv: i32 = reading["raw=2703 mv=".len()..].parse().unwrap();
-    assert!((1630..=1660).contains(&mv), "{reading}");
+    // 2702.6 of 4095 over 2.5 V. ESP-IDF's line puts 2703 at 1650 mV and its
+    // correction there is 10 mV (see the analog sketch test).
+    assert_eq!(reading, "raw=2703 mv=1640");
 }
 
 /// `fixtures/esp32c3/i2c.ino.txt`, built the same way: `Wire` on the core's
@@ -401,20 +403,6 @@ fn board_and_lcd(bus: bool) -> String {
         ]);
     }
     join(&parts)
-}
-
-/// The LCD's two lines, from its info panel.
-fn panel(c: &Circuit, elm: usize) -> Vec<String> {
-    let mut info = vec![String::new(); 8];
-    c.sim.elms[elm].get_info(&mut info);
-    vec![
-        info[3]
-            .trim_matches(|ch| ch == '[' || ch == ']')
-            .to_string(),
-        info[4]
-            .trim_matches(|ch| ch == '[' || ch == ']')
-            .to_string(),
-    ]
 }
 
 #[test]

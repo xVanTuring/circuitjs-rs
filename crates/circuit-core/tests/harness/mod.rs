@@ -487,6 +487,18 @@ pub fn steps(c: &mut Circuit, n: u32) {
     c.run(n);
 }
 
+/// What a 16×2 character LCD element shows, as two 16-character lines.
+/// Shared by the display tests and the boards that drive one.
+pub fn panel(c: &Circuit, elm: usize) -> Vec<String> {
+    let mut info = vec![String::new(); 8];
+    c.sim.elms[elm].get_info(&mut info);
+    // `get_info` puts the two lines in rows 3 and 4, bracketed.
+    vec![
+        info[3].trim_matches(|ch| ch == '[' || ch == ']').to_string(),
+        info[4].trim_matches(|ch| ch == '[' || ch == ']').to_string(),
+    ]
+}
+
 /// The hand-built circuits shared by `composition.rs` and `invariants.rs`.
 ///
 /// `composition.rs` checks their physics; `invariants.rs` uses the same texts
