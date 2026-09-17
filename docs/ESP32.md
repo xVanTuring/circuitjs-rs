@@ -267,6 +267,37 @@ arduino-cli compile -b esp32:esp32:esp32c3 \
 网页里上传：两种文件都接受。应用镜像会被放到 0x10000，并配上与 `arduino-cli` 默认分区表逐字节相同的分区表
 （MD5 行也对得上）。电路文件里存的是用到的 4 KiB 扇区打包后的 URL 安全 base64，没写过的 flash 不占地方。
 
+### 菜单里的示例电路
+
+`assets/esp32/` 是本仓库自己的 ESP32-C3 示例，菜单"电路 → ESP32"里打开，不需要装工具链：
+
+```
+assets/esp32/button-lcd.ino     草图（唯一的事实来源）
+assets/esp32/board-lcd.txt      它运行的电路板：板子元件（固件处留 "-"）+ IO2 上的 LED + IO4 上的按钮 + IO7/IO6 上的 LCD1602 I2C
+assets/esp32/button-lcd.txt     生成物：固件拼进板子那一行 —— 提交进仓库（约 440 KB，大部分是固件）
+```
+
+改了草图或电路板之后重新生成（需要 ESP32 核心和 `LiquidCrystal_I2C@2.0.0` 库，由使用者自己安装）：
+
+```bash
+node scripts/build-esp32-examples.mjs            # 写
+node scripts/build-esp32-examples.mjs --check    # 只比对
+```
+
+它和 `build-arduino-examples.mjs` 分开，检查 AVR 例子不需要 ESP32 工具链。ESP32 的构建不能逐字节重复：
+Arduino 核心的启动报告嵌了 `__DATE__`/`__TIME__`（脚本用 `SOURCE_DATE_EPOCH=0` 固定成 1970 年），镜像里还有
+ELF 文件的 SHA-256（ELF 记录了临时构建目录），所以 `--check` 比较时忽略 ELF 哈希与镜像末尾的校验和、摘要。
+
+新增一个例子要动四处：生成脚本的 `SKETCHES`/`BOARDS`、`scripts/sync-assets.mjs` 的 `EXAMPLE_SETS`（菜单名）、
+`web-next/src/lib/circuit-zh.ts` 的中文名与说明、`crates/circuit-core/tests/esp32c3_examples.rs` 的行为测试。
+
+这个例子有两处设计取舍，都是真实硬件的约束：
+- **I²C 不用默认的 IO8/IO9**：板载 RGB LED 在 GPIO8 上，第一次 `rgbLedWrite` 会把 GPIO8 交给 RMT，I²C 就丢了数据线
+  （起初按默认引脚做，LCD 在 `setup()` 里能写、进入 `loop()` 后再也写不进去）。所以草图先 `Wire.begin(7, 6)`，
+  库里随后的 `Wire.begin()` 看到总线已启动就不再改引脚。
+- **每步 640 000 个时钟周期（4 ms 固件时间）**，和 Uno 的 LCD 例子相当：前端默认速度每秒约 165 步，
+  `lcd.init()` 的约 1 秒等待在 2 秒内过完。一次鼠标点击可能只按住一个时间步，所以 `loop()` 每 1 ms 查一次按钮。
+
 ---
 
 ## 6. 文件地图

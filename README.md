@@ -301,6 +301,12 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   `LED_BUILTIN` the on-board WS2812 on GPIO8, so even the stock Blink example
   goes through RMT. The board decodes GPIO8's own pulses with the WS2812B's
   timing and paints the colour it latched.
+- **One example ships in the Circuits menu** (`ESP32` group,
+  `assets/esp32/`, built by `scripts/build-esp32-examples.mjs`): a push button
+  toggles an LED and counts on an I²C LCD while the RGB LED changes colour, so
+  the board can be tried without the ESP32 toolchain. Its LCD is on IO7/IO6,
+  not the core's default IO8/IO9: GPIO8 is the RGB LED, and driving the LED
+  takes the pin away from the bus, on the bench as here.
 - **Not modelled**: Wi-Fi and Bluetooth (no radio, PHY or stack ROM functions),
   the USB Serial/JTAG port as a console (build with "USB CDC On Boot" disabled,
   which is the DevKitM-1's default — its `Serial` is UART0 through the on-board
@@ -335,6 +341,7 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `crates/circuit-core/tests/` | the test suite, including the shared harness |
 | `assets/arduino/` | the shipped Arduino examples: each sketch, the board it runs in (`board.txt`), and the circuit the generator writes beside them |
 | `scripts/build-arduino-examples.mjs` | compiles those sketches and splices the firmware into the board |
+| `assets/esp32/`, `scripts/build-esp32-examples.mjs` | the shipped ESP32-C3 example (a button, an LED, an I²C LCD and the on-board RGB LED) and its generator |
 | `scripts/sync-assets.mjs` | copies the reference's circuits *and* the examples into each front-end's `public/`, and builds the menu |
 | `web/src/renderer.ts` | Canvas2D replayer for the display list |
 | `web/src/serial-console.ts` | the reference front-end's serial console panel |
