@@ -1818,7 +1818,7 @@ p 48 32 48 48 1 0 0
     #[test]
     fn an_esp32c3_takes_a_bin_upload_and_prints_to_the_host() {
         // An empty board at half a millisecond of firmware per step.
-        let mut s = session("226 0 0 144 256 0 80000 -\n");
+        let mut s = session("231 0 0 144 256 0 80000 -\n");
         s.set_running(true);
         let i = (0..s.element_count())
             .find(|&i| s.sim.elms[i].kind() == ElmKind::Esp32c3DevKit)

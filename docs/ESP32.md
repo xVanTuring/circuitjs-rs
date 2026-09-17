@@ -55,7 +55,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | ROM | `esp32c3/rom.rs`、`esp32c3/md5.rs` | 用 Rust 按地址实现 ROM 函数（136 个入口），不加载乐鑫的 ROM 镜像 |
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
-| 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
+| 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **231**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
 | 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 20 个：9 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗 / 周期计数器 / USB CDC 串口）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板、控制台切到 USB） |
 | fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` / `cycles` / `usb_cdc` 九个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |

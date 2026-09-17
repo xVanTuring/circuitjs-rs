@@ -144,7 +144,7 @@ function u32(v) {
  * build directory, so its hash differs between runs.
  */
 function comparableImage(circuitText) {
-  const line = circuitText.split('\n').find((l) => l.startsWith('226 '));
+  const line = circuitText.split('\n').find((l) => l.startsWith('231 '));
   if (line === undefined) return null;
   const packed = Buffer.from(line.split(' ').at(-1).replaceAll('-', '+').replaceAll('_', '/'), 'base64');
   if (!packed.subarray(0, 4).equals(PACK_TAG)) return null;
@@ -178,8 +178,8 @@ function circuit(name, token) {
   const boardName = BOARDS[name];
   const board = fs.readFileSync(path.join(assets, boardName), 'utf8');
   const lines = board.split('\n');
-  const at = lines.findIndex((l) => l.startsWith('226 '));
-  if (at < 0) fail(`${boardName} has no ESP32-C3 board line (one starting with "226 ")`);
+  const at = lines.findIndex((l) => l.startsWith('231 '));
+  if (at < 0) fail(`${boardName} has no ESP32-C3 board line (one starting with "231 ")`);
   const fields = lines[at].split(' ');
   if (fields.at(-1) !== '-') fail(`${boardName}'s board line should end with "-" where the firmware goes`);
   fields[fields.length - 1] = token;

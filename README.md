@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), and an ESP32-C3-DevKitM-1 (`226`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), and an ESP32-C3-DevKitM-1 (`231`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1030+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 70 in `circuit-wasm` |
@@ -263,7 +263,7 @@ maps it with the Servo library's 544–2400 µs defaults, and **parallel LCD
 a strobe of about a microsecond, in 4-bit or 8-bit wiring. Driven by anything
 other than a board they read their pins as voltages, as any other part does.
 
-The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `226`), which
+The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `231`), which
 runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes
 (Arduino-ESP32 3.3.11, ESP-IDF 5.5.5) — FreeRTOS, the ESP-IDF drivers and all —
 on an RV32IMC core (`rv32/`) inside a model of the chip (`esp32c3/`). The

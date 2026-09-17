@@ -1072,7 +1072,7 @@ async function main() {
   // ~400 timesteps; run 600.
   const espCircuit =
     '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' +
-    '226 0 0 144 256 0 80000 -\n';
+    '231 0 0 144 256 0 80000 -\n';
   await page.evaluate((text) => window.__sim.loadText(text, 'esp32-serial'), espCircuit);
   // The Uno's panel is still up from the section above, in the same slot (one
   // element each), so wait for the panel to name the new board rather than for

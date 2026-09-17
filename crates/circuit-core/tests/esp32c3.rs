@@ -468,7 +468,7 @@ fn blink_circuit() -> Circuit {
 #[test]
 fn an_empty_board_sits_quietly_in_a_circuit() {
     let body = format!(
-        "226 0 0 144 256 0 800 -\n{}\n{}\n",
+        "231 0 0 144 256 0 800 -\n{}\n{}\n",
         res(IO8, (176, 96), 10_000.0),
         gnd((176, 96))
     );

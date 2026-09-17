@@ -50,7 +50,7 @@ use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
 use crate::sim::State;
 
 /// The first type code after the Uno's family (217–225).
-pub const ESP32C3_DEVKIT_DUMP_TYPE: i32 = 226;
+pub const ESP32C3_DEVKIT_DUMP_TYPE: i32 = 231;
 pub const CLASS_NAME: &str = "Esp32c3DevKitElm";
 
 pub const POST_COUNT: usize = 30;
@@ -801,7 +801,7 @@ mod tests {
         row.value = 80_000.0;
         e.set_edit_value(0, &row, &mut st);
         assert!(
-            e.dump().starts_with("226 0 0 144 256 0 80000 -"),
+            e.dump().starts_with("231 0 0 144 256 0 80000 -"),
             "{}",
             e.dump()
         );
@@ -818,7 +818,7 @@ mod tests {
     fn an_empty_board_dumps_as_a_fixed_point() {
         let e = Esp32c3Elm::new(32, 48);
         let line = e.dump();
-        assert!(line.starts_with("226 32 48 176 304 0 800 -"), "{line}");
+        assert!(line.starts_with("231 32 48 176 304 0 800 -"), "{line}");
         let parts: Vec<&str> = line.splitn(7, ' ').collect();
         let mut t = Tokens::new(parts[6]);
         let e2 = Esp32c3Elm::undump(32, 48, 176, 304, 0, &mut t).unwrap();
