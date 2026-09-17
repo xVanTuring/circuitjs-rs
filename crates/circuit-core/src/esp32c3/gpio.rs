@@ -12,10 +12,13 @@
 //! `GPIO_IN` while `FUN_IE` is set; `FUN_PU`/`FUN_PD` add weak pulls.
 //!
 //! Model choices:
-//! * Peripheral signals other than the plain GPIO output have no model yet,
-//!   so a pad routed to one does not drive (open-drain buses idle high
-//!   through their pull-ups, which is what I²C expects), except the UART
-//!   transmit signals, which idle high.
+//! * Peripheral output signals reach a pad through the matrix when their
+//!   peripheral reports them ([`Gpio::set_signal`]): the LEDC outputs so
+//!   far. The UART transmit signals idle high. A pad routed to any other
+//!   signal does not drive (open-drain buses idle high through their
+//!   pull-ups, which is what I²C expects).
+//! * A pad with `PAD_DRIVER` set is open-drain: it drives low and releases
+//!   instead of driving high.
 //! * A pad left in another IO MUX function (the UART0 pads out of reset)
 //!   behaves as that function at rest: U0TXD drives high, the rest release.
 //! * Out of reset every pad is a GPIO input (`FUN_IE`, drive strength 2)
@@ -62,6 +65,10 @@ pub const SIG_GPIO_OUT: u32 = 128;
 /// `U0TXD_OUT_IDX`, `U1TXD_OUT_IDX`.
 const SIG_U0TXD: u32 = 6;
 const SIG_U1TXD: u32 = 9;
+/// `LEDC_LS_SIG_OUT0_IDX`..`LEDC_LS_SIG_OUT5_IDX`.
+const SIG_LEDC: std::ops::RangeInclusive<u32> = 45..=50;
+/// `GPIO_PINn_PAD_DRIVER`: open-drain.
+const PAD_DRIVER: u32 = 1 << 2;
 const OUT_INV_SEL: u32 = 1 << 8;
 const OEN_SEL: u32 = 1 << 9;
 const OEN_INV_SEL: u32 = 1 << 10;
@@ -117,6 +124,8 @@ pub struct Gpio {
     io_mux_date: u32,
     /// The levels the outside world presents, one bit per pad.
     levels: u32,
+    /// Peripheral output signal levels, by matrix signal number.
+    signals: u128,
     /// What each pad drives, as last logged.
     drive: [PadDrive; PADS],
     changes: Vec<PadChange>,
@@ -147,6 +156,7 @@ impl Default for Gpio {
             pads,
             io_mux_date: 0x0200_6050,
             levels: 0,
+            signals: 0,
             drive: [PadDrive::Released; PADS],
             changes: Vec::new(),
         };
@@ -176,21 +186,36 @@ impl Gpio {
         let level = match signal {
             SIG_GPIO_OUT => self.out >> n & 1 != 0,
             SIG_U0TXD | SIG_U1TXD => true,
+            s if SIG_LEDC.contains(&s) => self.signals >> s & 1 != 0,
             _ => return pull,
         };
         let level = level ^ (cfg & OUT_INV_SEL != 0);
         // For the plain GPIO signal, and whenever OEN_SEL forces it, the
-        // enable is the GPIO_ENABLE bit; a UART's own enable is always on.
+        // enable is the GPIO_ENABLE bit; a peripheral's own enable is
+        // always on.
         let mut enabled = if signal == SIG_GPIO_OUT || cfg & OEN_SEL != 0 {
             self.enable >> n & 1 != 0
         } else {
             true
         };
         enabled ^= cfg & OEN_INV_SEL != 0;
+        let open_drain = self.pin[n] & PAD_DRIVER != 0;
         match (enabled, level) {
+            (true, true) if open_drain => pull,
             (true, true) => PadDrive::High,
             (true, false) => PadDrive::Low,
             (false, _) => pull,
+        }
+    }
+
+    /// A peripheral's output signal `signal` changed to `level` at `tick`.
+    pub fn set_signal(&mut self, signal: u32, level: bool, tick: u64) {
+        if signal >= 128 || (self.signals >> signal & 1 != 0) == level {
+            return;
+        }
+        self.signals ^= 1 << signal;
+        if self.out_sel.iter().any(|&cfg| cfg & 0xFF == signal) {
+            self.note_drives(tick);
         }
     }
 
@@ -443,6 +468,34 @@ mod tests {
             0,
         );
         assert_eq!(g.drive(3), PadDrive::Released, "enable inverted off");
+    }
+
+    #[test]
+    fn a_peripheral_signal_drives_the_pad_it_is_routed_to() {
+        let mut g = Gpio::default();
+        output(&mut g, 3);
+        assert_eq!(g.take_changes().len(), 1, "GPIO3 starts driving low");
+        g.set_signal(45, true, 10);
+        assert!(g.take_changes().is_empty(), "nothing routed yet");
+        g.write_gpio(FUNC0_OUT_SEL_CFG + 12, 45, 20);
+        assert_eq!(g.drive(3), PadDrive::High);
+        g.set_signal(45, false, 30);
+        g.set_signal(45, false, 35);
+        let changes: Vec<(u64, PadDrive)> =
+            g.take_changes().iter().map(|c| (c.tick, c.drive)).collect();
+        assert_eq!(changes, vec![(20, PadDrive::High), (30, PadDrive::Low)]);
+    }
+
+    #[test]
+    fn an_open_drain_pad_releases_instead_of_driving_high() {
+        let mut g = Gpio::default();
+        output(&mut g, 6);
+        g.write_io_mux(4 + 4 * 6, FUN_IE | FUN_PU | 1 << 12, 0);
+        g.write_gpio(PIN0 + 4 * 6, PAD_DRIVER, 0);
+        g.write_gpio(OUT_W1TS, 1 << 6, 0);
+        assert_eq!(g.drive(6), PadDrive::PullUp);
+        g.write_gpio(OUT_W1TC, 1 << 6, 0);
+        assert_eq!(g.drive(6), PadDrive::Low);
     }
 
     #[test]

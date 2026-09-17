@@ -11,10 +11,12 @@
 //! writes it next to the sketch (`<sketch>.ino.merged.bin`). `--calls N`
 //! steps one instruction at a time and prints the last N function calls
 //! (target and return address) when the run ends — feed the addresses to
-//! `riscv32-esp-elf-addr2line -f -e <sketch>.ino.elf`.
+//! `riscv32-esp-elf-addr2line -f -e <sketch>.ino.elf`. `--volts PAD V` puts
+//! `V` volts on GPIO`PAD` (0..5) for the ADC. At the end the run lists how
+//! often each pad's drive changed, with the first few changes.
 
-use circuit_core::esp32c3::{Esp32c3, TICKS_PER_SECOND};
-use std::collections::VecDeque;
+use circuit_core::esp32c3::{Esp32c3, PadChange, TICKS_PER_SECOND};
+use std::collections::{BTreeMap, VecDeque};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +51,16 @@ fn main() {
             std::process::exit(1);
         }
     }
+    if let Some(i) = args.iter().position(|a| a == "--volts") {
+        let pad: Option<usize> = args.get(i + 1).and_then(|s| s.parse().ok());
+        let volts: Option<f64> = args.get(i + 2).and_then(|s| s.parse().ok());
+        if let (Some(pad @ 0..=5), Some(v)) = (pad, volts) {
+            let mut pads = [0.0; 6];
+            pads[pad] = v;
+            soc.set_pad_voltages(pads);
+        }
+    }
+    let mut pad_changes: BTreeMap<usize, Vec<PadChange>> = BTreeMap::new();
     let tick_ms = TICKS_PER_SECOND / 1000;
     let started = std::time::Instant::now();
     let mut last_pc = 0;
@@ -86,6 +98,9 @@ fn main() {
         let out = soc.take_console();
         if !out.is_empty() {
             print!("{}", String::from_utf8_lossy(&out));
+        }
+        for c in soc.take_pad_changes() {
+            pad_changes.entry(c.pad).or_default().push(c);
         }
         if let Some(h) = soc.halt() {
             eprintln!("\n[{t} ms] halted: {h}");
@@ -138,6 +153,30 @@ fn main() {
             prios.join(" "),
             soc.hart.csr(MSTATUS)
         );
+    }
+    // `--peek ADDR N`: N registers from ADDR (hex), as the firmware would
+    // read them now.
+    if let Some(i) = args.iter().position(|a| a == "--peek") {
+        use circuit_core::rv32::{Bus, Width};
+        let addr = args
+            .get(i + 1)
+            .and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+        let n: u32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(1);
+        if let Some(addr) = addr {
+            for k in 0..n {
+                let a = addr + 4 * k;
+                let v = soc.bus.read(a, Width::Word).unwrap_or(0);
+                eprintln!("  [{a:#010x}] = {v:#010x}");
+            }
+        }
+    }
+    for (pad, changes) in &pad_changes {
+        let first: Vec<String> = changes
+            .iter()
+            .take(6)
+            .map(|c| format!("{}:{:?}", c.tick, c.drive))
+            .collect();
+        eprintln!("GPIO{pad}: {} changes  {}", changes.len(), first.join(" "));
     }
     let mut regs: Vec<_> = soc.bus.unmodelled().iter().collect();
     regs.sort_by_key(|(addr, _)| **addr);

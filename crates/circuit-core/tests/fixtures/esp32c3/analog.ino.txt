@@ -1,0 +1,29 @@
+// Analog on the ESP32-C3: PWM with analogWrite on GPIO3, a hardware fade on
+// GPIO5, analogRead and analogReadMilliVolts on GPIO2, and what the chip
+// says about itself from eFuse.
+volatile bool faded = false;
+
+void onFaded() {
+  faded = true;
+}
+
+void setup() {
+  Serial.begin(115200);
+  uint64_t mac = ESP.getEfuseMac();
+  Serial.printf("%s rev %d mac %012llx\n", ESP.getChipModel(), ESP.getChipRevision(), mac);
+  analogWrite(3, 64);
+  ledcAttach(5, 500, 10);
+  ledcFadeWithInterrupt(5, 0, 1023, 200, onFaded);
+}
+
+void loop() {
+  static bool reported = false;
+  if (faded && !reported) {
+    reported = true;
+    Serial.printf("faded duty=%u\n", ledcRead(5));
+  }
+  int raw = analogRead(2);
+  int mv = analogReadMilliVolts(2);
+  Serial.printf("raw=%d mv=%d\n", raw, mv);
+  delay(100);
+}

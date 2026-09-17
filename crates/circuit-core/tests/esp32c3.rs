@@ -168,6 +168,69 @@ fn a_counter_in_nvs_survives_a_restart() {
     assert_eq!(console_after(&mut soc, 200), "boots=3\n");
 }
 
+/// `fixtures/esp32c3/analog.ino.txt`, built the same way: `analogWrite` on
+/// GPIO3, a hardware fade with a completion interrupt on GPIO5,
+/// `analogRead`/`analogReadMilliVolts` on GPIO2, and the chip's identity.
+const ANALOG: &[u8] = include_bytes!("fixtures/esp32c3/analog.bin");
+
+/// GPIO`pad`'s changes in the next `ms` milliseconds, as (tick, high).
+fn pad_edges(soc: &mut Esp32c3, pad: usize, ms: u64) -> Vec<(u64, bool)> {
+    let mut edges = Vec::new();
+    for _ in 0..ms {
+        soc.run(MS);
+        for c in soc.take_pad_changes() {
+            if c.pad == pad {
+                edges.push((c.tick, c.drive == PadDrive::High));
+            }
+        }
+    }
+    edges
+}
+
+#[test]
+fn the_analog_sketch_reads_volts_and_writes_pwm() {
+    let mut soc = Esp32c3::new();
+    soc.set_pad_voltages([0.0, 0.0, 1.8, 0.0, 0.0, 0.0]);
+    soc.load_flash(&flash_with(ANALOG))
+        .expect("the image boots");
+    // The fuses: revision v0.4, and the MAC 02:C3:00:00:00:01, which
+    // getEfuseMac() packs into an integer first byte lowest.
+    let first = console_after(&mut soc, 60);
+    // 1.8 V of the 2.5 V range at 12 dB is 2948 of 4095. ESP-IDF turns that
+    // into millivolts with the eFuse reference point, which matches the
+    // model's line exactly, then subtracts its own curve correction for the
+    // chip's non-linearity (14 mV here), which the model does not have.
+    assert_eq!(first, "ESP32-C3 rev 4 mac 01000000c302\nraw=2948 mv=1786\n");
+
+    // analogWrite(3, 64): 1 kHz from the 40 MHz crystal, 64/256 high.
+    soc.take_pad_changes();
+    let edges = pad_edges(&mut soc, 3, 5);
+    let rises: Vec<u64> = edges.iter().filter(|e| e.1).map(|e| e.0).collect();
+    assert!(rises.len() >= 4, "{edges:?}");
+    for pair in rises.windows(2) {
+        assert_eq!(pair[1] - pair[0], TICKS_PER_SECOND / 1000);
+    }
+    for pair in edges.windows(2) {
+        if pair[0].1 && !pair[1].1 {
+            assert_eq!(pair[1].0 - pair[0].0, TICKS_PER_SECOND / 4000);
+        }
+    }
+
+    // The fade reaches full scale and its interrupt reports it.
+    let later = console_after(&mut soc, 300);
+    assert!(later.contains("faded duty=1024\n"), "{later:?}");
+    assert_eq!(
+        soc.pad_drive(5),
+        PadDrive::High,
+        "full duty holds the pad high"
+    );
+
+    // Low in the range the correction goes the other way: 6 mV up.
+    soc.set_pad_voltages([0.0, 0.0, 0.5, 0.0, 0.0, 0.0]);
+    let low = console_after(&mut soc, 100);
+    assert_eq!(low, "raw=819 mv=506\n");
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------
@@ -274,6 +337,36 @@ fn the_firmware_survives_save_and_reload() {
     let b = c.elm(ElmKind::Esp32c3DevKit);
     let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
     assert!(out.starts_with("hello from esp32-c3"), "{out:?}");
+}
+
+#[test]
+fn the_board_reads_a_divider_on_io2() {
+    // IO2 is J1 pin 4: (0, 64). Two 10 kΩ resistors split a 3.3 V source.
+    let body = join(&[
+        board_line(ANALOG),
+        vsrc((-96, 128), (-96, 32), 3.3),
+        gnd((-96, 128)),
+        res((-96, 32), (-48, 32), 10_000.0),
+        wire((-48, 32), (-48, 64)),
+        wire((-48, 64), (0, 64)),
+        res((-48, 64), (-48, 128), 10_000.0),
+        gnd((-48, 128)),
+    ]);
+    let mut c = Circuit::new(&body);
+    // 150 ms of firmware: the identity line and the first reading.
+    c.run(300);
+    c.assert_clean();
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    let reading = out
+        .lines()
+        .find(|l| l.starts_with("raw="))
+        .unwrap_or_else(|| panic!("no reading in {out:?}"));
+    // The released pad loads the divider with 100 MΩ: 1.64992 V, which is
+    // 2702.6 of 4095 over 2.5 V.
+    assert!(reading.starts_with("raw=2703 mv="), "{reading}");
+    let mv: i32 = reading["raw=2703 mv=".len()..].parse().unwrap();
+    assert!((1630..=1660).contains(&mv), "{reading}");
 }
 
 #[test]

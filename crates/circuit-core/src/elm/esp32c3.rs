@@ -11,7 +11,11 @@
 //!   1 Ω driven, 45 kΩ for the chip's weak pull-up or pull-down (the
 //!   datasheet's typical internal pull), 1e8 Ω released. RST sits on the
 //!   board's 10 kΩ pull-up.
-//! * Logic is 3.3 V; a pad reads high above half of it.
+//! * Logic is 3.3 V; a pad reads high above half of it. IO0–IO5 also hand
+//!   their voltage to the ADC at the end of every step.
+//! * `analogWrite`/`ledcWrite` PWM reaches a pad edge by edge, but the
+//!   circuit sees a pad's level only where a step ends (and elements that
+//!   read pin traces see every edge).
 //! * The chip advances once per accepted timestep in
 //!   [`Elm::step_finished`], `ticks_per_step` 160 MHz clock periods at a
 //!   time: 800 is real time against the default 5 µs step.
@@ -422,6 +426,14 @@ impl Elm for Esp32c3Elm {
             self.levels = levels;
             self.soc.set_pad_levels(levels);
         }
+        // GPIO0..GPIO5 are the ADC inputs.
+        let mut adc = [0.0; 6];
+        for &(gpio, post) in &GPIO_POSTS {
+            if gpio < adc.len() {
+                adc[gpio] = self.post_volts(post);
+            }
+        }
+        self.soc.set_pad_voltages(adc);
         let held = self.post_volts(RST_POST) < THRESHOLD;
         if held {
             self.in_reset = true;

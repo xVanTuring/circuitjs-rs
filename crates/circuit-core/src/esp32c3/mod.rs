@@ -43,6 +43,7 @@ pub mod flash_chip;
 pub mod gpio;
 pub mod image;
 pub mod intc;
+pub mod ledc;
 pub mod md5;
 mod rom;
 pub mod rtc_cntl;
@@ -177,6 +178,7 @@ pub struct SocBus {
     pub usj: UsbSerialJtag,
     pub saradc: SarAdc,
     pub efuse: efuse::Efuse,
+    pub ledc: ledc::Ledc,
     /// Microvolts on GPIO0..GPIO5, the pads the ADC can sample.
     pad_microvolts: [i32; 6],
     /// The earliest tick at which some peripheral has something to do
@@ -256,6 +258,7 @@ impl SocBus {
             usj: UsbSerialJtag::default(),
             saradc: SarAdc::default(),
             efuse: efuse::Efuse::default(),
+            ledc: ledc::Ledc::default(),
             pad_microvolts: [0; 6],
             next_event: u64::MAX,
             reset_request: None,
@@ -332,10 +335,19 @@ impl SocBus {
         for u in &mut self.uart {
             u.update(now);
         }
+        self.ledc.update(now);
+        self.route_signals();
         let sent = self.uart[0].take_sent();
         self.console.extend_from_slice(&sent);
         self.sync_interrupts();
         self.reschedule();
+    }
+
+    /// Hand peripheral output signals to the GPIO matrix, edge by edge.
+    fn route_signals(&mut self) {
+        for (tick, signal, level) in self.ledc.take_edges() {
+            self.gpio.set_signal(signal, level, tick);
+        }
     }
 
     /// Present each peripheral's interrupt outputs to the matrix.
@@ -353,6 +365,7 @@ impl SocBus {
             .set_source(intc::SRC_USB_SERIAL_JTAG, self.usj.irq());
         self.intc.set_source(intc::SRC_GPIO, self.gpio.irq());
         self.intc.set_source(intc::SRC_APB_ADC, self.saradc.irq());
+        self.intc.set_source(intc::SRC_LEDC, self.ledc.irq());
         let [c0, c1, c2] = self.systimer.irq();
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET0, c0);
         self.intc.set_source(intc::SRC_SYSTIMER_TARGET1, c1);
@@ -364,9 +377,11 @@ impl SocBus {
         let timers = self.timg.iter().map(|t| t.next_event(now));
         let uarts = self.uart.iter().map(|u| u.next_event());
         let systimer = std::iter::once(self.systimer.next_event(now));
+        let ledc = std::iter::once(self.ledc.next_event(now));
         self.next_event = timers
             .chain(uarts)
             .chain(systimer)
+            .chain(ledc)
             .min()
             .unwrap_or(u64::MAX);
     }
@@ -389,6 +404,7 @@ impl SocBus {
             uart::UART1_BASE => self.uart[1].read(off),
             usj::BASE => self.usj.read(off),
             saradc::BASE => self.saradc.read(off),
+            ledc::BASE => self.ledc.read(off, now),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
@@ -437,6 +453,7 @@ impl SocBus {
                 let grounded = self.adc_grounded();
                 self.saradc.write(off, v, &self.pad_microvolts, grounded)
             }
+            ledc::BASE => self.ledc.write(off, v, now),
             spi_mem::SPI0_BASE => {
                 self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
             }

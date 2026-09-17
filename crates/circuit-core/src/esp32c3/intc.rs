@@ -44,6 +44,7 @@ pub const INTERRUPT_DATE: u32 = 0x7FC;
 pub const SRC_GPIO: usize = 16;
 pub const SRC_UART0: usize = 21;
 pub const SRC_UART1: usize = 22;
+pub const SRC_LEDC: usize = 23;
 pub const SRC_USB_SERIAL_JTAG: usize = 26;
 pub const SRC_RTC_CORE: usize = 27;
 pub const SRC_TG0_T0: usize = 32;
