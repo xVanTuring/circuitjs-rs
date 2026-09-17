@@ -106,15 +106,15 @@ pub fn parse_hex(text: &str) -> Result<HexImage, AvrError> {
         if body.len() != 10 + count * 2 {
             return Err(AvrError::BadRecord(line_no));
         }
-        let mut sum: u32 = count as u32 + (addr & 0xFF) + (addr >> 8)
-            + u32::from(rectype);
+        let mut sum: u32 = count as u32 + (addr & 0xFF) + (addr >> 8) + u32::from(rectype);
         let mut data = Vec::with_capacity(count);
         for i in 0..count {
             let v = hex2(&body[8 + i * 2..10 + i * 2]).ok_or(AvrError::BadDigit(line_no))?;
             sum += v;
             data.push(v as u8);
         }
-        let check = hex2(&body[8 + count * 2..10 + count * 2]).ok_or(AvrError::BadDigit(line_no))?;
+        let check =
+            hex2(&body[8 + count * 2..10 + count * 2]).ok_or(AvrError::BadDigit(line_no))?;
         if (sum + check) & 0xFF != 0 {
             return Err(AvrError::BadChecksum(line_no));
         }

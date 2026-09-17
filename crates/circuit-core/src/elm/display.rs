@@ -883,6 +883,9 @@ impl Elm for LcdI2cElm {
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(LCD_POSTS - 1))
     }
+    fn resizable(&self) -> bool {
+        false
+    }
 
     fn set_points(&mut self) {
         // Fixed geometry, like the Uno: the module is the size it is, and the
@@ -1183,6 +1186,9 @@ impl Elm for LcdParallelElm {
     }
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(PAR_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
     }
 
     fn set_points(&mut self) {

@@ -9,7 +9,12 @@
 2. **在所属族文件里实现**（见下表），内嵌 `Base`，实现 `Elm` trait。
 3. **接进 registry**：`create_ce` 加分支、`OWNED_TYPES` 加类型码、`kind_for_type` 加映射、`construct_element` 加类名（网页端的 Draw 菜单靠它列出元件）。
 4. **如果新建族文件**，在 `registry.rs` 顶部的族分发链里加一行。
-5. **决定它测不测东西**：元件要显示读数就实现 `Elm::measurement()`（面板的 header 行是 `rows[0]`；只报元件真正算出来的量——原版里从未赋值的字段不要报），数据记录类元件另外实现 `Elm::export_text()`。这一步不是可选的：`tests/measure.rs` 的 `MEASURING` / `NOT_MEASURING` 两张表必须与 `ALL_KINDS` 完全覆盖，新增一个 `ElmKind` 变体就会让 `every_kind_is_classified` 失败，直到在这里做出决定。
+5. **决定它怎么被放置和调整尺寸**（`tests/editing.rs` 会兜住漏项）：
+   - Java 里设了 `noDiagonal = true`（含祖先类）的，`new` 和 `undump` **两处都要设** `base.no_diagonal = true`。`undump` 常写成先调 `new()` 再整体替换 `e.base = Base::at_points(...)`，这样 `new()` 里设的标记会被一起丢掉——晶体管、变压器、继电器就这样漏过。
+   - Java 覆写了 `drag` 的，移植 `Elm::drag`；它的规则也约束调整尺寸时，再覆写 `Elm::resize`（例：`TriStateElm` 要求半长是整格，`TransformerElm` 的 y2−y 就是线圈间距、不能拉直）。
+   - 按固定尺寸从 `(x, y)` 画、不看 `(x2, y2)` 的元件（芯片、板子、显示屏），覆写 `Elm::resizable` 返回 `false`，这样不会出现拖了没反应的尺寸手柄。
+   - `set_points` 里会把自己缩成零长度的元件（`SCRElm` 太短时 `x2 = x`），不需要额外处理：`Elm::move_point` 在重算之后检查 `creation_failed` 并撤回。
+6. **决定它测不测东西**：元件要显示读数就实现 `Elm::measurement()`（面板的 header 行是 `rows[0]`；只报元件真正算出来的量——原版里从未赋值的字段不要报），数据记录类元件另外实现 `Elm::export_text()`。这一步不是可选的：`tests/measure.rs` 的 `MEASURING` / `NOT_MEASURING` 两张表必须与 `ALL_KINDS` 完全覆盖，新增一个 `ElmKind` 变体就会让 `every_kind_is_classified` 失败，直到在这里做出决定。
 
 | 族文件 | 内容 |
 |---|---|
@@ -30,7 +35,11 @@
 | `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
 | `elm/shift.rs` | 74HC595 移位寄存器（本仓库新增，读引脚跳变记录） |
 | `elm/servo.rs` | 舵机（本仓库新增，读引脚跳变记录） |
+| `elm/stepper.rs` | 双极步进电机、A4988 驱动器（本仓库新增，读引脚跳变记录，驱动器发布自己的输出记录） |
+| `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
+
+`elm/shift.rs` 里还有 74HC165（同样实现 `PinDevice`）：同一族的两种芯片听板子的方式不同，一个读跳变记录，一个当场应答。
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

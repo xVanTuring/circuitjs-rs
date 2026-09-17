@@ -803,6 +803,13 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.
     ElmKind::Servo,
+    // So is a stepper motor, and its driver is a chip like the 74HC595.
+    ElmKind::StepperMotor, ElmKind::A4988,
+    // A sensor reports what it senses to the firmware, not to the panel.
+    ElmKind::Hcsr04,
+    ElmKind::Dht22,
+    // Another logic chip.
+    ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.
     ElmKind::Esp32c3DevKit,
 ];

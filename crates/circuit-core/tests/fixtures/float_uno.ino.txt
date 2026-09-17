@@ -1,0 +1,38 @@
+// Floating-point arithmetic, printed over serial as the bits of each result.
+// avr-gcc does float in software (__mulsf3, __divsf3, __addsf3, __floatsisf,
+// __fixsfsi): long carry chains of ADD/ADC, SUB/SBC and compares, so one
+// wrong flag shows up as a wrong number. The operands sit in volatile
+// globals so the compiler cannot work the answers out ahead of time.
+volatile long vn = 3;
+volatile float va = 4.0;
+volatile float vb = 2.5;
+volatile float vc = 10689.0;
+
+void bits(float f) {
+  unsigned long u;
+  memcpy(&u, &f, 4);
+  Serial.println(u, HEX);
+}
+
+void setup() {
+  Serial.begin(115200);
+  float a = va;
+  float b = vb;
+  long n = vn;
+  bits(a * b);
+  bits(a / b);
+  bits(a + b);
+  bits(b - a);
+  bits((float)n * a);
+  Serial.println((long)(b * 1000.0));
+  // AccelStepper's step intervals from rest: c = c - 2c / (4n + 1).
+  float c = vc;
+  for (long i = 1; i <= 5; i++) {
+    c = c - (2.0 * c) / (4.0 * i + 1);
+  }
+  bits(c);
+  Serial.println(sqrt(a * 1000.0), 3);
+  Serial.println(F("done"));
+}
+
+void loop() {}

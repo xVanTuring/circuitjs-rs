@@ -100,9 +100,7 @@ impl Avr {
     /// the datasheet describes it ("the interrupt will trigger as long as the
     /// interrupt condition is present").
     pub(super) fn ee_ready_irq(&self, v: u32) -> bool {
-        v == VEC_EE_READY
-            && self.read_data(EECR) & EERIE != 0
-            && self.read_data(EECR) & EEPE == 0
+        v == VEC_EE_READY && self.read_data(EECR) & EERIE != 0 && self.read_data(EECR) & EEPE == 0
     }
 
     /// A reset aborts a write in flight but keeps what was written: the
@@ -160,7 +158,11 @@ mod tests {
     fn eearh_keeps_only_the_two_address_bits() {
         let mut avr = Avr::new();
         avr.write_data(EEARH, 0xFF);
-        assert_eq!(avr.read_data(EEARH), 0x03, "the unimplemented bits read zero");
+        assert_eq!(
+            avr.read_data(EEARH),
+            0x03,
+            "the unimplemented bits read zero"
+        );
         // A 10-bit address: 0x0304 addresses byte 0x304 of the array.
         avr.eeprom[0x304] = 0x77;
         avr.write_data(EEARL, 0x04);
@@ -183,10 +185,18 @@ mod tests {
         avr.write_data(EECR, EEMPE);
         avr.run(5);
         avr.write_data(EECR, EEPE);
-        assert_eq!(avr.read_data(EECR) & EEPE, 0, "the window had already closed");
+        assert_eq!(
+            avr.read_data(EECR) & EEPE,
+            0,
+            "the window had already closed"
+        );
 
         ee_write(&mut avr, 0x20, 0x55);
-        assert_eq!(avr.read_data(EECR) & EEPE, EEPE, "this time the write is running");
+        assert_eq!(
+            avr.read_data(EECR) & EEPE,
+            EEPE,
+            "this time the write is running"
+        );
         avr.run(EE_ERASE_WRITE_CYCLES);
         assert_eq!(avr.read_data(EECR) & EEPE, 0);
         assert_eq!(avr.eeprom[0x20], 0x55);
@@ -200,7 +210,10 @@ mod tests {
         ee_write(&mut avr, 7, 0x42);
         avr.run(EE_ERASE_WRITE_CYCLES - 1);
         assert_eq!(avr.read_data(EECR) & EEPE, EEPE, "one cycle short");
-        assert_eq!(avr.eeprom[7], 0xFF, "the write is not visible until it ends");
+        assert_eq!(
+            avr.eeprom[7], 0xFF,
+            "the write is not visible until it ends"
+        );
         avr.run(1);
         assert_eq!(avr.eeprom[7], 0x42);
         assert_eq!(avr.read_data(EECR) & EEPE, 0, "and EEPE clears with it");
@@ -210,11 +223,20 @@ mod tests {
     fn the_eeprom_ready_interrupt_is_a_level() {
         let mut avr = nops();
         avr.write_data(EECR, EERIE);
-        assert!(avr.peripheral_irq(VEC_EE_READY), "idle and enabled: always asking");
+        assert!(
+            avr.peripheral_irq(VEC_EE_READY),
+            "idle and enabled: always asking"
+        );
         ee_write(&mut avr, 0, 1);
-        assert!(!avr.peripheral_irq(VEC_EE_READY), "silent while a write runs");
+        assert!(
+            !avr.peripheral_irq(VEC_EE_READY),
+            "silent while a write runs"
+        );
         avr.run(EE_ERASE_WRITE_CYCLES);
-        assert!(avr.peripheral_irq(VEC_EE_READY), "asking again when the write ends");
+        assert!(
+            avr.peripheral_irq(VEC_EE_READY),
+            "asking again when the write ends"
+        );
         avr.write_data(EECR, 0); // the enable bit is the only way to silence it
         assert!(!avr.peripheral_irq(VEC_EE_READY));
     }
@@ -225,9 +247,17 @@ mod tests {
         ee_write(&mut avr, 3, 0x99);
         avr.run(EE_ERASE_WRITE_CYCLES);
         avr.reset_cpu();
-        assert_eq!(avr.read_data(EECR) & EEPE, 0, "a reset aborts a write in flight");
+        assert_eq!(
+            avr.read_data(EECR) & EEPE,
+            0,
+            "a reset aborts a write in flight"
+        );
         avr.write_data(EEARL, 3);
         avr.write_data(EECR, EERE);
-        assert_eq!(avr.read_data(EEDR), 0x99, "but what was written stays written");
+        assert_eq!(
+            avr.read_data(EEDR),
+            0x99,
+            "but what was written stays written"
+        );
     }
 }

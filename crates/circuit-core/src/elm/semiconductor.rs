@@ -812,6 +812,7 @@ impl TransistorElm {
         self.model = models.transistor_with_name_or_copy(&self.model_name, Some(&old));
         self.model_name = self.model.name.clone();
         self.vcrit = VT * (VT / (2.0f64.sqrt() * self.model.sat_cur)).ln();
+        self.base.no_diagonal = true;
     }
 
     /// `TransistorElm.limitStep`.
@@ -1317,6 +1318,7 @@ impl MosfetElm {
             global_flags: 0,
         };
         e.base.flags = flags;
+        e.base.no_diagonal = true;
         e.diode_b1.setup(default_model);
         e.diode_b2.setup(default_model);
         e.base.alloc(3);
@@ -1355,6 +1357,7 @@ impl MosfetElm {
             gm: 0.0,
             global_flags: f & MOS_FLAGS_GLOBAL,
         };
+        e.base.no_diagonal = true;
         e.diode_b1.setup(default_model);
         e.diode_b2.setup(default_model);
         e.base.alloc(e.post_count());

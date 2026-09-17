@@ -1,0 +1,23 @@
+// An HC-SR04 with TRIG on D3 and ECHO on D2, driven the way Wokwi's example
+// drives it: a 10 us trigger pulse, then pulseIn times the echo. Every 100 ms
+// it prints the echo width in microseconds and the distance in centimetres
+// (the module's datasheet: us / 58 = cm).
+const int TRIG = 3;
+const int ECHO = 2;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+}
+
+void loop() {
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  unsigned long duration = pulseIn(ECHO, HIGH);
+  Serial.print(duration);
+  Serial.print(' ');
+  Serial.println(duration / 58);
+  delay(100);
+}

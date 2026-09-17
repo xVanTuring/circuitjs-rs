@@ -50,10 +50,10 @@ impl Avr {
         }
         let high = bits & bit != 0;
         let triggered = match (self.read_data(EICRA) >> (2 * index)) & 3 {
-            1 => true,      // any edge
-            2 => !high,     // falling edge
-            3 => high,      // rising edge
-            _ => false,     // low level: no flag to raise
+            1 => true,  // any edge
+            2 => !high, // falling edge
+            3 => high,  // rising edge
+            _ => false, // low level: no flag to raise
         };
         if triggered {
             self.data[EIFR] |= 1 << index;
@@ -99,7 +99,11 @@ mod tests {
         avr.sync_pins(0, 0b0000_0000); // no change
         assert_eq!(avr.read_data(PCIFR) & 1, 0);
         avr.sync_pins(0, 0b0000_0001); // PB0 rose
-        assert_eq!(avr.read_data(PCIFR) & 1, 1, "an enabled pin moving raises PCIF0");
+        assert_eq!(
+            avr.read_data(PCIFR) & 1,
+            1,
+            "an enabled pin moving raises PCIF0"
+        );
         avr.write_data(PCIFR, 1); // write one to clear
         assert_eq!(avr.read_data(PCIFR) & 1, 0, "PCIFR is write-one-to-clear");
         avr.sync_pins(0, 0b0000_0011); // PB1 moved, but it is masked
@@ -149,9 +153,15 @@ mod tests {
         assert!(avr.peripheral_irq(VEC_INT0), "a low pin requests service");
         // There is no flag to clear in this mode: the level is the request.
         avr.write_data(EIFR, 1);
-        assert!(avr.peripheral_irq(VEC_INT0), "clearing EIFR does not dismiss a level");
+        assert!(
+            avr.peripheral_irq(VEC_INT0),
+            "clearing EIFR does not dismiss a level"
+        );
         avr.sync_pins(2, 0b0000_0100); // released
-        assert!(!avr.peripheral_irq(VEC_INT0), "the request ends with the level");
+        assert!(
+            !avr.peripheral_irq(VEC_INT0),
+            "the request ends with the level"
+        );
         avr.sync_pins(2, 0b0000_0000);
         avr.write_data(EIMSK, 0); // the enable bit still gates it
         assert!(!avr.peripheral_irq(VEC_INT0));
@@ -166,7 +176,11 @@ mod tests {
         avr.sync_pins(2, 0b0000_0100);
         avr.run(4);
         assert_eq!(avr.pc, 2, "INT0 is _VECTOR(1): word 2");
-        assert_eq!(avr.read_data(EIFR) & 1, 0, "entering the vector cleared the flag");
+        assert_eq!(
+            avr.read_data(EIFR) & 1,
+            0,
+            "entering the vector cleared the flag"
+        );
         assert!(!avr.flag(F_I), "taking an interrupt clears I");
     }
 
@@ -179,6 +193,10 @@ mod tests {
         avr.sync_pins(2, 0b0000_0001);
         avr.run(4);
         assert_eq!(avr.pc, 10, "PCINT2 is _VECTOR(5): word 10");
-        assert_eq!(avr.read_data(PCIFR) & (1 << 2), 0, "the group flag was cleared");
+        assert_eq!(
+            avr.read_data(PCIFR) & (1 << 2),
+            0,
+            "the group flag was cleared"
+        );
     }
 }

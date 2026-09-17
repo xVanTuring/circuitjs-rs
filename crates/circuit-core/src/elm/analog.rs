@@ -1360,6 +1360,18 @@ impl Elm for OpAmpSwapElm {
 /// `AnalogSwitchElm.FLAG_INVERT` — "normally closed".
 pub const ANALOG_SWITCH_FLAG_INVERT: i32 = 1;
 
+/// The drag rule `AnalogSwitchElm` and `TriStateElm` share: where defining
+/// point `n` may go when pulled towards `(x, y)`. Always horizontal or
+/// vertical, and only at lengths whose half is a whole number of grid squares,
+/// so the control pin halfway along lands on the grid; `None` for any other
+/// length, which leaves the part as it was.
+fn control_pin_on_grid(b: &Base, grid_size: i32, n: usize, x: i32, y: i32) -> Option<(i32, i32)> {
+    let (nx, ny) = b.straightened(n, x, y);
+    let (fx, fy) = if n == 0 { (b.x2, b.y2) } else { (b.x, b.y) };
+    let length = (fx - nx).abs() + (fy - ny).abs();
+    ((length / 2) % grid_size == 0).then_some((nx, ny))
+}
+
 /// `AnalogSwitchElm`.
 pub struct AnalogSwitchElm {
     pub base: Base,
@@ -1462,6 +1474,22 @@ impl Elm for AnalogSwitchElm {
             0 => self.base.point1,
             1 => self.base.point2,
             _ => self.point3,
+        }
+    }
+
+    /// `AnalogSwitchElm.drag`.
+    fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
+        if let Some((nx, ny)) = control_pin_on_grid(&self.base, grid_size, 1, x, y) {
+            self.base.x2 = nx;
+            self.base.y2 = ny;
+            self.set_points();
+        }
+    }
+
+    fn resize(&mut self, grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        match control_pin_on_grid(&self.base, grid_size, n, x, y) {
+            Some((nx, ny)) => self.move_point(n, nx, ny),
+            None => false,
         }
     }
 
@@ -1631,6 +1659,22 @@ impl Elm for AnalogSwitch2Elm {
             self.swposts[n - 1]
         }
     }
+    /// Inherited from `AnalogSwitchElm.drag`.
+    fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
+        if let Some((nx, ny)) = control_pin_on_grid(&self.sw.base, grid_size, 1, x, y) {
+            self.sw.base.x2 = nx;
+            self.sw.base.y2 = ny;
+            self.set_points();
+        }
+    }
+
+    fn resize(&mut self, grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        match control_pin_on_grid(&self.sw.base, grid_size, n, x, y) {
+            Some((nx, ny)) => self.move_point(n, nx, ny),
+            None => false,
+        }
+    }
+
     fn set_points(&mut self) {
         self.sw.set_points();
         self.sw.calc_leads(32);
@@ -2220,6 +2264,22 @@ impl Elm for TriStateElm {
 
     fn voltage_source_count(&self) -> usize {
         1
+    }
+
+    /// `TriStateElm.drag`.
+    fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
+        if let Some((nx, ny)) = control_pin_on_grid(&self.base, grid_size, 1, x, y) {
+            self.base.x2 = nx;
+            self.base.y2 = ny;
+            self.set_points();
+        }
+    }
+
+    fn resize(&mut self, grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        match control_pin_on_grid(&self.base, grid_size, n, x, y) {
+            Some((nx, ny)) => self.move_point(n, nx, ny),
+            None => false,
+        }
     }
 
     fn set_points(&mut self) {
@@ -2984,6 +3044,11 @@ impl Elm for VccsElm {
         self.chip.post(n)
     }
 
+    /// Drawn as a chip, laid out from `(x, y)` at a fixed size.
+    fn resizable(&self) -> bool {
+        false
+    }
+
     fn set_points(&mut self) {
         let (x, y) = (self.base.x, self.base.y);
         let bbox = self.chip.set_points(x, y, self.base.flags);
@@ -3158,6 +3223,10 @@ impl Elm for VcvsElm {
     fn voltage_source_count(&self) -> usize {
         1
     }
+    fn resizable(&self) -> bool {
+        self.v.resizable()
+    }
+
     fn set_points(&mut self) {
         self.v.set_points();
     }
@@ -3437,6 +3506,10 @@ impl Elm for CcvsElm {
         // Java returns 1 in SPICE mode; see the note above.
         1 + self.input_pair_count
     }
+    fn resizable(&self) -> bool {
+        self.v.resizable()
+    }
+
     fn set_points(&mut self) {
         self.v.set_points();
     }
@@ -3637,6 +3710,10 @@ impl Elm for CccsElm {
     fn voltage_source_count(&self) -> usize {
         self.input_pair_count
     }
+    fn resizable(&self) -> bool {
+        self.v.resizable()
+    }
+
     fn set_points(&mut self) {
         self.v.set_points();
     }
@@ -3849,6 +3926,11 @@ impl Elm for Cc2Elm {
         1
     }
 
+    /// Drawn as a chip, laid out from `(x, y)` at a fixed size.
+    fn resizable(&self) -> bool {
+        false
+    }
+
     fn set_points(&mut self) {
         let (x, y) = (self.base.x, self.base.y);
         self.base.bbox = self.chip.set_points(x, y, self.base.flags);
@@ -3996,6 +4078,10 @@ impl Elm for Cc2NegElm {
     fn voltage_source_count(&self) -> usize {
         1
     }
+    fn resizable(&self) -> bool {
+        self.c.resizable()
+    }
+
     fn set_points(&mut self) {
         self.c.set_points();
     }
@@ -5106,6 +5192,10 @@ impl OptocouplerElm {
 impl_composite!(OptocouplerElm, ElmKind::Optocoupler, 407, '\0', {
     fn connection(&self, n1: usize, n2: usize) -> bool {
         n1 / 2 == n2 / 2
+    }
+    /// A chip-sized package laid out from `(x, y)`.
+    fn resizable(&self) -> bool {
+        false
     }
     fn dump(&self) -> String {
         format!("{}{}", self.dump_base(), self.comp.dump_elements_masked(0))

@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), and an ESP32-C3-DevKitM-1 (`231`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`) and an ESP32-C3-DevKitM-1 (`231`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 1030+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 70 in `circuit-wasm` |
+| Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -130,6 +130,17 @@ Where the port *diverges*, it is deliberate and documented at the site:
   `java.util.Random`-compatible LCG and uses ordered maps, so a circuit replays
   identically. The RNG reproduces Java's stream exactly for a given seed, including
   the `Math.abs(Integer.MIN_VALUE)` overflow quirk in `getrand`.
+- **Resizing keeps parts well-formed.** The original's handle drag (`movePoint`)
+  let a part that may not be diagonal (an op-amp, a transistor) be skewed, with its
+  pins stranded off the grid, and let an SCR or a triac collapse to zero length
+  and draw out to the origin. The port keeps such parts horizontal or vertical
+  while resizing, refuses any shape that would leave a part without size, and
+  offers no resize handles on parts drawn at a fixed size (chips, boards,
+  displays). Placing or resizing a transformer keeps its winding gap no taller
+  than the part is long (a taller gap squeezes both coils into one line), and a
+  transmission line dragged out straight gets two grid squares of rail
+  separation instead of one. Loaded files keep their shapes. See
+  `docs/DEVIATIONS.md`.
 - **No wall-clock in the simulation.** `runCircuit`'s frame pacing moved out to the
   caller, so results do not depend on host timing. `ProbeElm`/`TestPointElm` measure
   with simulation time, not `System.currentTimeMillis()`.
@@ -196,6 +207,14 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   a parallel LCD, a 74HC595 or a servo needs. Building it found an ALU bug:
   AND/OR/EOR cleared the carry, which avr-gcc relies on, so every bit `shiftOut`
   sent was 0.
+- **Parts can answer the firmware inside a timestep.** An HC-SR04's echo
+  starts a few hundred microseconds after the trigger and `pulseIn` times it
+  to the microsecond. A part like that offers a model of its pins
+  (`pin_device.rs`), and the board runs its core against it: the core stops
+  after any instruction that changes a pin the part is on, or on the cycle the
+  part has a change of its own due, and the answer is in the input register
+  before the next instruction. Firmware therefore runs after every element has
+  taken the step in (`Elm::run_firmware`).
 - **Neither bus invents a far end.** SPI's shift register is looped back to itself, so
   `SPI.transfer(x)` returns `x` — the MOSI-to-MISO jumper of a bench loopback
   — while the divider table, the write-collision flag and the
@@ -254,14 +273,30 @@ channel's current averaged over the timesteps since the previous frame, so an
 **push switch** (`PushSwitchElm`, a momentary `s` line) is in both front-ends'
 Draw menus; it closes while the mouse holds it and springs back on release.
 
-Three parts read pins faster than a timestep, through the pin traces described
+Several parts read pins faster than a timestep, through the pin traces described
 above: a **74HC595** (`elm/shift.rs`, `222`) that `shiftOut` fills and that
 traces its own serial output so a chain of them works in any placement order,
 a **servo** (`elm/servo.rs`, `223`) that times each pulse to the CPU cycle and
-maps it with the Servo library's 544–2400 µs defaults, and **parallel LCD
+maps it with the Servo library's 544–2400 µs defaults, **parallel LCD
 16×2/20×4 modules** (`224`/`225`) that latch the data lines on E's falling edge,
-a strobe of about a microsecond, in 4-bit or 8-bit wiring. Driven by anything
-other than a board they read their pins as voltages, as any other part does.
+a strobe of about a microsecond, in 4-bit or 8-bit wiring, and a **bipolar
+stepper motor** with an **A4988 driver** (`elm/stepper.rs`, `226`/`227`). The
+motor turns half a step at a time by the order its coils are energised in, as
+Wokwi's does, so it can be wired straight to four pins or to the driver; the
+driver counts STEP pulses in full to 1/16 steps and traces its outputs for the
+motor. Driven by anything other than a board they read their pins as voltages,
+as any other part does.
+
+An **HC-SR04 ultrasonic sensor** (`elm/sensors.rs`, `228`) answers a 10 µs
+trigger with an echo 58 µs wide per centimetre, at a distance set in its edit
+dialog; a sketch's `pulseIn` reads it inside the same timestep. A **74HC165**
+(`elm/shift.rs`, `229`) loads its eight inputs on PL and moves the next one
+into Q7 on each clock edge, where the sketch's next `digitalRead` finds it; a
+chain of them passes bits along Q7-to-DS inside the run, taking each
+neighbour's bit from before the shared clock edge, in any placement order. A
+**DHT22** (`elm/sensors.rs`, `230`) answers a start signal on its open-drain
+data line with the datasheet's forty-bit frame, which a sketch timing each
+bit with counted `digitalRead` loops, as the Adafruit library does, decodes.
 
 The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `231`), which
 runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes

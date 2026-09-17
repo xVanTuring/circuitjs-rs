@@ -235,19 +235,30 @@ impl PinTraces {
     /// own: a node can have several readers (two chips on one clock line),
     /// and each of them reads every trace once.
     pub fn read(&self, node: NodeRef, cursor: &mut u64) -> Option<PinTrace> {
+        self.read_with_step(node, cursor).map(|(_, trace)| trace)
+    }
+
+    /// [`PinTraces::read`], with the step the trace began in: the one whose
+    /// solution saw the pins as the trace's `start` has them.
+    pub fn read_with_step(&self, node: NodeRef, cursor: &mut u64) -> Option<(u64, PinTrace)> {
         let node = self.canonical(node);
-        let mut out: Option<PinTrace> = None;
-        for (n, _, seq, trace) in &self.published {
+        let mut out: Option<(u64, PinTrace)> = None;
+        for (n, step, seq, trace) in &self.published {
             if *n != node || *seq <= *cursor {
                 continue;
             }
             *cursor = *seq;
             match out.as_mut() {
-                Some(t) => t.join(trace.clone()),
-                None => out = Some(trace.clone()),
+                Some((_, t)) => t.join(trace.clone()),
+                None => out = Some((*step, trace.clone())),
             }
         }
         out
+    }
+
+    /// The step the simulation is in, counted by [`PinTraces::begin_step`].
+    pub fn current_step(&self) -> u64 {
+        self.step
     }
 
     /// Forget every watcher and trace. Node numbers are reassigned when the
@@ -281,11 +292,18 @@ pub struct InputEdge {
 /// itself waiting on a late input.
 pub const TRACE_GRACE_STEPS: u32 = 2;
 
+/// How many steps of settled levels a reader keeps: a trace is readable
+/// until the step after the one it was published in.
+const SETTLED_HISTORY: u64 = 2;
+
 /// What has arrived for one input and not yet been released.
 #[derive(Clone, Debug, Default)]
 struct Feed {
-    /// Drives in cycle order, not yet released.
-    pending: Vec<(u64, PinDrive)>,
+    /// Drives in cycle order, not yet released. For a drive that leaves the
+    /// node alone, the level the node is known to have had then, if the
+    /// trace says when that was; otherwise the voltage it is released
+    /// against decides.
+    pending: Vec<(u64, PinDrive, Option<bool>)>,
     /// How far this input's traces reach, while it is being traced.
     covered: Option<u64>,
     /// Steps since the last trace arrived.
@@ -315,6 +333,9 @@ pub struct LogicInputs {
     feeds: Vec<Feed>,
     reached: Option<u64>,
     hz: u64,
+    /// Each input's level as read from its voltage in the last few steps,
+    /// by step number.
+    settled: Vec<(u64, Vec<bool>)>,
 }
 
 impl LogicInputs {
@@ -324,6 +345,7 @@ impl LogicInputs {
             feeds: vec![Feed::default(); count],
             reached: None,
             hz: 0,
+            settled: Vec::new(),
         }
     }
 
@@ -366,13 +388,25 @@ impl LogicInputs {
             self.high.resize(nodes.len(), false);
         }
 
+        // Remember how each input read this step. A trace that starts with
+        // the pin leaving its node alone is read against the voltage of the
+        // step it began in, which for a reader ahead of the board in the
+        // element list is not this one.
+        let now = traces.current_step();
+        let levels: Vec<bool> = (0..nodes.len())
+            .map(|i| volts.get(i).copied().unwrap_or(0.0) > threshold)
+            .collect();
+        self.settled
+            .retain(|&(step, _)| step + SETTLED_HISTORY > now && step != now);
+        self.settled.push((now, levels));
+
         // Each node's trace can be taken once; inputs sharing a node (or two
         // nodes joined into one signal) share it.
         let nodes: Vec<NodeRef> = nodes.iter().map(|&n| traces.canonical(n)).collect();
-        let mut taken: Vec<(NodeRef, Option<PinTrace>)> = Vec::new();
+        let mut taken: Vec<(NodeRef, Option<(u64, PinTrace)>)> = Vec::new();
         for (i, &n) in nodes.iter().enumerate() {
             if !taken.iter().any(|(m, _)| *m == n) {
-                taken.push((n, traces.read(n, &mut self.feeds[i].cursor)));
+                taken.push((n, traces.read_with_step(n, &mut self.feeds[i].cursor)));
             }
         }
         let released = self.reached.unwrap_or(0);
@@ -383,10 +417,15 @@ impl LogicInputs {
                 .find(|(m, _)| *m == n)
                 .and_then(|(_, t)| t.as_ref())
             {
-                Some(tr) => {
-                    feed.pending.push((tr.from, tr.start));
+                Some((began, tr)) => {
+                    let then = self
+                        .settled
+                        .iter()
+                        .find(|(step, _)| step == began)
+                        .and_then(|(_, levels)| levels.get(i).copied());
+                    feed.pending.push((tr.from, tr.start, then));
                     feed.pending
-                        .extend(tr.edges.iter().map(|e| (e.cycle, e.drive)));
+                        .extend(tr.edges.iter().map(|e| (e.cycle, e.drive, None)));
                     feed.covered = Some(tr.to);
                     feed.missed = 0;
                     self.hz = tr.hz;
@@ -428,14 +467,14 @@ impl LogicInputs {
             let keep = feed
                 .pending
                 .iter()
-                .position(|&(c, _)| c > limit)
+                .position(|&(c, _, _)| c > limit)
                 .unwrap_or(feed.pending.len());
             let flushed = feed.covered.is_none() && keep > 0;
-            for (cycle, drive) in feed.pending.drain(..keep) {
+            for (cycle, drive, then) in feed.pending.drain(..keep) {
                 let edge = InputEdge {
                     cycle: Some(cycle),
                     input: i,
-                    high: drive.level().unwrap_or(settled),
+                    high: drive.level().or(then).unwrap_or(settled),
                 };
                 candidates.push((cycle, edge));
             }
@@ -473,9 +512,14 @@ pub struct OutputTraces {
     start: Vec<PinDrive>,
     /// What each output is doing now.
     now: Vec<PinDrive>,
-    /// Changes in the span so far; `None` for a change made from a voltage
-    /// reading, stamped at the span's end.
+    /// Changes in the span so far. `None` is a change made from a voltage
+    /// reading before any traced edge: a voltage holds for the whole step,
+    /// so it is stamped at the span's start.
     edges: Vec<Vec<(Option<u64>, PinDrive)>>,
+    /// The last cycle an output was set at in this span. A change made from a
+    /// voltage after that is stamped here, so the edges stay in the order
+    /// the element made them.
+    latest: Option<u64>,
 }
 
 impl OutputTraces {
@@ -484,15 +528,32 @@ impl OutputTraces {
             start: vec![PinDrive::Low; count],
             now: vec![PinDrive::Low; count],
             edges: vec![Vec::new(); count],
+            latest: None,
         }
     }
 
-    /// Output `i` changes to `drive` at `cycle`. No change, no edge.
+    /// Output `i` changes to `drive` at `cycle`, or, for a change made from a
+    /// voltage reading, wherever the element's replay has got to. No change,
+    /// no edge.
     pub fn set(&mut self, i: usize, cycle: Option<u64>, drive: PinDrive) {
+        if cycle.is_some() {
+            self.latest = cycle;
+        }
         if self.now[i] != drive {
             self.now[i] = drive;
-            self.edges[i].push((cycle, drive));
+            self.edges[i].push((cycle.or(self.latest), drive));
         }
+    }
+
+    /// Drop the span without publishing it: an element whose inputs were all
+    /// read from voltages has no span to publish, and its changes must not
+    /// pile up until it has.
+    pub fn discard(&mut self) {
+        for i in 0..self.now.len() {
+            self.edges[i].clear();
+            self.start[i] = self.now[i];
+        }
+        self.latest = None;
     }
 
     /// Hand the span `from..to` to every watched output node, and start the
@@ -510,7 +571,7 @@ impl OutputTraces {
                 let edges = self.edges[i]
                     .iter()
                     .map(|&(c, drive)| PinEdge {
-                        cycle: c.unwrap_or(to).clamp(from, to),
+                        cycle: c.unwrap_or(from).clamp(from, to),
                         drive,
                     })
                     .collect();
@@ -528,6 +589,7 @@ impl OutputTraces {
             self.edges[i].clear();
             self.start[i] = self.now[i];
         }
+        self.latest = None;
     }
 }
 
@@ -1042,6 +1104,94 @@ mod tests {
             t.read(20, &mut cursor),
             Some(trace(8000, 16000, PinDrive::Low, &[]))
         );
+    }
+
+    #[test]
+    fn a_late_trace_that_starts_released_reads_the_voltage_of_the_step_it_began_in() {
+        // A reader ahead of the board in the element list reads each trace a
+        // step late. Here the pin was still an input when the step began (a
+        // sketch before `pinMode`) and was driven high inside it. The voltage
+        // the reader has now is the solution after that, with the pin high;
+        // the start of the trace belongs to the step before, when the node
+        // was low. Reading it high would be a rising edge that never happened.
+        let mut t = PinTraces::default();
+        let mut inputs = LogicInputs::new(1);
+        t.begin_step();
+        t.watch(3);
+        t.announce(3);
+        assert_eq!(inputs.step(&mut t, &[3], &[0.0], 2.5), vec![]);
+        t.publish(
+            3,
+            trace(
+                0,
+                8000,
+                PinDrive::Released,
+                &[(100, PinDrive::Low), (5000, PinDrive::High)],
+            ),
+        );
+        t.begin_step();
+        t.watch(3);
+        t.announce(3);
+        assert_eq!(
+            inputs.step(&mut t, &[3], &[5.0], 2.5),
+            vec![InputEdge {
+                cycle: Some(5000),
+                input: 0,
+                high: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_change_seen_in_a_voltage_is_stamped_where_the_replay_had_got_to() {
+        // A driver powers up (its supply is a voltage, so no cycle) and then
+        // replays a clock edge at 500 in the same step. Power holds from the
+        // start of the step; stamping it at the end would put it after the
+        // edge and leave the output at the wrong level.
+        let mut t = PinTraces::default();
+        t.begin_step();
+        t.watch(10);
+        let mut outs = OutputTraces::new(1);
+        outs.set(0, None, PinDrive::High);
+        outs.set(0, Some(500), PinDrive::Low);
+        // A voltage change processed after that edge happened after it.
+        outs.set(0, None, PinDrive::High);
+        outs.publish(&mut t, &[10], 100, 8000, 16_000_000);
+        assert_eq!(
+            t.read(10, &mut 0),
+            Some(trace(
+                100,
+                8000,
+                PinDrive::Low,
+                &[
+                    (100, PinDrive::High),
+                    (500, PinDrive::Low),
+                    (500, PinDrive::High)
+                ]
+            ))
+        );
+    }
+
+    #[test]
+    fn a_span_that_is_never_published_is_dropped() {
+        // A chip clocked by hand publishes nothing; its changes must not pile
+        // up, and the next published span starts where the outputs stand.
+        let mut t = PinTraces::default();
+        t.begin_step();
+        t.watch(10);
+        let mut outs = OutputTraces::new(1);
+        for i in 0..10 {
+            let drive = if i % 2 == 0 {
+                PinDrive::High
+            } else {
+                PinDrive::Low
+            };
+            outs.set(0, None, drive);
+            outs.discard();
+        }
+        assert!(outs.edges[0].is_empty());
+        outs.publish(&mut t, &[10], 0, 80, 16_000_000);
+        assert_eq!(t.read(10, &mut 0), Some(trace(0, 80, PinDrive::Low, &[])));
     }
 
     #[test]

@@ -1,0 +1,31 @@
+// Two 74HC165s in a chain: PL on D8, CP on D12, and the Q7 of the chip
+// nearest the board on D11; the other chip's Q7 feeds that chip's DS.
+// Read the way Wokwi's docs describe: load with PL low, then read Q7 and
+// pulse CP, sixteen times, most significant bit first. Every 50 ms the
+// sixteen bits are printed in hex: the near chip's D7..D0, then the far
+// chip's.
+const int LOAD = 8;
+const int DATA = 11;
+const int CLOCK = 12;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LOAD, OUTPUT);
+  pinMode(CLOCK, OUTPUT);
+  pinMode(DATA, INPUT);
+  digitalWrite(LOAD, HIGH);
+}
+
+void loop() {
+  digitalWrite(LOAD, LOW);
+  delayMicroseconds(5);
+  digitalWrite(LOAD, HIGH);
+  unsigned int value = 0;
+  for (int i = 0; i < 16; i++) {
+    value = (value << 1) | digitalRead(DATA);
+    digitalWrite(CLOCK, HIGH);
+    digitalWrite(CLOCK, LOW);
+  }
+  Serial.println(value, HEX);
+  delay(50);
+}
