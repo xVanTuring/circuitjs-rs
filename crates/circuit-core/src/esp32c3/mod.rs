@@ -106,6 +106,24 @@ pub const MMU_TABLE: u32 = 0x600C_5000;
 /// `SYSTEM_CPU_INTR_FROM_CPU_0_REG` .. `_3_REG` (`system_reg.h`).
 pub const SYSTEM_CPU_INTR_FROM_CPU_0: u32 = 0x600C_0028;
 pub const SYSTEM_CPU_INTR_FROM_CPU_3: u32 = 0x600C_0034;
+/// `SYSTEM_CPU_PER_CONF_REG` and `SYSTEM_SYSCLK_CONF_REG` (`system_reg.h`):
+/// which clock the CPU runs from, and how fast.
+pub const SYSTEM_CPU_PER_CONF: u32 = 0x600C_0008;
+pub const SYSTEM_SYSCLK_CONF: u32 = 0x600C_0058;
+/// `SYSTEM_CPUPERIOD_SEL`, bits 1:0: on the PLL, 0 is 80 MHz and 1 160 MHz.
+const CPUPERIOD_SEL: u32 = 3;
+/// The reset value of `CPU_PER_CONF`'s other fields: `PLL_FREQ_SEL` (the
+/// 480 MHz PLL) and `CPU_WAIT_MODE_FORCE_ON`.
+const CPU_PER_CONF_RESET: u32 = 1 << 3 | 1 << 2;
+/// `SYSTEM_SOC_CLK_SEL`, bits 11:10 (0 crystal, 1 PLL, 2 RC_FAST), and
+/// `SYSTEM_PRE_DIV_CNT`, bits 9:0; the bits above are read-only.
+const SOC_CLK_SEL_SHIFT: u32 = 10;
+const PRE_DIV_CNT: u32 = 0x3FF;
+const SYSCLK_CONF_WRITABLE: u32 = 0xFFF;
+/// The crystal, and the RC_FAST oscillator at its nominal frequency, before
+/// `PRE_DIV_CNT` divides them.
+const XTAL_HZ: u64 = 40_000_000;
+const RC_FAST_HZ: u64 = 17_500_000;
 /// `WDEV_RND_REG` (`soc/wdev_reg.h`): the random number generator.
 pub const WDEV_RND: u32 = 0x6002_60B0;
 /// Espressif's machine-mode performance counter CSRs (`riscv/rv_utils.h`):
@@ -201,6 +219,10 @@ pub struct SocBus {
     perf_mode: u32,
     perf_base: u32,
     perf_since: u64,
+    /// `SYSTEM_CPU_PER_CONF` and `SYSTEM_SYSCLK_CONF`. They choose the rate
+    /// the performance counter counts at; the model runs at 160 MHz anyway.
+    cpu_per_conf: u32,
+    sysclk_conf: u32,
     /// State of the random number generator behind `WDEV_RND_REG`.
     rng: u32,
     /// The ROM's `g_ticks_per_us_pro`: what `ets_get_cpu_frequency` reports.
@@ -276,8 +298,14 @@ impl SocBus {
             perf_mode: 1,
             perf_base: 0,
             perf_since: 0,
+            // The second-stage bootloader leaves the CPU at 80 MHz on the PLL
+            // (`bootloader_clock_configure` runs `rtc_clk_init` for 80 MHz).
+            // It keeps a faster clock after a CPU reset, but ESP-IDF's own
+            // restart (`esp_restart_noos`) first moves the CPU back to the
+            // crystal, so an application always starts at 80 MHz.
+            cpu_per_conf: CPU_PER_CONF_RESET,
+            sysclk_conf: 1 << SOC_CLK_SEL_SHIFT,
             rng: RNG_SEED,
-            // The second-stage bootloader leaves the CPU at 80 MHz.
             rom_ticks_per_us: 80,
             fallback: BTreeMap::new(),
             unmodelled: BTreeMap::new(),
@@ -440,6 +468,11 @@ impl SocBus {
             }
             return v;
         }
+        match reg {
+            SYSTEM_CPU_PER_CONF => return self.cpu_per_conf,
+            SYSTEM_SYSCLK_CONF => return self.sysclk_conf,
+            _ => {}
+        }
         if reg == WDEV_RND {
             // xorshift32 (Marsaglia, "Xorshift RNGs", 2003): 13, 17, 5.
             let mut x = self.rng;
@@ -495,6 +528,16 @@ impl SocBus {
             // A write can move a deadline or change an interrupt output.
             if block != MMU_TABLE && block != intc::BASE {
                 self.service();
+            }
+            return;
+        }
+        if reg == SYSTEM_CPU_PER_CONF || reg == SYSTEM_SYSCLK_CONF {
+            // The counter has counted at the old frequency until now.
+            self.rebase_perf_count();
+            if reg == SYSTEM_CPU_PER_CONF {
+                self.cpu_per_conf = v;
+            } else {
+                self.sysclk_conf = v & SYSCLK_CONF_WRITABLE;
             }
             return;
         }
@@ -582,9 +625,9 @@ impl Bus for SocBus {
         self.read(addr, Width::Half).map(|v| v as u16)
     }
 
-    /// The performance counter counts clock cycles while its mode enables
-    /// it and some event is selected. Every instruction is one cycle here,
-    /// so the cycle and instruction events count alike.
+    /// The performance counter counts cycles of the CPU clock while its mode
+    /// enables it and some event is selected. The cycle and instruction
+    /// events count alike.
     fn csr_read(&mut self, addr: u16) -> Option<u32> {
         match addr {
             CSR_PCER => Some(self.perf_event),
@@ -597,8 +640,7 @@ impl Bus for SocBus {
     fn csr_write(&mut self, addr: u16, value: u32) -> bool {
         match addr {
             CSR_PCER | CSR_PCMR => {
-                self.perf_base = self.perf_count();
-                self.perf_since = self.now;
+                self.rebase_perf_count();
                 if addr == CSR_PCER {
                     self.perf_event = value;
                 } else {
@@ -626,10 +668,31 @@ impl SocBus {
 
     fn perf_count(&self) -> u32 {
         if self.perf_mode & 1 != 0 && self.perf_event != 0 {
-            self.perf_base
-                .wrapping_add((self.now - self.perf_since) as u32)
+            let cycles = u128::from(self.now - self.perf_since) * u128::from(self.cpu_clock_hz())
+                / u128::from(TICKS_PER_SECOND);
+            self.perf_base.wrapping_add(cycles as u32)
         } else {
             self.perf_base
+        }
+    }
+
+    /// Fold what the counter has counted into its base, before something
+    /// changes how it counts from here on.
+    fn rebase_perf_count(&mut self) {
+        self.perf_base = self.perf_count();
+        self.perf_since = self.now;
+    }
+
+    /// The CPU clock, as `rtc_clk_cpu_freq_get_config` works it out: the
+    /// crystal or RC_FAST divided by `PRE_DIV_CNT + 1`, or the PLL at 80 or
+    /// 160 MHz.
+    fn cpu_clock_hz(&self) -> u64 {
+        let divider = u64::from(self.sysclk_conf & PRE_DIV_CNT) + 1;
+        match self.sysclk_conf >> SOC_CLK_SEL_SHIFT & 3 {
+            0 => XTAL_HZ / divider,
+            1 if self.cpu_per_conf & CPUPERIOD_SEL == 1 => 160_000_000,
+            1 => 80_000_000,
+            _ => RC_FAST_HZ / divider,
         }
     }
 }
@@ -734,6 +797,12 @@ impl Esp32c3 {
             self.bus.rtc.retain_from(&old.rtc);
         }
         self.bus.rtc.set_reset_cause(self.reset_reason);
+        // The bootloader's `rtc_clk_init` records the 80 MHz APB clock it
+        // leaves, as `rtc_clk_apb_freq_update` does: Hz >> 12 in both halves.
+        let apb = 80_000_000 >> 12;
+        self.bus
+            .rtc
+            .write(rtc_cntl::STORE5, apb << 16 | apb, self.bus.now);
         self.hart = Hart::new();
         self.halt = None;
 

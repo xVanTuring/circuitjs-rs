@@ -326,6 +326,9 @@ interrupt sources, and records the earliest next event. The run loop services
 when the clock reaches that tick, and when the hart is in `wfi` it jumps
 straight there. That is what makes an idle FreeRTOS system cheap, and it is
 also why PWM edges and I²C completions land on exact ticks: nothing polls.
+The CPU clock registers do not change the tick. The one thing that reads them
+is Espressif's cycle counter, which counts at the frequency they select,
+because ESP-IDF rescales the count whenever it changes that frequency.
 
 **Reset rebuilds the bus.** A watchdog or `esp_restart` constructs a fresh
 `SocBus` and moves across only what outlives a reset on the board: the flash

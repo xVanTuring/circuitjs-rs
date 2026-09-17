@@ -35,6 +35,8 @@ pub const STORE0: u32 = 0x050;
 pub const STORE3: u32 = 0x05C;
 pub const WDTFEED: u32 = 0x0A4;
 pub const STORE4: u32 = 0x0B8;
+/// `RTC_APB_FREQ_REG`: ESP-IDF records the APB clock here.
+pub const STORE5: u32 = 0x0BC;
 pub const STORE7: u32 = 0x0C4;
 pub const INT_ENA_W1TS: u32 = 0x100;
 pub const INT_ENA_W1TC: u32 = 0x104;

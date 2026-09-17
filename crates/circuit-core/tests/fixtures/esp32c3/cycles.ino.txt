@@ -1,0 +1,33 @@
+// The CPU cycle counter against the system timer, after a power-on and
+// again after ESP.restart(). ESP-IDF rescales the cycle counter when it
+// moves the CPU from the bootloader's 80 MHz to 160 MHz, so from then on it
+// reads as 160 MHz cycles since the reset: 160 per microsecond. The system
+// timer does not restart with the CPU, so the sketch keeps its reading from
+// just before the restart in RTC memory and subtracts it.
+#include <esp_cpu.h>
+#include <esp_timer.h>
+
+RTC_NOINIT_ATTR int boots;
+RTC_NOINIT_ATTR int64_t restartedAt;
+
+void setup() {
+  int64_t us = esp_timer_get_time();
+  uint32_t cycles = esp_cpu_get_cycle_count();
+  Serial.begin(115200);
+  if (esp_reset_reason() == ESP_RST_POWERON) {
+    boots = 0;
+    restartedAt = 0;
+  }
+  boots++;
+  Serial.printf("boot=%d us=%lld cycles=%lu\n", boots, (long long)(us - restartedAt),
+                (unsigned long)cycles);
+  Serial.flush();
+  if (boots == 1) {
+    restartedAt = esp_timer_get_time();
+    ESP.restart();
+  }
+}
+
+void loop() {
+  delay(1000);
+}

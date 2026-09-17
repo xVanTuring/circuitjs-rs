@@ -372,6 +372,42 @@ fn both_watchdogs_end_a_spin_with_a_panic_and_a_reset() {
     assert!((300..400).contains(&gap_ms), "{resets:?}");
 }
 
+/// `fixtures/esp32c3/cycles.ino.txt`, built the same way: the CPU cycle
+/// counter next to the system timer, after a power-on and again after
+/// `ESP.restart()`.
+const CYCLES: &[u8] = include_bytes!("fixtures/esp32c3/cycles.bin");
+
+#[test]
+fn the_cycle_counter_reads_160_mhz_cycles_since_the_reset() {
+    let mut soc = boot(CYCLES);
+    let console = console_after(&mut soc, 100);
+    let field = |line: &str, name: &str| -> Option<u64> {
+        line.split(' ')
+            .find_map(|f| f.strip_prefix(name))
+            .and_then(|v| v.parse().ok())
+    };
+    let readings: Vec<(u64, u64)> = console
+        .lines()
+        .filter_map(|l| Some((field(l, "us=")?, field(l, "cycles=")?)))
+        .collect();
+    assert_eq!(readings.len(), 2, "{console}");
+    // ESP-IDF multiplies the count by 160 / 80 when it moves the CPU off the
+    // bootloader's 80 MHz, which comes out right only if the counter counted
+    // 80 MHz cycles until then. From the reset on, a microsecond is then 160
+    // cycles. The sketch reads the timer a few instructions before the
+    // counter; after the restart its timer figure also takes in the restart
+    // itself, from the sketch's last timer read to the reset. Half a
+    // millisecond (80 000 cycles) covers both. Counting the start-up in
+    // 160 MHz cycles and then letting ESP-IDF multiply it as well puts the
+    // count milliseconds ahead.
+    for (us, cycles) in readings {
+        assert!(
+            cycles.abs_diff(us * 160) < 80_000,
+            "us={us} cycles={cycles}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------

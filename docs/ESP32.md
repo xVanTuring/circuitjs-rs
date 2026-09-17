@@ -20,7 +20,7 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
-cargo test -p circuit-core --release --test esp32c3  # 端到端：7 组真实固件 + 板子接进电路（release 下约 1.6 s）
+cargo test -p circuit-core --release --test esp32c3  # 端到端：8 组真实固件 + 板子接进电路（release 下约 1.6 s）
 cargo test -p circuit-core --release --test esp32c3_examples  # 菜单里的 ESP32 示例电路
 cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
 cargo clippy --workspace --all-targets             # 期望：0 warning
@@ -56,8 +56,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
 | 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
-| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 17 个：7 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
-| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` 七个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 18 个：8 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗 / 周期计数器）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` / `cycles` 八个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
 | 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
 | 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
@@ -68,7 +68,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 写 x0 的 CSRRW 不读）、`ecall`/`ebreak`/`mret`/`wfi`。CSR：`mstatus`（只有 MIE/MPIE，MPP 恒为 11）、`misa`
 （RV32IMC，只读）、`mtvec`（向量模式 `base + 4 × cause`）、`mepc`、`mcause`、`mtval` 等；只读 CSR 写入报非法指令。
 乐鑫的性能计数器 CSR（`0x7E0`–`0x7E2`）由片上系统接管：交接时已在计周期（`esp_cpu_get_cycle_count`、
-`esp_random` 用到）。
+`esp_random` 用到），按 `SYSTEM_SYSCLK_CONF`/`SYSTEM_CPU_PER_CONF` 选的 CPU 频率计数（交接时是 PLL 80 MHz）。
 
 **时间**：1 tick = 160 MHz 的一个时钟周期（6.25 ns），每条指令 1 tick。外设都以 tick 计时并报告
 "下一件事发生在哪个 tick"，运行循环到点才服务；`wfi` 直接跳到下一个事件，所以空闲的草图（`delay` 里）
@@ -78,7 +78,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 **启动**：不跑 ROM 引导与二级 bootloader，而是直接做它们留下的结果——读 0x8000 的分区表，选 factory 或 ota_0，
 校验应用镜像，把 DROM/IROM 段映射进 MMU（128 项、64 KiB 页），把 RAM 段拷进 SRAM/RTC RAM，
 在 ROM 栈（`0x3FCDE710`）上从入口开始执行；并填好应用会去读的 ROM 变量（flash 参数结构、ROM 内存布局表、
-打印开关、coex 版本字符串）。
+打印开关、coex 版本字符串），CPU 时钟停在 bootloader 留下的 PLL 80 MHz（见 §3 第 20 条）。
 
 **ROM（`rom.rs`）**：`esp_rom_printf`、`esp_rom_delay_us`、复位原因、软件复位（真的重启芯片）、Cache 系列
 （不建模缓存，都是空操作或返回固定值）、CPU 频率、GPIO 矩阵与 IO MUX 选择、中断矩阵与 `esprv_intc_*`、
@@ -117,8 +117,9 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 中断看门狗（关中断死循环 300 ms 后 panic 重启，`esp_reset_reason` 为 5）与任务看门狗（订阅的任务不喂狗，
 报告任务名后 panic 重启，原因为 6）也有固件测试。实现了但还没有固件测试：开漏输出（`PAD_DRIVER`，有单元测试）。
 
-已知未解决：看门狗重启之后，中断里打印的早期日志时间戳（`E (625) task_wdt: …`）约是重启后实际时间的两倍；
-重启后应用确实把 ROM 的每微秒周期数更新成了 160，原因还没查清。只影响日志里的数字，不影响计时与复位。
+任务看门狗报告里的时间戳（`E (611) task_wdt: …`）约是重启后实际时间的两倍，这是 ESP-IDF 自己的算法，
+不是模型的错误（见 §3 第 19 条）。周期计数器与系统定时器对得上（`cycles` 固件测试：上电后与重启后
+都是每微秒 160 个周期，见第 20 条）。
 
 `Esp32c3::resets()` 记下上电以来的每次复位（tick 与 ROM 的复位原因码），`esp32c3_run` 结束时会列出来。
 
@@ -141,7 +142,8 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
   所以同一时刻 `millis()` 比真机小。
 - **每条指令 1 tick**：不建模流水线、分支预测、缓存未命中带来的时序差异；`delay` 之类的节奏是准的，
   忙等循环的长度只按指令条数算。
-- **CPU 频率固定 160 MHz**：`setCpuFrequencyMhz` 改的是 ROM 里报告的值，模型运行速度不变。
+- **CPU 频率固定 160 MHz**：`setCpuFrequencyMhz` 改的是时钟寄存器与 ROM 里报告的值，模型运行速度不变；
+  只有周期计数器（`esp_cpu_get_cycle_count`）按寄存器选的频率计数，这样 ESP-IDF 换频率时对它的换算才对。
 - **缓存与 MMU**：映射过的 flash 总是可读，没有缓存失效与命中时间；flash 编程/擦除瞬时完成。
 - **ADC 是理想直线**：`raw = round(V / 满量程 × 4095)`，无噪声、无偏置、无非线性。eFuse 里的校准点按这条直线
   烧写，所以 ESP-IDF 的第一步换算与模型完全一致；但 ESP-IDF 还会**减去它为真实芯片非线性准备的修正多项式**，
@@ -197,6 +199,17 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 18. **CPU 复位不复位 UART**：ESP-IDF 每次重启（包括 panic 之后）都用 ROM 的 `software_reset_cpu`，真机上 UART
     会把 FIFO 里剩下的字节继续发完。模型复位时整条总线重建，起初把这些字节丢了，panic 报告总在栈转储中间断掉；
     现在复位时把 UART0 还没发出的字节并入控制台，ROM 的 `uart_tx_wait_idle` 也按帧时长真的等待。
+19. **日志时间戳约是实际时间的两倍不是 bug**：ESP-IDF 5.5 的 `esp_log_timestamp` 在调度器启动后第一次被调用时，
+    把 `esp_log_early_timestamp()`（周期计数 ÷ 每毫秒周期数）存进静态变量 `base`，此后返回 `base + 节拍数`
+    （反汇编 ELF 里的 `esp_log_timestamp` 可见）。`wdt` 草图在看门狗报告之前没有打过任何日志，`base` 在重启后
+    309 ms 才取到，再加上 302 个节拍就是 611。这段算法在固件里，真机上一样会出现。
+20. **周期计数器要按 CPU 时钟寄存器选的频率计数**：`esp_clk_init` 把 CPU 从 bootloader 留下的频率切到 160 MHz 后，
+    把周期计数乘以"新频率 ÷ 旧频率"（`csrr 0x7e2` … `csrw 0x7e2`），旧频率由 `rtc_clk_cpu_freq_get_config` 从
+    `SYSTEM_SYSCLK_CONF`、`SYSTEM_CPU_PER_CONF` 读出。起初这两个寄存器没有模型、读成 0（晶振 40 MHz），计数器却一直按
+    160 MHz 计，于是启动那约 4.6 ms 被乘了 4，计数多出约 13.9 ms（看门狗日志因此是 625）。现在交接时按 bootloader 的结果
+    设成 PLL 80 MHz（`bootloader_clock_configure` 跑 `rtc_clk_init`；ESP-IDF 的 `esp_restart_noos` 重启前会先切回晶振，
+    所以重启后 bootloader 同样设 80 MHz），计数器按寄存器选的频率计数，`RTC_APB_FREQ_REG`（STORE5）也记下 80 MHz。
+    C3 的 bootloader ELF 在 `esp32c3-libs/3.3.11/bin/`，带符号，可以直接反汇编。
 
 ---
 

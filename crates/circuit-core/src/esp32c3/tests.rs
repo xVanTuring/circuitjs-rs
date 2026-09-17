@@ -135,27 +135,94 @@ fn registers_without_a_model_remember_writes_and_are_logged() {
 
 #[test]
 fn the_performance_counter_follows_the_clock_once_enabled() {
+    // The CPU starts at the bootloader's 80 MHz: two ticks per cycle.
     let mut soc = Esp32c3::new();
     soc.bus.now = 100;
     assert_eq!(
         soc.bus.csr_read(CSR_PCCR),
-        Some(100),
+        Some(50),
         "counting from the start"
     );
     assert!(soc.bus.csr_write(CSR_PCMR, 0));
     soc.bus.now = 500;
-    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(100), "stopped");
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(50), "stopped");
     assert!(soc.bus.csr_write(CSR_PCCR, 0));
     assert!(soc.bus.csr_write(CSR_PCMR, 1));
     soc.bus.now = 1_500;
-    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(1_000));
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(500));
     assert!(soc.bus.csr_write(CSR_PCCR, 7));
     soc.bus.now = 1_550;
-    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(57));
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(32));
     assert!(soc.bus.csr_write(CSR_PCMR, 0));
     soc.bus.now = 9_999;
-    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(57), "stopped");
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(32), "stopped");
     assert_eq!(soc.bus.csr_read(0x300), None, "mstatus stays the hart's");
+}
+
+#[test]
+fn the_cycle_counter_counts_cycles_of_the_cpu_clock_the_registers_select() {
+    let mut soc = Esp32c3::new();
+    let read = |soc: &mut Esp32c3, reg| soc.bus.read(reg, Width::Word).unwrap();
+    // The bootloader hands over on the PLL (SOC_CLK_SEL 1) at 80 MHz
+    // (CPUPERIOD_SEL 0), the fields `rtc_clk_cpu_freq_get_config` reads.
+    assert_eq!(read(&mut soc, SYSTEM_SYSCLK_CONF) >> 10 & 3, 1);
+    assert_eq!(read(&mut soc, SYSTEM_CPU_PER_CONF) & 3, 0);
+    // 1 000 ticks of 160 MHz are 500 cycles of 80 MHz.
+    soc.bus.now = 1_000;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(500));
+    // ESP-IDF's `esp_clk_init` switches to 160 MHz (CPUPERIOD_SEL 1): one
+    // cycle per tick, so 600 more ticks are 600 more cycles.
+    let per = read(&mut soc, SYSTEM_CPU_PER_CONF);
+    soc.bus
+        .write(SYSTEM_CPU_PER_CONF, Width::Word, per & !3 | 1)
+        .unwrap();
+    soc.bus.now = 1_600;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(1_100));
+    // `esp_restart_noos` goes back to the 40 MHz crystal, PRE_DIV_CNT 0
+    // (divide by 1): four ticks per cycle, so 400 ticks are 100 cycles.
+    soc.bus.write(SYSTEM_SYSCLK_CONF, Width::Word, 0).unwrap();
+    soc.bus.now = 2_000;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(1_200));
+    // RC_FAST (SOC_CLK_SEL 2) at its nominal 17.5 MHz, divided by 1:
+    // 3 200 ticks × 17.5 / 160 = 350 cycles.
+    soc.bus
+        .write(SYSTEM_SYSCLK_CONF, Width::Word, 2 << 10)
+        .unwrap();
+    soc.bus.now = 5_200;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(1_550));
+    assert!(
+        soc.bus.unmodelled().is_empty(),
+        "the clock registers have a model"
+    );
+}
+
+#[test]
+fn a_reset_hands_over_at_80_mhz_again_and_restarts_the_count() {
+    const RTC_CNTL_STORE5: u32 = rtc_cntl::BASE + rtc_cntl::STORE5;
+    let img = build(0x4200_0020, &[(0x4200_0020, &words(&[jal(0, 0)]))]);
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    let per = soc.bus.read(SYSTEM_CPU_PER_CONF, Width::Word).unwrap();
+    soc.bus
+        .write(SYSTEM_CPU_PER_CONF, Width::Word, per & !3 | 1)
+        .unwrap();
+    // `esp_restart_noos` records a 40 MHz APB clock in STORE5 before the
+    // CPU reset: 40 000 000 >> 12 = 9 765 = 0x2625, in both halves.
+    soc.bus
+        .write(RTC_CNTL_STORE5, Width::Word, 0x2625_2625)
+        .unwrap();
+    soc.run(10);
+    let at = soc.bus.now;
+    soc.reset(rom::RTC_SW_CPU_RESET);
+    // The bootloader, seeing an APB clock below 80 MHz, runs `rtc_clk_init`
+    // for 80 MHz, which also records it: 80 000 000 >> 12 = 19 531 = 0x4C4B.
+    assert_eq!(
+        soc.bus.read(SYSTEM_CPU_PER_CONF, Width::Word).unwrap() & 3,
+        0
+    );
+    assert_eq!(soc.bus.read(RTC_CNTL_STORE5, Width::Word), Ok(0x4C4B_4C4B));
+    soc.bus.now = at + 1_000;
+    assert_eq!(soc.bus.csr_read(CSR_PCCR), Some(500));
 }
 
 #[test]

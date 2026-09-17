@@ -283,7 +283,10 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 - **Time is ticks of the 160 MHz clock**, one per instruction, and every
   peripheral reports its next event; `wfi` jumps straight to it, so a sketch
   sitting in `delay()` costs almost no host time. The default 800 ticks per
-  timestep is real time at the default 5 µs step.
+  timestep is real time at the default 5 µs step. The CPU runs at 160 MHz
+  whatever its clock registers say; only the cycle counter follows them, so
+  ESP-IDF's rescaling of it when it leaves the bootloader's 80 MHz comes out
+  right.
 - **The peripherals the Arduino API reaches are modelled from the register
   headers**: the system timer (the FreeRTOS tick), both timer groups with their
   watchdogs, the RTC controller, the interrupt matrix, both UARTs (UART0 is the
@@ -292,11 +295,12 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the RMT transmitter, the
   I²C master (`Wire`, on the same transaction-level bus as the Uno, so the I²C
   LCD works with it), and factory eFuses including an ADC calibration
-  consistent with the model's ADC. Five sketches compiled by `arduino-cli` are
-  end-to-end tests: a blink with its uptime, inputs with an interrupt, serial
-  echo and an NVS boot counter, analog in and out with a hardware fade, a
-  `Wire` bus scan that prints "Hi" on an LCD1602 I²C wired to IO8/IO9, and
-  `LED_BUILTIN`.
+  consistent with the model's ADC. Eight sketches compiled by `arduino-cli`
+  are end-to-end tests: a blink with its uptime, inputs with an interrupt,
+  serial echo and an NVS boot counter, analog in and out with a hardware fade,
+  a `Wire` bus scan that prints "Hi" on an LCD1602 I²C wired to IO8/IO9,
+  `LED_BUILTIN`, restarts and a panic, both watchdogs, and the cycle counter
+  against the system timer.
 - **The board's RGB LED is drawn.** The Arduino core's ESP32-C3 variant makes
   `LED_BUILTIN` the on-board WS2812 on GPIO8, so even the stock Blink example
   goes through RMT. The board decodes GPIO8's own pulses with the WS2812B's
