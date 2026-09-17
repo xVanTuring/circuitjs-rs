@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`) and parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), and an ESP32-C3-DevKitM-1 (`226`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 770+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
+| Tests | 1030+ in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 70 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -263,6 +263,47 @@ maps it with the Servo library's 544–2400 µs defaults, and **parallel LCD
 a strobe of about a microsecond, in 4-bit or 8-bit wiring. Driven by anything
 other than a board they read their pins as voltages, as any other part does.
 
+The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `226`), which
+runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes
+(Arduino-ESP32 3.3.11, ESP-IDF 5.5.5) — FreeRTOS, the ESP-IDF drivers and all —
+on an RV32IMC core (`rv32/`) inside a model of the chip (`esp32c3/`). The
+implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
+
+- **The mask ROM is carried out natively, not loaded.** No Espressif ROM file is
+  needed. Each ROM function ESP-IDF calls is implemented by address in
+  `esp32c3/rom.rs` (136 entries: `printf`, delays, the interrupt matrix, MD5,
+  CRC32, the analog I²C registers, newlib string helpers, `qsort` calling back
+  into the firmware, and every libgcc integer and floating-point helper); an
+  address that has no implementation halts the chip and names itself.
+- **The boot is direct.** Instead of the ROM loader and the second-stage
+  bootloader, the model reads the partition table, checks the application
+  image, maps its flash segments through the MMU, copies its RAM segments and
+  starts at the entry point with the ROM variables the application reads
+  already filled in. So `millis()` starts earlier than on a bench board.
+- **Time is ticks of the 160 MHz clock**, one per instruction, and every
+  peripheral reports its next event; `wfi` jumps straight to it, so a sketch
+  sitting in `delay()` costs almost no host time. The default 800 ticks per
+  timestep is real time at the default 5 µs step.
+- **The peripherals the Arduino API reaches are modelled from the register
+  headers**: the system timer (the FreeRTOS tick), both timer groups with their
+  watchdogs, the RTC controller, the interrupt matrix, both UARTs (UART0 is the
+  console), the SPI flash controller and a flash chip (so `Preferences`/NVS
+  survives a power cycle), GPIO with the matrix and IO MUX, the one-shot ADC,
+  LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the I²C master (`Wire`, on
+  the same transaction-level bus as the Uno, so the I²C LCD works with it), and
+  factory eFuses including an ADC calibration consistent with the model's ADC.
+  Four sketches compiled by `arduino-cli` are end-to-end tests: a blink with
+  its uptime, inputs with an interrupt, serial echo and an NVS boot counter,
+  analog in and out with a hardware fade, and a `Wire` bus scan that prints
+  "Hi" on an LCD1602 I²C wired to IO8/IO9.
+- **Not modelled**: Wi-Fi and Bluetooth (no radio, PHY or stack ROM functions),
+  the USB Serial/JTAG port as a console (build with "USB CDC On Boot" disabled,
+  which is the DevKitM-1's default — its `Serial` is UART0 through the on-board
+  USB-UART bridge), SPI master, RMT (the on-board RGB LED), I2S, TWAI, the
+  crypto accelerators and sleep modes. The ADC is an ideal straight line, so
+  `analogReadMilliVolts` differs from the true voltage by what ESP-IDF's own
+  non-linearity correction subtracts (−47 to +6 mV at 12 dB).
+
 ## Layout
 
 | Path | Contents |
@@ -275,6 +316,10 @@ other than a board they read their pins as voltages, as any other part does.
 | `crates/circuit-core/src/avr/` | ATmega328P-class core, one file per peripheral: instruction decoder, memory map, interrupt plumbing, timers/USART/SPI/TWI/EEPROM/ADC, Intel HEX, base64 |
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
 | `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
+| `crates/circuit-core/src/rv32/` | an RV32IMC + Zicsr hart (machine mode): decoder, compressed instructions, CSRs, traps |
+| `crates/circuit-core/src/esp32c3/` | the ESP32-C3 chip, one file per block: memory map and run loop, the ROM functions, boot image and MMU, flash, interrupt matrix, timers, RTC, eFuse, UART, USB Serial/JTAG, GPIO, ADC, LEDC, I²C |
+| `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver |
+| `crates/circuit-core/examples/esp32c3_run.rs` | runs a flash image headless and reports where it stopped and which registers it wanted |
 | `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
 | `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |
 | `crates/circuit-core/src/i2c.rs` | the transaction-level I²C bus two wired elements talk over |

@@ -291,6 +291,62 @@ other does not. On the core side the only unmodelled peripheral a sketch can
 reach is EEPROM self-programming (`SPM` is a no-op, and only a bootloader would
 miss it).
 
+## The ESP32-C3: a system on a chip behind the same seam
+
+The second board keeps the Uno's split — a core that knows nothing of the
+solver, and one element that bridges it — but the core is three layers, not
+one, because the chip is:
+
+- **`rv32/` is only the instruction set.** `Hart` holds the registers, the pc
+  and the machine-mode CSRs, and `step` executes one instruction against a
+  `Bus` trait: `read`/`write`/`fetch16` for memory, and two optional hooks that
+  let the owner of the bus take over a CSR (the ESP32-C3's performance counter
+  lives in the chip, not the hart). Compressed instructions are expanded to
+  their 32-bit equivalents and run through the same decoder, so there is one
+  execution path to test. Nothing in `rv32/` knows it is an ESP32-C3; its tests
+  run on a 64 KiB RAM bus.
+- **`esp32c3/` is the chip.** `SocBus` implements `Bus`: SRAM seen from both
+  buses, the flash windows through the MMU, the ROM's data, and the peripheral
+  window, where a register address is dispatched to the block that owns it,
+  one file per block, each with its registers, reset values (from the ESP-IDF
+  register headers), timing and tests. `Esp32c3` owns the hart and the bus and
+  runs the loop.
+- **The ROM is code in `esp32c3/rom.rs`, not an image.** When the pc enters the
+  ROM window, the run loop calls the Rust function for that address instead of
+  fetching, and returns to `ra`. A function that needs the firmware — `qsort`'s
+  comparator — runs it through `call_guest`, which saves the hart, sets `ra` to
+  an address no ROM function occupies, and steps until the pc lands there.
+
+**Time is discrete and event-driven.** A tick is one period of the 160 MHz
+clock and every instruction costs one. Each timed block — the system timer,
+the timer groups, the UARTs, LEDC, the I²C controller — computes its state
+from the current tick rather than being clocked, and reports the tick of its
+next event; `SocBus::service` brings them all up to date, raises or drops the
+interrupt sources, and records the earliest next event. The run loop services
+when the clock reaches that tick, and when the hart is in `wfi` it jumps
+straight there. That is what makes an idle FreeRTOS system cheap, and it is
+also why PWM edges and I²C completions land on exact ticks: nothing polls.
+
+**Reset rebuilds the bus.** A watchdog or `esp_restart` constructs a fresh
+`SocBus` and moves across only what outlives a reset on the board: the flash
+and the flash chip, RTC memory and the RTC `STORE` registers, the console, and
+everything that belongs to the circuit rather than the chip (pad voltages, the
+I²C snapshot and traffic not yet delivered). Anything not moved is back at its
+reset value, which is the easiest way to be sure a peripheral's reset state
+matches its header.
+
+**The element is the Uno's again.** `elm/esp32c3.rs` presents 30 header posts;
+GPIO pads get a voltage source into an internal node behind a switched
+resistor (1 Ω driven, 45 kΩ pulled, 1e8 Ω released). In `step_finished` it
+presents the logic levels and the ADC voltages, hands the I²C controller a
+snapshot of what is wired to the pads the GPIO matrix routes SDA and SCL to,
+runs `ticks_per_step` ticks, delivers the bus traffic, and publishes pin
+traces from the chip's tick-stamped pad log — the same three shared layers
+(`i2c.rs`, `pin_trace.rs`, the serial drain) the Uno uses, so every I²C slave
+and trace reader works with either board. Firmware arrives as a `.bin`
+(`Elm::load_firmware_bin`, `uploadFirmwareBin` through the binding) and
+travels in the circuit file as a packed, base64 flash image.
+
 ## What a macOS front-end needs
 
 Nothing new in the core. A Swift front-end supplies:

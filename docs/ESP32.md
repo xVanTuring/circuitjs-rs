@@ -1,0 +1,289 @@
+# ESP32 仿真 — circuitjs-rs
+
+ESP32 这条线（RISC-V 核、ESP32-C3 片上系统、ESP32-C3-DevKitM-1 板元件）的专题文档：
+**现状、有意偏离、踩过的坑、往后怎么扩展**。要加外设、加 ROM 函数、加固件测试，从这里开始。
+
+与其他文档的分工：`README.md` 是面向读者的状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
+`docs/ARDUINO.md` 是 AVR/Uno 那条线（I²C 总线、引脚跳变记录这些两块板共用的层在那里讲得更细）。
+本文是实现向的细节，加了东西之后三处都要同步。
+
+`../circuitjs1/`（Java 原版，只读）**没有任何 ESP32/RISC-V 代码**——这块是纯新增，
+规范来源是 RISC-V 非特权/特权规范、ESP-IDF 5.5.5 随 Arduino-ESP32 3.3.11 发布的寄存器头文件
+（`soc/esp32c3/register/soc/*_reg.h`）、HAL 头文件（`hal/esp32c3/include/hal/*_ll.h`）、
+ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编译出来的固件本身。
+
+---
+
+## 0. 验证命令
+
+```bash
+cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
+
+cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
+cargo test -p circuit-core --release --test esp32c3  # 端到端：4 组真实固件 + 板子接进电路（release 下约 0.2 s）
+cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
+cargo clippy --workspace --all-targets             # 期望：0 warning
+
+# 无头运行任意固件，排查"卡在哪 / 缺哪个寄存器 / 缺哪个 ROM 函数"
+cargo run --release -p circuit-core --example esp32c3_run -- <sketch>.ino.merged.bin 2000
+```
+
+`esp32c3_run` 的选项：`[ms]` 运行的固件毫秒数；`--calls N` 单步并在结束时列出最后 N 次函数调用
+（地址喂给 `riscv32-esp-elf-addr2line -f -e <sketch>.ino.elf`）；`--window FROM TO` 打印这段毫秒内的每次调用；
+`--volts PAD V` 给 GPIO0–5 之一加电压（ADC 用）；`--peek ADDR N` 结束时读 N 个寄存器。
+它总会打印控制台输出、停机原因、程序计数器长时间不动的位置、中断矩阵状态、每个引脚的跳变次数，
+以及**固件读写过但没有模型的寄存器清单**——这份清单是加外设时最有用的线索。
+
+改了 `crates/` 之后**必须重建 wasm**，否则两个前端跑的还是旧核心：
+
+```bash
+wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
+```
+
+**worktree 必须和 `circuitjs1/` 同级**（`circuitjs/circuitjs-rs-esp32`），测试与 `corpus_report` 按相对路径
+`../circuitjs1` 找原版电路。
+
+---
+
+## 1. 现状
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| RISC-V 核 | `crates/circuit-core/src/rv32/` | RV32IMC + Zicsr，只有机器模式；压缩指令先展开成 32 位再执行；`Bus` trait 让片上系统接管访存与个别 CSR |
+| 片上系统 | `crates/circuit-core/src/esp32c3/mod.rs` | 内存映射、运行循环、复位、直接启动、事件调度 |
+| ROM | `esp32c3/rom.rs`、`esp32c3/md5.rs` | 用 Rust 按地址实现 ROM 函数（136 个入口），不加载乐鑫的 ROM 镜像 |
+| 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
+| 外设 | `esp32c3/` 其余文件 | 见下节 |
+| 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 13 个：4 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RST、存档往返、空板） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` 四个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
+| 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
+| 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
+
+### 已实现
+
+**CPU**：RV32I 全部、M 扩展（除零与溢出按规范给值）、C 扩展全部 16 位编码、Zicsr（CSRRW/S/C 及立即数版本；
+写 x0 的 CSRRW 不读）、`ecall`/`ebreak`/`mret`/`wfi`。CSR：`mstatus`（只有 MIE/MPIE，MPP 恒为 11）、`misa`
+（RV32IMC，只读）、`mtvec`（向量模式 `base + 4 × cause`）、`mepc`、`mcause`、`mtval` 等；只读 CSR 写入报非法指令。
+乐鑫的性能计数器 CSR（`0x7E0`–`0x7E2`）由片上系统接管：交接时已在计周期（`esp_cpu_get_cycle_count`、
+`esp_random` 用到）。
+
+**时间**：1 tick = 160 MHz 的一个时钟周期（6.25 ns），每条指令 1 tick。外设都以 tick 计时并报告
+"下一件事发生在哪个 tick"，运行循环到点才服务；`wfi` 直接跳到下一个事件，所以空闲的草图（`delay` 里）
+几乎不花宿主时间。本机 release 构建每秒能执行几千万条指令（开发时量到约 7500 万条）。
+
+**启动**：不跑 ROM 引导与二级 bootloader，而是直接做它们留下的结果——读 0x8000 的分区表，选 factory 或 ota_0，
+校验应用镜像，把 DROM/IROM 段映射进 MMU（128 项、64 KiB 页），把 RAM 段拷进 SRAM/RTC RAM，
+在 ROM 栈（`0x3FCDE710`）上从入口开始执行；并填好应用会去读的 ROM 变量（flash 参数结构、ROM 内存布局表、
+打印开关、coex 版本字符串）。
+
+**ROM（`rom.rs`）**：`esp_rom_printf`、`esp_rom_delay_us`、复位原因、软件复位（真的重启芯片）、Cache 系列
+（不建模缓存，都是空操作或返回固定值）、CPU 频率、GPIO 矩阵与 IO MUX 选择、中断矩阵与 `esprv_intc_*`、
+MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的寄存器按字节存下）、newlib 的一组字符串函数、
+`qsort`（比较函数回调进固件执行）、`itoa`、`strtoul`，以及 libgcc 的全部整数/浮点辅助函数（复数运算的四个除外）。
+碰到没实现的 ROM 地址就停机并报告地址，不会乱跑。
+
+**外设**（寄存器布局与复位值都来自头文件，每个文件顶部写明取舍）：
+
+| 外设 | 文件 | 要点 |
+|---|---|---|
+| 中断矩阵 + CPU 中断 | `intc.rs` | 62 个源映射到 31 条线；优先级 ≥ 阈值（且 > 0）才触发，同优先级取小线号 |
+| 系统定时器 | `systimer.rs` | 两个计数器、三个比较器（单次/周期），FreeRTOS 节拍靠它 |
+| 定时器组 ×2 | `timg.rs` | T0 定时器、看门狗（超时真的复位芯片，复位原因照实报告）、RTC 慢时钟校准 |
+| RTC 控制器 | `rtc_cntl.rs` | RTC 定时器、复位原因、STORE 寄存器（复位后保留） |
+| eFuse | `efuse.rs` | 出厂熔丝：MAC 02:C3:00:00:00:01（本地管理地址）、芯片版本 v0.4、ADC 校准（与模型 ADC 的直线一致） |
+| UART ×2 | `uart.rs` | FIFO、按波特率计时的帧、电平/锁存中断；UART0 是控制台 |
+| USB Serial/JTAG | `usj.rs` | 当作一直在读的主机：日志写进去不阻塞；**不作为控制台**（见 §2） |
+| SPI0/SPI1 + flash 芯片 | `spi_mem.rs`、`flash_chip.rs` | SPI1 执行用户命令与内建命令；flash 芯片照 JEDEC 命令编程/擦除（瞬时完成），NVS 因此可用 |
+| GPIO + IO MUX | `gpio.rs` | 22 个引脚、矩阵输出选择、上下拉、开漏、边沿/电平中断、带 tick 戳的跳变日志 |
+| ADC | `saradc.rs` | 单次采样；GPIO0–4 是 ADC1，GPIO5 是 ADC2；四档衰减满量程 750/1050/1300/2500 mV |
+| LEDC | `ledc.rs` | 4 个定时器、6 个通道；PWM 边沿按分频精确落到 tick；硬件渐变与完成中断 |
+| I²C | `i2c.rs` | 主机模式命令列表（开始/写/读/停止/结束、ACK 检查），按 SCL 周期计时，走电路的事务级总线 |
+
+### 现在能用什么 / 不能用什么
+
+能用，并有真实固件测试：`Serial`（收发）、`millis`/`delay`、`pinMode`/`digitalWrite`/`digitalRead`
+（含 `INPUT_PULLUP`/`INPUT_PULLDOWN`）、`attachInterrupt`、`analogRead`、`analogReadMilliVolts`、`analogWrite`、
+`ledcAttach`/`ledcRead`/`ledcFadeWithInterrupt`、`Wire`（主机：扫描、写、`requestFrom`）、`Preferences`（NVS，
+重新上电后还在）、`ESP.getChipModel`/`getChipRevision`/`getEfuseMac`，以及它们底下的 FreeRTOS 调度。
+
+实现了但还没有固件测试：`ESP.restart`（ROM 的软件复位会真的重启芯片）、看门狗超时复位、开漏输出
+（`PAD_DRIVER`，有单元测试）。
+
+不能用（会停机报告缺失的 ROM 函数，或卡在没有模型的寄存器上）：
+
+- **Wi-Fi / 蓝牙**：射频、PHY 与协议栈的 ROM 函数一个都没做，这是最大的缺口，短期也不打算做。
+- **"USB CDC On Boot" 打开的固件**：此时 `Serial` 走 USB Serial/JTAG，控制台看不到（见 §2）。
+- SPI 主机（GPSPI2）、RMT（包括板载 RGB LED 的 `rgbLedWrite`）、I2S、TWAI、温度传感器、硬件加解密加速器
+  （SHA/AES/RSA，`mbedtls` 会用到）、Light/Deep sleep 的唤醒、I²C 从机模式、ADC 连续采样（DMA）。
+- 不经 Arduino 的二级 bootloader、flash 加密、安全启动、OTA 切换分区（启动只认 factory/ota_0）。
+
+---
+
+## 2. 有意偏离（都在代码注释与 README/ARCHITECTURE 里写明）
+
+- **ROM 用 Rust 实现，不加载乐鑫的 ROM 镜像**：仓库与网页都不需要另外取得 ROM 文件；按地址实现的函数
+  只做 ESP-IDF 实际调用到的部分。代价是每遇到一个没实现的 ROM 函数就要补一个（`esp32c3_run` 会直接报地址）。
+  每次调用按"ROM 里大约要执行多少条指令"估一个 tick 数，不是实测。
+- **跳过 ROM 引导与二级 bootloader**：芯片从应用入口开始，时间从 0 算起；真机上这两段要花的时间这里没有，
+  所以同一时刻 `millis()` 比真机小。
+- **每条指令 1 tick**：不建模流水线、分支预测、缓存未命中带来的时序差异；`delay` 之类的节奏是准的，
+  忙等循环的长度只按指令条数算。
+- **CPU 频率固定 160 MHz**：`setCpuFrequencyMhz` 改的是 ROM 里报告的值，模型运行速度不变。
+- **缓存与 MMU**：映射过的 flash 总是可读，没有缓存失效与命中时间；flash 编程/擦除瞬时完成。
+- **ADC 是理想直线**：`raw = round(V / 满量程 × 4095)`，无噪声、无偏置、无非线性。eFuse 里的校准点按这条直线
+  烧写，所以 ESP-IDF 的第一步换算与模型完全一致；但 ESP-IDF 还会**减去它为真实芯片非线性准备的修正多项式**，
+  模型没有那段非线性，于是 `analogReadMilliVolts` 在 12 dB 下的读数比真实电压最多高约 6 mV、最多低 47 mV
+  （0.5 V 读 506，1.65 V 读 1640，1.8 V 读 1786，2.5 V 读 2453）。`analogRead` 的原始值与模型的直线完全一致。
+- **LEDC**：占空比寄存器的 4 位小数（抖动）忽略；RC_FAST 时钟按标称 17.5 MHz；`CLK_EN` 不门控
+  （ESP-IDF 在 C3 上从不置它）。
+- **I²C 走事务级总线**，与 Uno 相同（理由见 `docs/ARDUINO.md` 与 `i2c.rs` 模块注释）：SDA/SCL 引脚保持上拉电平，
+  不出现波形；一整张命令列表在它的比特时长结束时一次执行；无仲裁、时钟拉伸、超时。读到的是从设备上一个时间步
+  排好的字节。板子在固件把控制器接到引脚之前，按 Arduino 默认的 SDA=IO8、SCL=IO9 去取总线快照。
+- **控制台只接 UART0**：DevKitM-1 的 `Serial` 经板上 USB 转串口芯片接在 UART0。Arduino 的 C3 构建把
+  USB Serial/JTAG 设为 ESP-IDF 的第二控制台，启动日志会同时写两边，所以模型把 USB Serial/JTAG 当作一直在读的
+  主机、字节单独存着不并入控制台，否则日志会重复。代价是打开 "USB CDC On Boot" 编译的固件，`Serial` 输出看不到。
+- **随机数是固定种子的 xorshift32**：真机混入射频与 ADC 噪声；这里同一份固件同样输入逐位复现。
+- **eFuse 是只读的**：编程命令会完成但不烧写任何位。MAC 地址用本地管理地址，避免与真实设备混淆。
+- **板子不供电**：3V3/5V/GND 排针是无源的，和 Uno 一样；引脚高电平是 3.3 V 电压源经 1 Ω，内部上下拉 45 kΩ，
+  释放是 1e8 Ω；逻辑阈值取 1.65 V。
+- **电路每步只看一次引脚电平**：PWM 等快速跳变在芯片里是逐边沿的，电路只在时间步结束时看到当时的电平；
+  读引脚跳变记录的元件（74HC595、舵机、并口 LCD）能看到每个边沿。
+
+---
+
+## 3. 踩过的坑（别重踩）
+
+1. **worktree 放错位置测试会找不到原版电路**：必须和 `circuitjs1/` 同级。
+2. **RTC 慢时钟校准从复位起就要在跑**：ESP-IDF 启动时直接读校准结果，等不到它发起的那一次。
+3. **模拟模块的"校准完成/锁定"标志要读成已置位**：内部 I²C 上 `I2C_ULP` 与 `I2C_BBPLL` 的状态位，否则启动卡在轮询。
+4. **ROM 自己的数据要先填好**：`rom_spiflash_legacy_data` 指向的 flash 参数、`ets_rom_layout_p` 指向的内存布局表
+   （堆的起点从这里来）。
+5. **`qsort` 的比较函数在固件里**：ROM 函数要能回调固件（`call_guest`，返回地址是 ROM 窗口里一个不存在函数的地址）。
+6. **性能计数器在交接时已经在计数**：固件读周期计数从不先使能它。
+7. **中断阈值比较是 `>=`**：写成 `>` 时 FreeRTOS 的节拍中断永远进不来。
+8. **esptool 会插一个加载地址为 0 的填充段**让代码段对齐到页；bootloader 既不映射也不加载它，模型要跳过，
+   否则报"镜像截断"。
+9. **`millis()` 每两秒多出 5 ms 不是 bug**：Arduino 核心的 `loopTask` 在距上次让出超过 2000 ms 时
+   `vTaskDelay(5)`（`cores/esp32/main.cpp` 的 `yieldIfNecessary`）。
+10. **ADC 自校准把通道设成 `0xF`**：单元由 `ADC1/ADC2_ONETIME_SAMPLE` 使能位决定，不能从通道字段的第 3 位推断；
+    否则校准一直等不到完成中断。
+11. **没有 eFuse 校准数据时 `analogReadMilliVolts` 返回 0**（`adc_cali_create_scheme_curve_fitting` 报
+    "Calibration required eFuse bits not burnt"）。
+12. **LEDC 在 C3 上不设 `CLK_EN`**：按寄存器描述去门控时钟，PWM 永远不动。
+13. **Arduino 把满量程占空比改成 `2^bits`**：`ledcFade(…, 1023, …)` 最后读回 1024，引脚一直为高，这是库的行为。
+14. **对测试文件跑 `rustfmt` 会顺带格式化 `tests/harness/mod.rs`**（它是子模块），提交前 `git checkout` 恢复。
+15. **reset 会重建整条总线**：电路那一侧的东西（引脚电压、I²C 快照、未取走的总线事件、控制台）要显式带过去。
+
+---
+
+## 4. 扩展方向与配方
+
+### 候选方向（按对电路仿真的价值排）
+
+1. **RMT**：板载 WS2812（GPIO8）的 `rgbLedWrite`，并在板子图上画出颜色。
+2. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
+3. **USB Serial/JTAG 作为控制台**：给 "USB CDC On Boot" 打开的固件用；要先弄清 Arduino 的 HWCDC 怎么判断
+   主机已连接，并想清楚与启动日志重复的问题。
+4. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
+5. **更多开发板**（ESP32-C3 SuperMini、XIAO ESP32C3）：只是排针布局不同，芯片模型复用。
+6. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。
+7. Wi-Fi/蓝牙：不做。
+
+### 配方 A：让一份新固件跑起来
+
+1. 用 `arduino-cli` 编译（§5），拿到 `.ino.merged.bin` 和 `.ino.elf`。
+2. `esp32c3_run <merged.bin> 2000`：
+   - **停机 "unmodelled ROM function 0x4000xxxx"**：在 `ld/esp32c3.rom*.ld` 里查名字，在 `rom.rs` 加常量与实现
+     和单元测试（期望值来自 C 标准或头文件的函数说明）。
+   - **"pc stuck at …"**：`addr2line` 看卡在哪个函数；多半是在轮询一个没有模型的寄存器，查看结尾的未建模寄存器清单。
+   - **静默跑偏**：`--calls 40` 或 `--window` 看调用序列，和 ELF 反汇编对照。
+3. 给缺的外设建模（配方 B），直到控制台输出正确。
+4. 把应用镜像（`.ino.bin`，不是合并镜像）和源码（改名 `.ino.txt`）放进 `tests/fixtures/esp32c3/`，
+   在 `tests/esp32c3.rs` 写端到端测试，**期望值手算**并在注释里写出推导。
+
+### 配方 B：加一个外设
+
+1. 从 `soc/esp32c3/register/soc/<名字>_reg.h` 取基址（`reg_base.h`）、寄存器偏移、字段与复位值；
+   复位值按每个字段注释里的 `default` 拼出来，写成 `(偏移, 复位值)` 表放在文件里。
+2. 从 `hal/esp32c3/include/hal/<名字>_ll.h` 看 ESP-IDF 实际怎么写它——**以驱动的用法为准**，寄存器描述里有些位
+   在 C3 上根本不用（比如 LEDC 的 `CLK_EN`）。
+3. 新建 `esp32c3/<名字>.rs`：GPL 头、模块注释写清来源与取舍、`read`/`write`、需要计时的话 `update(now)` +
+   `next_event()`、有中断的话 `irq()`，单元测试放在同文件。
+4. 接进 `mod.rs`：`SocBus` 字段、`register_read`/`register_write` 分发、`service`（更新）、`sync_interrupts`
+   （中断源号查 `soc/interrupts.h`，注意枚举里带 `=` 的别名不占号）、`reschedule`（下一个事件）；
+   复位时如果有电路侧的状态要带过去，在 `start` 里处理。
+5. 输出信号要进 GPIO 矩阵的，在 `gpio.rs` 的 `compute_drive` 里认它的信号号（`soc/gpio_sig_map.h`），
+   由外设通过 `set_signal(信号, 电平, tick)` 报告每次变化。
+6. 电路侧需要的输入/输出，在 `Esp32c3` 上加方法，由 `elm/esp32c3.rs` 的 `step_finished` 每步调用。
+
+### 配方 C：加一个 ROM 函数
+
+地址来自 `ld/esp32c3.rom.ld`（及 `.libc`、`.newlib`、`.libgcc` 等）；参数在 a0–a7，64 位整数与 `double` 占两个寄存器
+（低位在前），返回同理；实现完设 `pc = ra`。读写固件内存用 `peek8/peek32/poke8`，越界会停机报告。
+需要调用固件函数时用 `call_guest`。每个函数返回一个大致的 tick 数。
+
+---
+
+## 5. 工具链与 fixture 生成
+
+需要用户自己装（本文不执行安装）：
+
+```bash
+brew install arduino-cli
+arduino-cli core install esp32:esp32@3.3.11
+```
+
+编译（默认板子选项：4 MiB QIO flash、CPU 160 MHz、"USB CDC On Boot" 关闭、默认分区表）：
+
+```bash
+arduino-cli compile -b esp32:esp32:esp32c3 \
+  --build-path <草稿区>/build --output-dir <草稿区>/out <草图目录>
+```
+
+`out/` 里：`<草图>.ino.bin` 是应用镜像（fixture 用它）、`.ino.merged.bin` 是从 0 开始的整片 flash
+（`esp32c3_run` 与网页上传都能用）、`.ino.partitions.bin` 是分区表（和 `fixtures/esp32c3/partitions.bin` 相同时不用再放）、
+`.ino.elf` 调试用。工具在 `~/Library/Arduino15/packages/esp32/tools/`：`esp-rv32/2601/bin/riscv32-esp-elf-*`
+（`objdump -d`、`addr2line -f -i`、`nm -n`），头文件与链接脚本在 `esp32c3-libs/3.3.11/`。
+
+网页里上传：两种文件都接受。应用镜像会被放到 0x10000，并配上与 `arduino-cli` 默认分区表逐字节相同的分区表
+（MD5 行也对得上）。电路文件里存的是用到的 4 KiB 扇区打包后的 URL 安全 base64，没写过的 flash 不占地方。
+
+---
+
+## 6. 文件地图
+
+```
+crates/circuit-core/src/rv32/
+  mod.rs          Hart、Bus trait、异常与陷入、mret、wfi
+  exec.rs         32 位指令译码执行（含 M 扩展与 SYSTEM/CSR）
+  compressed.rs   16 位压缩指令展开
+  csr.rs          CSR 存储与各寄存器的可写掩码
+  testutil.rs     测试用的内存总线与指令编码器（只在测试里编译）
+crates/circuit-core/src/esp32c3/
+  mod.rs          内存映射、SocBus、运行循环、复位与直接启动、对宿主的接口
+  rom.rs          ROM 函数（按地址分发）、ROM 变量的初值、回调固件
+  md5.rs          ROM 的 MD5
+  image.rs        分区表与应用镜像解析
+  flash.rs        MMU
+  firmware.rs     上传文件 → 整片 flash、默认分区表、电路文件里的打包格式
+  flash_chip.rs   SPI NOR flash 芯片
+  spi_mem.rs      SPI0/SPI1 控制器
+  intc.rs         中断矩阵
+  systimer.rs     系统定时器
+  timg.rs         定时器组（含看门狗、RTC 校准）
+  rtc_cntl.rs     RTC 控制器
+  efuse.rs        eFuse 控制器与出厂熔丝
+  uart.rs         UART
+  usj.rs          USB Serial/JTAG
+  gpio.rs         GPIO、GPIO 矩阵、IO MUX
+  saradc.rs       ADC
+  ledc.rs         LED PWM
+  i2c.rs          I²C 控制器（主机）
+  tests.rs        芯片级测试
+crates/circuit-core/src/elm/esp32c3.rs     ESP32-C3-DevKitM-1 板元件
+crates/circuit-core/tests/esp32c3.rs       端到端测试
+crates/circuit-core/tests/fixtures/esp32c3/ 固件与源码
+crates/circuit-core/examples/esp32c3_run.rs 无头运行与排查
+```
