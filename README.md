@@ -289,18 +289,23 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   watchdogs, the RTC controller, the interrupt matrix, both UARTs (UART0 is the
   console), the SPI flash controller and a flash chip (so `Preferences`/NVS
   survives a power cycle), GPIO with the matrix and IO MUX, the one-shot ADC,
-  LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the I²C master (`Wire`, on
-  the same transaction-level bus as the Uno, so the I²C LCD works with it), and
-  factory eFuses including an ADC calibration consistent with the model's ADC.
-  Four sketches compiled by `arduino-cli` are end-to-end tests: a blink with
-  its uptime, inputs with an interrupt, serial echo and an NVS boot counter,
-  analog in and out with a hardware fade, and a `Wire` bus scan that prints
-  "Hi" on an LCD1602 I²C wired to IO8/IO9.
+  LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the RMT transmitter, the
+  I²C master (`Wire`, on the same transaction-level bus as the Uno, so the I²C
+  LCD works with it), and factory eFuses including an ADC calibration
+  consistent with the model's ADC. Five sketches compiled by `arduino-cli` are
+  end-to-end tests: a blink with its uptime, inputs with an interrupt, serial
+  echo and an NVS boot counter, analog in and out with a hardware fade, a
+  `Wire` bus scan that prints "Hi" on an LCD1602 I²C wired to IO8/IO9, and
+  `LED_BUILTIN`.
+- **The board's RGB LED is drawn.** The Arduino core's ESP32-C3 variant makes
+  `LED_BUILTIN` the on-board WS2812 on GPIO8, so even the stock Blink example
+  goes through RMT. The board decodes GPIO8's own pulses with the WS2812B's
+  timing and paints the colour it latched.
 - **Not modelled**: Wi-Fi and Bluetooth (no radio, PHY or stack ROM functions),
   the USB Serial/JTAG port as a console (build with "USB CDC On Boot" disabled,
   which is the DevKitM-1's default — its `Serial` is UART0 through the on-board
-  USB-UART bridge), SPI master, RMT (the on-board RGB LED), I2S, TWAI, the
-  crypto accelerators and sleep modes. The ADC is an ideal straight line, so
+  USB-UART bridge), SPI master, RMT receive, I2S, TWAI, the crypto
+  accelerators and sleep modes. The ADC is an ideal straight line, so
   `analogReadMilliVolts` differs from the true voltage by what ESP-IDF's own
   non-linearity correction subtracts (−47 to +6 mV at 12 dB).
 
@@ -317,8 +322,8 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `crates/circuit-core/src/elm/` | the `Elm` trait and every element, in families |
 | `crates/circuit-core/src/elm/arduino.rs` | the Arduino Uno: 28 header pins, firmware carrier, GPIO bridge to the solver |
 | `crates/circuit-core/src/rv32/` | an RV32IMC + Zicsr hart (machine mode): decoder, compressed instructions, CSRs, traps |
-| `crates/circuit-core/src/esp32c3/` | the ESP32-C3 chip, one file per block: memory map and run loop, the ROM functions, boot image and MMU, flash, interrupt matrix, timers, RTC, eFuse, UART, USB Serial/JTAG, GPIO, ADC, LEDC, I²C |
-| `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver |
+| `crates/circuit-core/src/esp32c3/` | the ESP32-C3 chip, one file per block: memory map and run loop, the ROM functions, boot image and MMU, flash, interrupt matrix, timers, RTC, eFuse, UART, USB Serial/JTAG, GPIO, ADC, LEDC, RMT, I²C |
+| `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver, the on-board RGB LED |
 | `crates/circuit-core/examples/esp32c3_run.rs` | runs a flash image headless and reports where it stopped and which registers it wanted |
 | `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
 | `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |

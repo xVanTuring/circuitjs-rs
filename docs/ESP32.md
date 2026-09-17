@@ -20,7 +20,7 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
-cargo test -p circuit-core --release --test esp32c3  # 端到端：4 组真实固件 + 板子接进电路（release 下约 0.2 s）
+cargo test -p circuit-core --release --test esp32c3  # 端到端：5 组真实固件 + 板子接进电路（release 下约 0.2 s）
 cargo test -p circuit-wasm an_esp32c3                # wasm 会话里上传 .bin 并收到串口输出
 cargo clippy --workspace --all-targets             # 期望：0 warning
 
@@ -55,8 +55,8 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
 | 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **226**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布 |
-| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 13 个：4 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RST、存档往返、空板） |
-| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` 四个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
+| 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 15 个：5 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板） |
+| fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` 五个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
 | 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 ESP32-C3，上传按钮在 ESP32 时接受 `.bin` |
 | 调试工具 | `crates/circuit-core/examples/esp32c3_run.rs` | 见 §0 |
@@ -99,6 +99,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 | GPIO + IO MUX | `gpio.rs` | 22 个引脚、矩阵输出选择、上下拉、开漏、边沿/电平中断、带 tick 戳的跳变日志 |
 | ADC | `saradc.rs` | 单次采样；GPIO0–4 是 ADC1，GPIO5 是 ADC2；四档衰减满量程 750/1050/1300/2500 mV |
 | LEDC | `ledc.rs` | 4 个定时器、6 个通道；PWM 边沿按分频精确落到 tick；硬件渐变与完成中断 |
+| RMT（发送） | `rmt.rs` | 通道 0/1；符号在发送器走到时才从 RMT 内存读（发送中补写的符号会发出去）；结束/阈值/循环/越界中断 |
 | I²C | `i2c.rs` | 主机模式命令列表（开始/写/读/停止/结束、ACK 检查），按 SCL 周期计时，走电路的事务级总线 |
 
 ### 现在能用什么 / 不能用什么
@@ -106,7 +107,8 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 能用，并有真实固件测试：`Serial`（收发）、`millis`/`delay`、`pinMode`/`digitalWrite`/`digitalRead`
 （含 `INPUT_PULLUP`/`INPUT_PULLDOWN`）、`attachInterrupt`、`analogRead`、`analogReadMilliVolts`、`analogWrite`、
 `ledcAttach`/`ledcRead`/`ledcFadeWithInterrupt`、`Wire`（主机：扫描、写、`requestFrom`）、`Preferences`（NVS，
-重新上电后还在）、`ESP.getChipModel`/`getChipRevision`/`getEfuseMac`，以及它们底下的 FreeRTOS 调度。
+重新上电后还在）、`ESP.getChipModel`/`getChipRevision`/`getEfuseMac`、`LED_BUILTIN`（Arduino 的 C3 变体把它定义成
+板载 RGB LED，`digitalWrite` 走 RMT）与 `rgbLedWrite`，以及它们底下的 FreeRTOS 调度。
 
 实现了但还没有固件测试：`ESP.restart`（ROM 的软件复位会真的重启芯片）、看门狗超时复位、开漏输出
 （`PAD_DRIVER`，有单元测试）。
@@ -115,7 +117,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 
 - **Wi-Fi / 蓝牙**：射频、PHY 与协议栈的 ROM 函数一个都没做，这是最大的缺口，短期也不打算做。
 - **"USB CDC On Boot" 打开的固件**：此时 `Serial` 走 USB Serial/JTAG，控制台看不到（见 §2）。
-- SPI 主机（GPSPI2）、RMT（包括板载 RGB LED 的 `rgbLedWrite`）、I2S、TWAI、温度传感器、硬件加解密加速器
+- SPI 主机（GPSPI2）、RMT 接收、I2S、TWAI、温度传感器、硬件加解密加速器
   （SHA/AES/RSA，`mbedtls` 会用到）、Light/Deep sleep 的唤醒、I²C 从机模式、ADC 连续采样（DMA）。
 - 不经 Arduino 的二级 bootloader、flash 加密、安全启动、OTA 切换分区（启动只认 factory/ota_0）。
 
@@ -150,6 +152,10 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
   释放是 1e8 Ω；逻辑阈值取 1.65 V。
 - **电路每步只看一次引脚电平**：PWM 等快速跳变在芯片里是逐边沿的，电路只在时间步结束时看到当时的电平；
   读引脚跳变记录的元件（74HC595、舵机、并口 LCD）能看到每个边沿。
+- **RMT 不做载波调制**（复位值里 `CARRIER_EN` 是 1，ESP-IDF 不用载波时会关掉它）；多通道同步启动与接收通道不建模。
+- **板载 RGB LED 不在电路里**：它解码 GPIO8 自己的脉冲（按 WS2812B 数据手册：高电平 ≥ 0.6 µs 为 1，
+  低电平 ≥ 50 µs 锁存），不消耗电流；画出来的颜色比字节值亮（非零通道映射到 64–255），否则 Arduino 默认的
+  亮度 64 在屏幕上几乎是黑的。芯片 RST 不清掉颜色（LED 由板上 3V3 供电），仿真复位与重新上传才清。
 
 ---
 
@@ -175,6 +181,10 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 13. **Arduino 把满量程占空比改成 `2^bits`**：`ledcFade(…, 1023, …)` 最后读回 1024，引脚一直为高，这是库的行为。
 14. **对测试文件跑 `rustfmt` 会顺带格式化 `tests/harness/mod.rs`**（它是子模块），提交前 `git checkout` 恢复。
 15. **reset 会重建整条总线**：电路那一侧的东西（引脚电压、I²C 快照、未取走的总线事件、控制台）要显式带过去。
+16. **Arduino 的 C3 变体里 `LED_BUILTIN` 不是普通引脚**：它是 `SOC_GPIO_PIN_COUNT + 8`，`digitalWrite` 会转去
+    `rgbLedWrite` 走 RMT。没有 RMT 模型时，最普通的 Blink 例子会在等发送完成时永远阻塞，控制台一个字也没有。
+17. **web-next 的串口面板按元件序号记板子**：换成另一个元件数相同的电路时，同一序号上的板子种类可能变了，
+    要按种类重新扫描，否则上传会走错加载函数、旧日志也会串过来（smoke 里有这一条）。
 
 ---
 
@@ -182,8 +192,9 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 
 ### 候选方向（按对电路仿真的价值排）
 
-1. **RMT**：板载 WS2812（GPIO8）的 `rgbLedWrite`，并在板子图上画出颜色。
-2. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
+1. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
+2. **WS2812 灯带元件**：板子上的解码器（`elm/esp32c3.rs` 的 `Ws2812`）已经按引脚跳变记录工作，挪成独立元件读
+   `pin_trace` 即可，Uno 也能用。
 3. **USB Serial/JTAG 作为控制台**：给 "USB CDC On Boot" 打开的固件用；要先弄清 Arduino 的 HWCDC 怎么判断
    主机已连接，并想清楚与启动日志重复的问题。
 4. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
@@ -280,6 +291,7 @@ crates/circuit-core/src/esp32c3/
   gpio.rs         GPIO、GPIO 矩阵、IO MUX
   saradc.rs       ADC
   ledc.rs         LED PWM
+  rmt.rs          RMT 发送
   i2c.rs          I²C 控制器（主机）
   tests.rs        芯片级测试
 crates/circuit-core/src/elm/esp32c3.rs     ESP32-C3-DevKitM-1 板元件

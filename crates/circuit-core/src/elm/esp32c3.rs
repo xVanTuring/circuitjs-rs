@@ -28,6 +28,10 @@
 //! * The I²C controller talks to the devices wired to its SDA and SCL pads
 //!   through the circuit's transaction-level bus ([`crate::i2c`]), as the
 //!   Uno's TWI does; the two pads themselves stay at their pull-ups.
+//! * The board's WS2812 RGB LED on GPIO8 (the Arduino core's `LED_BUILTIN`
+//!   and `RGB_BUILTIN`) decodes the pad's own pulses, whatever drives them,
+//!   and is drawn in the colour it latched, lifted so that the dim values
+//!   sketches use still show; it is not in the circuit and draws no current.
 //!
 //! The firmware travels in the circuit file as one base64 token holding the
 //! packed flash image ([`crate::esp32c3::firmware::pack`]).
