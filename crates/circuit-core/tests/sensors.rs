@@ -202,3 +202,78 @@ fn without_a_supply_there_is_no_echo() {
     }
     assert_eq!(info(&c, ElmKind::Hcsr04)[3], "unpowered");
 }
+
+// ---------------------------------------------------------------------------
+// DHT22
+// ---------------------------------------------------------------------------
+
+/// `dht22_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): the Adafruit DHT library's read on
+/// D2, spelled out, printing "temperature humidity" every 250 ms.
+const DHT22_HEX: &str = include_str!("fixtures/dht22_uno.hex");
+
+/// A board and a DHT22 at (-200, 32) — VCC, SDA, NC, GND down its left edge
+/// — at `celsius` and `rh`, SDA to D2 over a labelled net.
+fn board_and_dht(cycles_per_step: u32, celsius: f64, rh: f64, dht_first: bool) -> String {
+    let mut parts = vec![
+        uno(DHT22_HEX, cycles_per_step),
+        format!("230 -200 32 -104 80 0 {celsius} {rh}"),
+    ];
+    if dht_first {
+        parts.reverse();
+    }
+    parts.extend([
+        net((0, 48), "DATA"),
+        net((-200, 48), "DATA"),
+        "R -200 32 -248 32 0 0 40 5 0 0 0.5".to_string(),
+        gnd((-200, 80)),
+    ]);
+    join(&parts)
+}
+
+#[test]
+fn a_sketch_reads_the_dht22_bit_by_bit_whatever_the_step() {
+    // The whole exchange — 1.1 ms start, the answer, forty bits timed by
+    // counting digitalRead loops — is about 6 ms of firmware: inside one
+    // 65536-cycle step, across a dozen at 8000. Every bit is decided by
+    // whether its high lasted longer than its low, so every one of them has
+    // to reach the sketch while it is counting.
+    for (cycles_per_step, dht_first) in [(65536, false), (65536, true), (8000, false)] {
+        let what = format!("{cycles_per_step} cycles a step, sensor first: {dht_first}");
+        let mut c = Circuit::new(&board_and_dht(cycles_per_step, 24.0, 40.0, dht_first));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{what}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let lines = serial_lines(&mut c, 2, 3000);
+        c.assert_clean();
+        assert_eq!(lines, ["24.0 40.0", "24.0 40.0"], "{what}");
+        assert_eq!(info(&c, ElmKind::Dht22)[3], "replies = 2", "{what}");
+    }
+}
+
+#[test]
+fn a_new_reading_on_the_sensor_is_what_the_next_read_gets() {
+    let mut c = Circuit::new(&board_and_dht(65536, 24.0, 40.0, false));
+    serial_lines(&mut c, 1, 3000);
+    let i = c.elm(ElmKind::Dht22);
+    let mut t = c.sim.elms[i].edit_info(0).expect("a temperature row");
+    t.value = -12.3;
+    c.sim.elms[i].set_edit_value(0, &t, &mut c.sim.st);
+    let mut h = c.sim.elms[i].edit_info(1).expect("a humidity row");
+    h.value = 65.5;
+    c.sim.elms[i].set_edit_value(1, &h, &mut c.sim.st);
+    let lines = serial_lines(&mut c, 1, 3000);
+    assert_eq!(lines, ["-12.3 65.5"]);
+}
+
+#[test]
+fn an_unpowered_dht22_leaves_the_read_failing() {
+    let body = board_and_dht(65536, 24.0, 40.0, false)
+        .replace("R -200 32 -248 32 0 0 40 5 0 0 0.5", "g -200 32 -248 32 0");
+    let mut c = Circuit::new(&body);
+    let lines = serial_lines(&mut c, 1, 3000);
+    assert_eq!(lines, ["failed"]);
+    assert_eq!(info(&c, ElmKind::Dht22)[3], "unpowered");
+}
