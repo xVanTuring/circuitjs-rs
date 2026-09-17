@@ -257,6 +257,9 @@ impl Elm for RgbLedElm {
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(RGB_POSTS - 1))
     }
+    fn resizable(&self) -> bool {
+        false
+    }
     fn non_linear(&self) -> bool {
         true
     }
@@ -506,6 +509,9 @@ impl Elm for LedBarGraphElm {
     }
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(2 * SEGMENTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
     }
     fn non_linear(&self) -> bool {
         true

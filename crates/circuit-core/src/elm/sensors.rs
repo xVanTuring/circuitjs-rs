@@ -254,6 +254,9 @@ impl Elm for Hcsr04Elm {
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(SONAR_POSTS - 1))
     }
+    fn resizable(&self) -> bool {
+        false
+    }
     fn internal_node_count(&self) -> usize {
         1
     }
@@ -675,6 +678,9 @@ impl Elm for Dht22Elm {
     }
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(DHT_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
     }
     fn internal_node_count(&self) -> usize {
         1

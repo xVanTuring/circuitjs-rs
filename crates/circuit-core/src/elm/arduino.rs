@@ -445,6 +445,10 @@ impl Elm for ArduinoElm {
         POST_COUNT
     }
 
+    fn resizable(&self) -> bool {
+        false
+    }
+
     fn internal_node_count(&self) -> usize {
         N_DRIVE
     }

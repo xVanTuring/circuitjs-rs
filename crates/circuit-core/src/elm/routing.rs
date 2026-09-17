@@ -665,6 +665,17 @@ impl Elm for TextElm {
         self.base.flags & TEXT_FLAG_CENTER != 0
     }
 
+    /// `TextElm.drag`: the text is carried along by the pointer. (The
+    /// original was handed the raw pointer position; the port's hook gets it
+    /// snapped, so text lands on the grid like everything else.)
+    fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
+        self.base.x = x;
+        self.base.y = y;
+        self.base.x2 = x + 16;
+        self.base.y2 = y;
+        self.set_points();
+    }
+
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let hl = self.needs_highlight(ctx);
         let col = if hl {

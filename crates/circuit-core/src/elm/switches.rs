@@ -243,26 +243,30 @@ const SW2_FLAG_CENTER_OFF: i32 = 1;
 
 impl Switch2Elm {
     pub fn new(x: i32, y: i32) -> Self {
-        Switch2Elm {
+        let mut e = Switch2Elm {
             sw: SwitchElm::new_momentary(x, y, false),
             link: 0,
             throw_count: 2,
             swposts: Vec::new(),
             swpoles: Vec::new(),
-        }
+        };
+        e.sw.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let sw = SwitchElm::undump(x1, y1, x2, y2, f, toks)?;
         let link = toks.next_i32()?;
         let throw_count = toks.next_i32().unwrap_or(2);
-        Some(Switch2Elm {
+        let mut e = Switch2Elm {
             sw,
             link,
             throw_count,
             swposts: Vec::new(),
             swpoles: Vec::new(),
-        })
+        };
+        e.sw.base.no_diagonal = true;
+        Some(e)
     }
 
     fn has_center_off(&self) -> bool {

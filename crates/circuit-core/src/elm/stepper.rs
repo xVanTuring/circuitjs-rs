@@ -194,6 +194,9 @@ impl Elm for StepperMotorElm {
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(MOTOR_POSTS - 1))
     }
+    fn resizable(&self) -> bool {
+        false
+    }
 
     fn set_points(&mut self) {
         let (x, y) = (self.base.x, self.base.y);
@@ -589,6 +592,9 @@ impl Elm for A4988Elm {
     }
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(DRIVER_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
     }
     fn non_linear(&self) -> bool {
         true

@@ -1738,7 +1738,7 @@ pub const TRIODE_GRID_CURRENT_R: f64 = 6000.0;
 
 impl TriodeElm {
     pub fn new(x: i32, y: i32) -> Self {
-        TriodeElm {
+        let mut e = TriodeElm {
             base: crate::elm::Base::at(x, y),
             mu: 93.0,
             kg1: 680.0,
@@ -1756,12 +1756,15 @@ impl TriodeElm {
             cath: [Point::new(0, 0); 4],
             midgrid: Point::new(0, 0),
             midcath: Point::new(0, 0),
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Self {
         let mut e = TriodeElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.mu = toks.next_f64().unwrap_or(93.0);
         e.kg1 = toks.next_f64().unwrap_or(680.0);
         e

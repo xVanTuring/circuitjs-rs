@@ -603,6 +603,31 @@ impl Elm for PotElm {
 /// `TransformerElm.FLAG_REVERSE`.
 pub const TRANSFORMER_FLAG_REVERSE: i32 = 4;
 
+/// The shortest transformer (plain or custom) that placing or resizing
+/// makes. The coils are drawn 12 either side of the middle of the part, so a
+/// shorter one has them outside its own posts.
+const TRANSFORMER_MIN_LENGTH: i32 = 32;
+
+/// Where a placed or resized transformer's end may go when pulled towards
+/// `(x, y)` from its other end: `None` when the part would be shorter than
+/// [`TRANSFORMER_MIN_LENGTH`], otherwise the pointer with the vertical offset
+/// (the winding gap) cut to the length.
+///
+/// The original took any gap, but `setPoints` measures `dn` along the
+/// diagonal before flattening the part, which pushes the two coils together as
+/// the gap outgrows the length: at 48 long and 192 tall they are 5 units
+/// apart and draw as a single line. Every transformer in the bundled examples
+/// is 48–80 long with a gap of at most 48. Loaded files keep whatever shape
+/// they were saved with.
+fn transformer_end(fixed: (i32, i32), x: i32, y: i32) -> Option<(i32, i32)> {
+    let length = (x - fixed.0).abs();
+    if length < TRANSFORMER_MIN_LENGTH {
+        return None;
+    }
+    let dy = y - fixed.1;
+    Some((x, fixed.1 + dy.signum() * dy.abs().min(length)))
+}
+
 /// `TransformerElm` — a two-winding transformer with two internal nodes, one
 /// per winding's far end.
 ///
@@ -628,7 +653,7 @@ pub struct TransformerElm {
 
 impl TransformerElm {
     pub fn new(x: i32, y: i32) -> Self {
-        TransformerElm {
+        let mut e = TransformerElm {
             base: crate::elm::Base::at(x, y),
             inductance: 4.0,
             ratio: 1.0,
@@ -643,12 +668,15 @@ impl TransformerElm {
             pt_coil: [Point::new(0, 0); 4],
             pt_core: [Point::new(0, 0); 4],
             dots: None,
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let mut e = TransformerElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.width = 32.max(iabs(y2 - y1));
         e.inductance = toks.next_f64()?;
         e.ratio = toks.next_f64()?;
@@ -745,23 +773,57 @@ impl Elm for TransformerElm {
 
     fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
         // `TransformerElm.drag`: the vertical component of the drag becomes
-        // the gap between the windings (`width = max(32, |yy - y|)`, computed
-        // before the collapse below, as in the original), and a drag that
-        // never leaves the starting column collapses the element to zero size
-        // — the primary is forced onto `point1.y`, so a "vertical"
+        // the gap between the windings (`width = max(32, |yy - y|)`), and a
+        // drag that never leaves the starting column collapses the element to
+        // zero size — the primary is forced onto `point1.y`, so a "vertical"
         // transformer has coincident posts and divides its geometry by zero.
-        let (bx, by) = {
-            let b = self.base();
-            (b.x, b.y)
-        };
-        self.width = 32.max((y - by).abs());
-        let (nx, ny) = if x == bx { (bx, by) } else { (x, y) };
-        {
-            let b = self.base_mut();
-            b.x2 = nx;
-            b.y2 = ny;
-        }
+        // The port also collapses a part shorter than
+        // `TRANSFORMER_MIN_LENGTH` and cuts the gap to the length; see
+        // `transformer_end`.
+        let (bx, by) = (self.base.x, self.base.y);
+        let (nx, ny) = transformer_end((bx, by), x, y).unwrap_or((bx, by));
+        self.width = 32.max((ny - by).abs());
+        self.base.x2 = nx;
+        self.base.y2 = ny;
         self.set_points();
+    }
+
+    /// The ends may not share a column, for the reason `drag` gives, and the
+    /// winding gap is re-derived from them the way `undump` derives it
+    /// (`max(32, |y2 - y|)`). The original's `movePoint` left the gap as it
+    /// was, so a resized transformer changed shape when the file was reloaded.
+    fn move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        let (other_x, other_y) = if n == 0 {
+            (self.base.x2, self.base.y2)
+        } else {
+            (self.base.x, self.base.y)
+        };
+        if x == other_x {
+            return false;
+        }
+        let old_width = self.width;
+        self.width = 32.max((y - other_y).abs());
+        if self.base_move_point(n, x, y) {
+            return true;
+        }
+        self.width = old_width;
+        self.set_points();
+        false
+    }
+
+    /// The vertical offset between the ends is the winding gap, so the
+    /// handles are not straightened; they obey the placing rules of
+    /// `transformer_end` instead.
+    fn resize(&mut self, _grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        let fixed = if n == 0 {
+            (self.base.x2, self.base.y2)
+        } else {
+            (self.base.x, self.base.y)
+        };
+        match transformer_end(fixed, x, y) {
+            Some((x, y)) => self.move_point(n, x, y),
+            None => false,
+        }
     }
 
     fn reset(&mut self) {
@@ -1444,6 +1506,7 @@ impl CustomTransformerElm {
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let mut e = CustomTransformerElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.width = 32;
         e.inductance = toks.next_f64()?;
         e.coupling_coef = toks.next_f64()?;
@@ -1703,18 +1766,33 @@ impl Elm for CustomTransformerElm {
         // `point1.y` and measures `dn` from the x difference alone, so a
         // drag that never left the starting column would give every post
         // the same point and divide the coil layout by zero. (The width
-        // line the plain class has is commented out in the original.)
-        let (bx, by) = {
-            let b = self.base();
-            (b.x, b.y)
+        // line the plain class has is commented out in the original.) The
+        // port extends the refusal to parts shorter than
+        // `TRANSFORMER_MIN_LENGTH`, whose coils would fall outside the posts;
+        // the height does not matter here, since the coils are a fixed size.
+        let (bx, by) = (self.base.x, self.base.y);
+        let (nx, ny) = if (x - bx).abs() < TRANSFORMER_MIN_LENGTH {
+            (bx, by)
+        } else {
+            (x, y)
         };
-        let (nx, ny) = if x == bx { (bx, by) } else { (x, y) };
-        {
-            let b = self.base_mut();
-            b.x2 = nx;
-            b.y2 = ny;
-        }
+        self.base.x2 = nx;
+        self.base.y2 = ny;
         self.set_points();
+    }
+
+    /// The ends may not share a column, for the reason `drag` gives.
+    fn move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        let other_x = if n == 0 { self.base.x2 } else { self.base.x };
+        x != other_x && self.base_move_point(n, x, y)
+    }
+
+    /// Like `drag`, resizing does not straighten the part (`set_points`
+    /// flattens it onto the first end's row whatever the second end's height)
+    /// and refuses a part shorter than `TRANSFORMER_MIN_LENGTH`.
+    fn resize(&mut self, _grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        let other_x = if n == 0 { self.base.x2 } else { self.base.x };
+        (x - other_x).abs() >= TRANSFORMER_MIN_LENGTH && self.move_point(n, x, y)
     }
 
     fn reset(&mut self) {
@@ -2058,7 +2136,7 @@ pub struct TransLineElm {
 
 impl TransLineElm {
     pub fn new(x: i32, y: i32) -> Self {
-        TransLineElm {
+        let mut e = TransLineElm {
             base: crate::elm::Base::at(x, y),
             delay: 1000.0 * DEFAULT_MAX_TIME_STEP,
             imped: 75.0,
@@ -2079,7 +2157,9 @@ impl TransLineElm {
             max_time_step: DEFAULT_MAX_TIME_STEP,
             delay_is_default: true,
             grid_size: 16,
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
@@ -2190,7 +2270,11 @@ impl Elm for TransLineElm {
     fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
         // `TransLineElm.drag`: the line snaps to whichever axis the drag
         // travelled further, and the rail separation `width` takes the other
-        // offset, at least one grid square.
+        // offset. The original's minimum was one grid square, but the hatched
+        // body between the rails is one grid square wide whatever the
+        // separation, so a straight drag put the posts on the body's corners
+        // and drew a bare strip (the bundled examples use 48–80). The port's
+        // minimum is two grid squares, which leaves a lead on each side.
         let (bx, by) = {
             let b = self.base();
             (b.x, b.y)
@@ -2198,7 +2282,7 @@ impl Elm for TransLineElm {
         let w1 = grid_size.max((y - by).abs());
         let w2 = grid_size.max((x - bx).abs());
         let (nx, ny) = if w1 > w2 { (bx, y) } else { (x, by) };
-        self.width = if w1 > w2 { w2 } else { w1 };
+        self.width = (2 * grid_size).max(if w1 > w2 { w2 } else { w1 });
         {
             let b = self.base_mut();
             b.x2 = nx;
@@ -2500,6 +2584,7 @@ impl RelayElm {
         let coil_r = toks.next_f64()?;
         let mut e = RelayElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.pole_count = pole_count;
         e.inductance = inductance;
         e.coil_current = coil_current;

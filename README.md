@@ -76,7 +76,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`) and a DHT22 temperature and humidity sensor (`230`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 893 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
+| Tests | 909 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 73 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -130,6 +130,17 @@ Where the port *diverges*, it is deliberate and documented at the site:
   `java.util.Random`-compatible LCG and uses ordered maps, so a circuit replays
   identically. The RNG reproduces Java's stream exactly for a given seed, including
   the `Math.abs(Integer.MIN_VALUE)` overflow quirk in `getrand`.
+- **Resizing keeps parts well-formed.** The original's handle drag (`movePoint`)
+  let a part that may not be diagonal (an op-amp, a transistor) be skewed, with its
+  pins stranded off the grid, and let an SCR or a triac collapse to zero length
+  and draw out to the origin. The port keeps such parts horizontal or vertical
+  while resizing, refuses any shape that would leave a part without size, and
+  offers no resize handles on parts drawn at a fixed size (chips, boards,
+  displays). Placing or resizing a transformer keeps its winding gap no taller
+  than the part is long (a taller gap squeezes both coils into one line), and a
+  transmission line dragged out straight gets two grid squares of rail
+  separation instead of one. Loaded files keep their shapes. See
+  `docs/DEVIATIONS.md`.
 - **No wall-clock in the simulation.** `runCircuit`'s frame pacing moved out to the
   caller, so results do not depend on host timing. `ProbeElm`/`TestPointElm` measure
   with simulation time, not `System.currentTimeMillis()`.

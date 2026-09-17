@@ -574,14 +574,16 @@ pub struct InverterElm {
 
 impl InverterElm {
     pub fn new(x: i32, y: i32) -> Self {
-        InverterElm {
+        let mut e = InverterElm {
             base: crate::elm::Base::at(x, y),
             slew_rate: 0.5,
             high_voltage: last_high_voltage_get(),
             last_output_voltage: 0.0,
             gate_poly: crate::geom::Polygon::new(),
             pcircle: Point::new(0, 0),
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Self {

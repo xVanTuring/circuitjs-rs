@@ -674,6 +674,19 @@ impl Base {
         }
         self.current = 0.0;
     }
+
+    /// Where defining point `n` (0 = `(x, y)`, otherwise `(x2, y2)`) goes when
+    /// pulled towards `(x, y)` by a part that may not be diagonal: onto the
+    /// horizontal or vertical line through the other point, whichever the
+    /// pointer is further along — the `noDiagonal` rule of `CircuitElm.drag`.
+    pub fn straightened(&self, n: usize, x: i32, y: i32) -> (i32, i32) {
+        let (fx, fy) = if n == 0 { (self.x2, self.y2) } else { (self.x, self.y) };
+        if (fx - x).abs() < (fy - y).abs() {
+            (fx, y)
+        } else {
+            (x, fy)
+        }
+    }
 }
 
 // ===========================================================================
@@ -1531,18 +1544,13 @@ pub trait Elm {
     /// original did.
     fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
         let _ = grid_size;
-        let (bx, by, no_diagonal) = {
+        let (nx, ny) = {
             let b = self.base();
-            (b.x, b.y, b.no_diagonal)
-        };
-        let (nx, ny) = if no_diagonal {
-            if (bx - x).abs() < (by - y).abs() {
-                (bx, y)
+            if b.no_diagonal {
+                b.straightened(1, x, y)
             } else {
-                (x, by)
+                (x, y)
             }
-        } else {
-            (x, y)
         };
         {
             let b = self.base_mut();
@@ -1550,6 +1558,81 @@ pub trait Elm {
             b.y2 = ny;
         }
         self.set_points();
+    }
+
+    /// Port of `CircuitElm.movePoint`, given where the point goes rather than
+    /// how far it moves: `n == 0` moves `(x, y)`, any other `n` `(x2, y2)`.
+    /// The row and column drags use this directly; resizing goes through
+    /// [`Elm::resize`].
+    ///
+    /// Returns false, leaving the element exactly as it was, when the move
+    /// would leave it without size. The original reverted coincident endpoints
+    /// before `setPoints` ("to prevent the user dragging points to create zero
+    /// sized nodes that then render improperly"), but parts that collapse
+    /// themselves inside `setPoints` — `SCRElm` sets `x2 = x` when its leads
+    /// have no room for the gate — got past that check and drew their geometry
+    /// out to the circuit origin. So the port also reverts a move after which
+    /// [`Elm::creation_failed`] holds when it did not before.
+    fn move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        self.base_move_point(n, x, y)
+    }
+
+    /// The shared body of [`Elm::move_point`], for overrides to call.
+    fn base_move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        let was_failed = self.creation_failed();
+        let old = {
+            let b = self.base();
+            (b.x, b.y, b.x2, b.y2)
+        };
+        let collapsed = {
+            let b = self.base_mut();
+            if n == 0 {
+                b.x = x;
+                b.y = y;
+            } else {
+                b.x2 = x;
+                b.y2 = y;
+            }
+            b.x == b.x2 && b.y == b.y2
+        };
+        if !collapsed {
+            self.set_points();
+            if was_failed || !self.creation_failed() {
+                return true;
+            }
+        }
+        self.set_position(old.0, old.1, old.2, old.3);
+        false
+    }
+
+    /// Resizing: drag handle `n` (see [`Elm::move_point`]) to `(x, y)`.
+    /// Returns false when the element refused the shape and kept its own.
+    ///
+    /// A part that may not be diagonal ([`Base::no_diagonal`]) lands on the
+    /// horizontal or vertical line through its other end, as it does while
+    /// being placed. The original's handle drag skipped that rule, so it could
+    /// skew an op-amp or a transistor and strand its pins off the grid where
+    /// no wire reaches them; the port keeps such parts straight
+    /// (`docs/DEVIATIONS.md`). Parts whose own `drag` has other rules override
+    /// this as well.
+    fn resize(&mut self, grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        let _ = grid_size;
+        let (x, y) = {
+            let b = self.base();
+            if b.no_diagonal {
+                b.straightened(n, x, y)
+            } else {
+                (x, y)
+            }
+        };
+        self.move_point(n, x, y)
+    }
+
+    /// Whether the part's shape follows its two handles. Parts drawn at a
+    /// fixed size from `(x, y)` — chips, boards, displays — ignore their far
+    /// point, so they offer no resize handles.
+    fn resizable(&self) -> bool {
+        true
     }
 
     fn is_selected(&self) -> bool {

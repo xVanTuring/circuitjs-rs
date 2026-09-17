@@ -23,6 +23,8 @@
 - **示波器的自动量程要每帧推进，否则小信号只剩一条直线。** 原版在 `Scope.draw` 里每画一帧就把每个单位的 `scale` 减半、再按 2 的幂翻倍到刚好盖住窗口峰值（`calcPlotScale` + `draw()` 末尾的 `reduceRange` 循环）；移植里这一步是核心的 `Scope::advance_auto_scale()`，前端画条时必须每帧调 `scopeAdvanceScale(i)`，且要在读 `scopeInfo` **之前**。漏掉它就只会"只增不减"：信号比文件里的 scale 小、或者信号衰减之后，曲线就贴在面板中线（原版靠这个衰减自动跟随）。`o` 行里的 scale 写的就是当前自动量程，所以保存时会带上它——原版也如此。
 - **示波器的采样间隔是 `max_time_step`，不是 `timeStep()`。** 环形缓冲按 `max_time_step * speed` 推进（`Simulator::scopes_time_step`），而 `timeStep()` 是自适应步长，两者能差一个量级。`web-next` 的图表一开始用了后者，于是时间轴、网格和游标读数全都落在错的量级上。新接口 `scopeSampleInterval(i)` 就是为此存在的：优先用它。
 - **读示波器数据必须遵守帧序：`setScopeLayout` → `setScopeSpeed` → `scopeAdvanceScale` → 读。** `setScopeLayout` 在宽度变化时会重建并清空环形缓冲，`scopeAdvanceScale` 决定这一帧的比例尺；顺序错了就会用到上一帧的量程或过期数据。另外 `scopePlotData` 只给最近的 `min(rect.width, 点数)` 列，不是整个环。
+- **尺寸手柄是元件的两个定义点 `(x, y)`/`(x2, y2)`，不是引脚。** 早先的手势按"离指针最近的引脚"来抓，再把 0 号以外的引脚一律映射到 `(x2, y2)`：抓晶体管的集电极、运放的输入端，都会把另一个端点直接拉到指针处，元件被扭歪、引脚落到网格外。对两端引脚的元件（电阻）这两者恰好重合，所以只测电阻发现不了。
+- **`undump` 里整体替换 `base` 会丢掉 `new()` 设的标记。** `let mut e = X::new(..); e.base = Base::at_points(..)` 这种写法把 `no_diagonal` 一起覆盖掉了：变压器、继电器、自定义变压器新建时禁止斜放，从文件加载后就不禁止了。`tests/editing.rs` 同时检查新建和加载两条路径。
 - **放置元件必须拖拽。** 原版（和移植）在 `mouseUp` 时用 `creation_failed()` 丢弃零尺寸元件（`x == x2 && y == y2`），导线还要求至少 32 单位。所以"点一下放一个"是不成立的，右键菜单的"在此处添加"必须自己给一个默认长度（`Session.addAt` 用 32 单位）。
 - **右键菜单的删除/剪切/复制作用在"选中的元素 **加上** 鼠标下那个元素"上**（原版 `willDelete = ce.isSelected() || ce.isMouseElm()`）。核心为此加了 `Editor::select_element(sim, i, additive)`，前端把上下文元素并进选区再跑普通命令，不必给每个元素做一套专用命令。
 - **`vite build` 只在构建时把 `web/pkg` 复制进 `dist/`。** 所以改完核心、只重建 `web/pkg` 就跑 `node web/scripts/smoke.mjs`（复用旧 `dist/`）测的仍是旧模块——必须走 `npm run smoke`（它会先 build）。这个坑真的骗过一次：读数"没变化"被当成"改动无害"。

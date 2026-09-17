@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use circuit_core::draw::{DisplayList, TextMetrics};
-use circuit_core::editor::{self, Editor, MouseMode, View};
+use circuit_core::editor::{self, Editor, Handles, MouseMode, View};
 use circuit_core::elm::registry;
 use circuit_core::elm::EditWidget;
 use circuit_core::geom::Rect;
@@ -34,8 +34,16 @@ pub enum Gesture {
     AddElm(usize),
     /// Moving the selection.
     DragSelected,
-    /// Moving one post of one element.
-    DragPost(usize, usize),
+    /// Resizing one element by one of its two handles (0 = `(x, y)`, 1 =
+    /// `(x2, y2)`). `press` is the grid point the press snapped to and `start`
+    /// where the handle was then: the handle goes to `start` plus the
+    /// pointer's snapped travel since `press`.
+    DragHandle {
+        elm: usize,
+        handle: usize,
+        press: (i32, i32),
+        start: (i32, i32),
+    },
     /// Rubber-band selecting from a fixed origin, in circuit coordinates.
     Select { origin: (i32, i32) },
     /// Moving every post on one grid row, identified by its y.
@@ -286,6 +294,7 @@ impl Session {
         self.editor.redo_stack.clear();
         self.editor.mouse_elm = None;
         self.editor.mouse_post = None;
+        self.editor.mouse_handle = None;
         self.editor.drag_elm = None;
         self.editor.drag_from = None;
         self.editor.selected_area = None;
@@ -441,15 +450,44 @@ impl Session {
             Gesture::AddElm(i) => Some(i),
             _ => None,
         };
+        let handles = self.handles();
         self.dl = editor::render(
             &mut self.sim,
             &settings,
             mouse,
             rubber_band,
             pending,
+            handles,
             metrics,
         );
         self.dl.ops().to_vec()
+    }
+
+    /// Which endpoint markers the frame shows. `CirSim.paint` chose them by
+    /// `tempMouseMode`: the gesture in progress, or the configured mode when
+    /// the button is up.
+    fn handles(&self) -> Handles {
+        let hovered = self.editor.mouse_elm.map(|elm| (elm, self.editor.mouse_handle));
+        match self.gesture {
+            Gesture::DragHandle { elm, handle, .. } => Handles::Endpoints {
+                active: Some((elm, Some(handle))),
+            },
+            Gesture::DragSelected | Gesture::DragRow(_) | Gesture::DragColumn(_) => {
+                Handles::Endpoints { active: None }
+            }
+            Gesture::AddElm(_) | Gesture::Pan => Handles::None,
+            Gesture::Select { .. } | Gesture::None => match self.editor.mode {
+                MouseMode::Select => match hovered {
+                    Some((elm, grabbed)) => Handles::Hover { elm, grabbed },
+                    None => Handles::None,
+                },
+                MouseMode::DragPost => Handles::Endpoints { active: hovered },
+                MouseMode::DragSelected | MouseMode::DragRow | MouseMode::DragColumn => {
+                    Handles::Endpoints { active: None }
+                }
+                _ => Handles::None,
+            },
+        }
     }
 
     /// The string table of the last frame, unit-separator joined.
@@ -643,6 +681,7 @@ impl Session {
     fn after_history_change(&mut self) {
         self.editor.mouse_elm = None;
         self.editor.mouse_post = None;
+        self.editor.mouse_handle = None;
         self.editor.drag_elm = None;
         self.editor.drag_from = None;
         self.editor.selected_area = None;

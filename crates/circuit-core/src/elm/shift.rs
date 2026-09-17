@@ -213,6 +213,9 @@ impl Elm for Hc595Elm {
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(POSTS - 1))
     }
+    fn resizable(&self) -> bool {
+        false
+    }
     fn non_linear(&self) -> bool {
         true
     }
@@ -612,6 +615,9 @@ impl Elm for Hc165Elm {
     }
     fn post(&self, n: usize) -> Point {
         self.post_point(n.min(HC165_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
     }
     fn non_linear(&self) -> bool {
         true

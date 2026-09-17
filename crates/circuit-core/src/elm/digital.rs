@@ -3808,6 +3808,24 @@ impl Elm for ChipElm {
         }
     }
 
+    /// `ChipElm.drag`: the chip follows the pointer's row, and dragging to the
+    /// right is what gives it a size. A drag to the left changes nothing, so a
+    /// chip released there is still sizeless and is not created.
+    fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
+        if x >= self.base.x {
+            self.base.y = y;
+            self.base.y2 = y;
+            self.base.x2 = x;
+        }
+        self.set_points();
+    }
+
+    /// The body is laid out from `(x, y)` at a fixed size; `x2` only records
+    /// how far the chip was dragged out.
+    fn resizable(&self) -> bool {
+        false
+    }
+
     fn set_points(&mut self) {
         self.clock_points = None;
         let x0 = self.base.x + self.cspc2;
