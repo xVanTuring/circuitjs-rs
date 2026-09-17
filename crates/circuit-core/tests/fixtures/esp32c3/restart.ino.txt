@@ -1,0 +1,27 @@
+// Restarts on the ESP32-C3: ESP.restart() twice, then a load from address 0,
+// which ESP-IDF's panic handler reports and restarts from. A counter in RTC
+// memory that is not initialised at start-up survives every restart but a
+// power-on.
+RTC_NOINIT_ATTR int restarts;
+
+void setup() {
+  Serial.begin(115200);
+  esp_reset_reason_t reason = esp_reset_reason();
+  if (reason == ESP_RST_POWERON) {
+    restarts = 0;
+  }
+  Serial.printf("reason=%d restarts=%d\n", (int)reason, restarts);
+  restarts++;
+  if (restarts <= 2) {
+    Serial.flush();
+    ESP.restart();
+  } else if (restarts == 3) {
+    Serial.flush();
+    volatile int *nowhere = nullptr;
+    Serial.printf("%d\n", *nowhere);
+  }
+}
+
+void loop() {
+  delay(1000);
+}

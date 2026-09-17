@@ -290,6 +290,48 @@ fn led_builtin_is_the_rgb_led_driven_through_rmt() {
     assert_eq!(highs.len(), 4 * 24);
 }
 
+/// `fixtures/esp32c3/restart.ino.txt`, built the same way: two
+/// `ESP.restart()`s, then a load from address 0, with a counter in
+/// `RTC_NOINIT_ATTR` memory.
+const RESTART: &[u8] = include_bytes!("fixtures/esp32c3/restart.bin");
+
+#[test]
+fn restarts_and_a_panic_reboot_the_chip_and_keep_rtc_memory() {
+    let mut soc = boot(RESTART);
+    let console = console_after(&mut soc, 600);
+    let lines: Vec<&str> = console.lines().collect();
+    // esp_reset_reason(): ESP_RST_POWERON 1, ESP_RST_SW 3, ESP_RST_PANIC 4
+    // (`esp_system.h`). The counter lives in RTC fast memory that start-up
+    // does not clear, so only the power-on zeroes it.
+    assert_eq!(
+        &lines[..3],
+        [
+            "reason=1 restarts=0",
+            "reason=3 restarts=1",
+            "reason=3 restarts=2"
+        ]
+    );
+    assert_eq!(
+        lines[3],
+        "Guru Meditation Error: Core  0 panic'ed (Load access fault). Exception was unhandled."
+    );
+    // mcause 5 is a load access fault; mtval is the address, 0.
+    assert!(
+        console.contains("MCAUSE  : 0x00000005  MTVAL   : 0x00000000"),
+        "{console}"
+    );
+    // The whole report is out before the reset, down to its last line.
+    let rebooting = lines
+        .iter()
+        .position(|l| *l == "Rebooting...")
+        .expect("the report ends");
+    assert_eq!(lines[rebooting + 1..], ["reason=4 restarts=3"]);
+    // ESP-IDF restarts with the ROM's software_reset_cpu every time:
+    // RTC_SW_CPU_RESET, 12 (`rom/rtc.h`).
+    let reasons: Vec<u32> = soc.resets().iter().map(|r| r.1).collect();
+    assert_eq!(reasons, [12, 12, 12]);
+}
+
 // ---------------------------------------------------------------------------
 // The board in a circuit
 // ---------------------------------------------------------------------------

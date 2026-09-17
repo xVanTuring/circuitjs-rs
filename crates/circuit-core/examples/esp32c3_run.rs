@@ -154,6 +154,12 @@ fn main() {
             soc.hart.csr(MSTATUS)
         );
     }
+    for (tick, reason) in soc.resets() {
+        eprintln!(
+            "reset at {:.3} ms, reason {reason}",
+            *tick as f64 / tick_ms as f64
+        );
+    }
     // `--peek ADDR N`: N registers from ADDR (hex), as the firmware would
     // read them now.
     if let Some(i) = args.iter().position(|a| a == "--peek") {

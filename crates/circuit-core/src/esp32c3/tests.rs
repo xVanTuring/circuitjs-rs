@@ -182,6 +182,20 @@ fn soc_unmodelled_is_empty() -> bool {
 }
 
 #[test]
+fn console_bytes_queued_at_a_reset_still_come_out() {
+    let img = build(0x4200_0020, &[(0x4200_0020, &words(&[jal(0, 0)]))]);
+    let mut soc = Esp32c3::new();
+    soc.load_flash(&flash_with(&img)).unwrap();
+    soc.bus.uart[0].transmit_blocking(b"last words", 0);
+    soc.run(10);
+    soc.reset(rom::RTC_SW_CPU_RESET);
+    assert_eq!(soc.take_console(), b"last words");
+    assert_eq!(soc.resets(), [(10, rom::RTC_SW_CPU_RESET)]);
+    soc.boot().unwrap();
+    assert!(soc.resets().is_empty(), "power-on starts the log again");
+}
+
+#[test]
 fn erased_flash_does_not_boot() {
     let mut soc = Esp32c3::new();
     assert_eq!(soc.load_flash(&[]), Err(ImageError::NoPartitionTable));

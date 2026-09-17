@@ -641,7 +641,13 @@ pub struct Esp32c3 {
     halt: Option<Halt>,
     /// What `esp_rom_get_reset_reason` reports for the current run.
     reset_reason: u32,
+    /// Resets the chip has done without a power-on, as (tick, `RESET_REASON`
+    /// code), newest last; the oldest go past `MAX_RESETS_KEPT`.
+    resets: Vec<(u64, u32)>,
 }
+
+/// How many resets `Esp32c3::resets` remembers.
+pub const MAX_RESETS_KEPT: usize = 16;
 
 impl Default for Esp32c3 {
     fn default() -> Self {
@@ -657,7 +663,14 @@ impl Esp32c3 {
             bus: SocBus::new(),
             halt: None,
             reset_reason: rom::POWERON_RESET,
+            resets: Vec::new(),
         }
+    }
+
+    /// Resets since power-on other than power-on itself — software restarts,
+    /// watchdogs — as (tick, `RESET_REASON` code), newest last.
+    pub fn resets(&self) -> &[(u64, u32)] {
+        &self.resets
     }
 
     pub fn halt(&self) -> Option<&Halt> {
@@ -678,6 +691,7 @@ impl Esp32c3 {
     /// tick count survive.
     pub fn boot(&mut self) -> Result<AppImage, ImageError> {
         self.reset_reason = rom::POWERON_RESET;
+        self.resets.clear();
         self.start(false)
     }
 
@@ -686,19 +700,29 @@ impl Esp32c3 {
     /// they do on the chip.
     fn reset(&mut self, reason: u32) {
         self.reset_reason = reason;
+        if self.resets.len() == MAX_RESETS_KEPT {
+            self.resets.remove(0);
+        }
+        self.resets.push((self.bus.now, reason));
         if let Err(e) = self.start(true) {
             self.halt = Some(Halt::BootFailed(e));
         }
     }
 
     fn start(&mut self, retain_rtc: bool) -> Result<AppImage, ImageError> {
-        let old = std::mem::replace(&mut self.bus, SocBus::new());
+        let mut old = std::mem::replace(&mut self.bus, SocBus::new());
         self.bus.now = old.now;
         self.bus.flash = old.flash;
         // The flash chip is a separate part: its non-volatile status bits
         // survive, as its contents do.
         self.bus.flash_chip = old.flash_chip;
+        // Console bytes still queued in UART0 are kept. A CPU reset (the
+        // ROM's software_reset_cpu, which ESP-IDF restarts with, after a
+        // panic too) leaves the UART sending them; for a whole-system reset
+        // this model lets them out as well rather than cut a last line short.
         self.bus.console = old.console;
+        let queued = old.uart[0].drain();
+        self.bus.console.extend(queued);
         // The circuit outside survives too: the voltages on the pads, and
         // what is wired to the I²C pads.
         self.bus.pad_microvolts = old.pad_microvolts;

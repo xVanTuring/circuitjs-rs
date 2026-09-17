@@ -207,6 +207,16 @@ impl Uart {
         std::mem::take(&mut self.sent)
     }
 
+    /// Everything handed to the transmitter, sent or still queued, emptying
+    /// it: what a reset that leaves the UART running would still put on the
+    /// wire.
+    pub fn drain(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.sent);
+        out.extend(self.tx.drain(..));
+        self.shifting = None;
+        out
+    }
+
     fn rx_timeout_at(&self) -> Option<u64> {
         if self.reg(CONF1) & CONF1_RX_TOUT_EN == 0
             || self.rx.is_empty()
@@ -248,6 +258,16 @@ impl Uart {
             if at <= now {
                 self.latched |= INT_RXFIFO_TOUT;
             }
+        }
+    }
+
+    /// The tick at which the transmitter will have sent everything queued:
+    /// `now` when it is idle already.
+    pub fn idle_at(&self, now: u64) -> u64 {
+        match self.shifting {
+            // The front of `tx` is the byte on the wire.
+            Some(done) => done + self.frame_ticks() * (self.tx.len().max(1) as u64 - 1),
+            None => now,
         }
     }
 

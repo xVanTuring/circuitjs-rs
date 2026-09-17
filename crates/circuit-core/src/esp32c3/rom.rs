@@ -377,8 +377,18 @@ impl Esp32c3 {
             ETS_INSTALL_PUTC1 | ETS_INSTALL_PUTC2 => {}
             ESP_ROM_DELAY_US => return Ok(self.arg(0) as u64 * TICKS_PER_US),
             ETS_APB_BACKUP_INIT_LOCK_FUNC | ESP_ROM_NEWLIB_INIT_COMMON_MUTEXES => {}
-            // Console output is immediate, so the transmitter is always idle.
-            UART_TX_WAIT_IDLE => {}
+            // `void uart_tx_wait_idle(uint8_t uart_no)`: returns once the
+            // transmitter has sent what is queued, which takes as long as those
+            // frames do. `esp_restart` relies on it so that the last lines —
+            // a panic report — are out before the chip resets.
+            UART_TX_WAIT_IDLE => {
+                let now = self.bus.now;
+                let idle = match self.arg(0) {
+                    n @ 0..=1 => self.bus.uart[n as usize].idle_at(now),
+                    _ => now,
+                };
+                return Ok(CALL_TICKS + (idle - now));
+            }
             // The cache is not modelled: mapped flash is always readable,
             // and there is no autoload state to report or restore.
             CACHE_ENABLE_ICACHE
@@ -1666,6 +1676,22 @@ mod tests {
                 callback: spin
             })
         );
+    }
+
+    #[test]
+    fn waiting_for_the_uart_to_go_idle_takes_its_frames() {
+        let mut soc = chip();
+        let frame = soc.bus.uart[0].frame_ticks();
+        soc.bus.uart[0].transmit_blocking(b"bye", 0);
+        call(&mut soc, UART_TX_WAIT_IDLE, &[0]);
+        // Three frames from tick 0, plus the call itself.
+        assert_eq!(soc.bus.now, 3 * frame + CALL_TICKS);
+        soc.bus.service();
+        assert_eq!(soc.take_console(), b"bye");
+        // Idle already: only the call.
+        let before = soc.bus.now;
+        call(&mut soc, UART_TX_WAIT_IDLE, &[0]);
+        assert_eq!(soc.bus.now, before + CALL_TICKS);
     }
 
     #[test]
