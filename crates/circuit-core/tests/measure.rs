@@ -807,6 +807,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::StepperMotor, ElmKind::A4988,
     // A sensor reports what it senses to the firmware, not to the panel.
     ElmKind::Hcsr04,
+    // Another logic chip.
+    ElmKind::Hc165,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

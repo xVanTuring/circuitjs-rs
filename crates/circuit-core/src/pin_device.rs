@@ -54,68 +54,246 @@ pub trait PinDevice {
     fn pin_output(&self, pin: usize) -> PinDrive;
 }
 
-/// One board pin sharing a node with one device pin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Attachment {
-    /// Index into the board's pin nodes.
-    pub board_pin: usize,
-    /// Index into the devices.
-    pub device: usize,
-    /// The device's own pin index.
-    pub pin: usize,
-}
-
-/// Which board pins share a node with which device pins. `canonical` maps a
-/// node to the one its group is known by, so a label joins pins as a wire
-/// does ([`crate::pin_trace::PinTraces::canonical`]). Ground is nobody's
-/// signal and joins nothing.
-pub fn attach(
-    board_nodes: &[NodeRef],
-    device_nodes: &[Vec<NodeRef>],
-    canonical: impl Fn(NodeRef) -> NodeRef,
-) -> Vec<Attachment> {
-    let mut out = Vec::new();
-    for (board_pin, &b) in board_nodes.iter().enumerate() {
-        if b <= 0 {
-            continue;
-        }
-        let b = canonical(b);
-        for (device, nodes) in device_nodes.iter().enumerate() {
-            for (pin, &n) in nodes.iter().enumerate() {
-                if n > 0 && canonical(n) == b {
-                    out.push(Attachment {
-                        board_pin,
-                        device,
-                        pin,
-                    });
-                }
-            }
-        }
+/// What a wire does when several things are on it: the board's own drive if
+/// it drives; else low if anything pulls low, as on a wired-AND line; else
+/// high if anything drives high; else pulled up if anything pulls up; else
+/// released, and the node's voltage decides.
+pub fn combine(board: PinDrive, others: impl IntoIterator<Item = PinDrive>) -> PinDrive {
+    if board.level().is_some() {
+        return board;
+    }
+    let mut out = board;
+    for d in others {
+        out = match (out, d) {
+            (_, PinDrive::Low) | (PinDrive::Low, _) => PinDrive::Low,
+            (_, PinDrive::High) | (PinDrive::High, _) => PinDrive::High,
+            (_, PinDrive::PullUp) | (PinDrive::PullUp, _) => PinDrive::PullUp,
+            _ => PinDrive::Released,
+        };
     }
     out
 }
 
-/// The level a board reads on a pin: its own drive if it drives one; else
-/// low if anything attached pulls low, high if anything drives or pulls high
-/// (the board's own pull-up included); else the node's voltage as last
-/// solved, `settled`.
+/// The level a board reads on a pin: [`combine`]d, with `settled` — the
+/// node's voltage as last solved — for a wire nothing drives.
 pub fn wire_level(
     board: PinDrive,
     devices: impl IntoIterator<Item = PinDrive>,
     settled: bool,
 ) -> bool {
-    if let Some(level) = board.level() {
-        return level;
+    match combine(board, devices) {
+        PinDrive::High | PinDrive::PullUp => true,
+        PinDrive::Low => false,
+        PinDrive::Released => settled,
     }
-    let mut high = board == PinDrive::PullUp;
-    for d in devices {
-        match d {
-            PinDrive::Low => return false,
-            PinDrive::High | PinDrive::PullUp => high = true,
-            PinDrive::Released => {}
+}
+
+/// One node with device pins on it, and what each was last told.
+#[derive(Clone, Debug)]
+struct Net {
+    /// The board pin on this node, if any, and what it drives.
+    board_pin: Option<usize>,
+    board: PinDrive,
+    /// (device, pin) on the node.
+    members: Vec<(usize, usize)>,
+    told: Vec<Option<PinDrive>>,
+}
+
+/// How a board's pins and the device pins in a circuit share nodes, for one
+/// run of its core.
+///
+/// A net is a node with a board pin and at least one device pin, or with two
+/// device pins and no board pin (one 74HC165's Q7 into the next one's DS).
+/// Each device pin is told what everything *else* on its net does to the wire
+/// — never its own output — whenever that changes: at the cycle the board
+/// changed a pin, or, for a change of a device's own outputs, when the board
+/// next stops. The core stops after the instruction that made a change, so a
+/// device's answer reaches another device at least a cycle after the edge that
+/// caused it: on a clock shared down a chain, every part takes its neighbour's
+/// old bit, whatever order they are listed in.
+#[derive(Clone, Debug)]
+pub struct Wiring {
+    nets: Vec<Net>,
+    /// Devices on any net, in index order.
+    parts: Vec<usize>,
+}
+
+impl Wiring {
+    /// The nets between `board_nodes` and the devices' pins, or `None` when no
+    /// device shares a node with the board. `canonical` maps a node to the one
+    /// its group is known by, so a label joins pins as a wire does
+    /// ([`crate::pin_trace::PinTraces::canonical`]). Ground is nobody's signal
+    /// and joins nothing.
+    pub fn new(
+        board_nodes: &[NodeRef],
+        devices: &[&mut dyn PinDevice],
+        canonical: impl Fn(NodeRef) -> NodeRef,
+    ) -> Option<Wiring> {
+        let mut nets: Vec<(NodeRef, Net)> = Vec::new();
+        let net_for = |nets: &mut Vec<(NodeRef, Net)>, node: NodeRef| -> usize {
+            match nets.iter().position(|(n, _)| *n == node) {
+                Some(i) => i,
+                None => {
+                    nets.push((
+                        node,
+                        Net {
+                            board_pin: None,
+                            board: PinDrive::Released,
+                            members: Vec::new(),
+                            told: Vec::new(),
+                        },
+                    ));
+                    nets.len() - 1
+                }
+            }
+        };
+        for (p, &b) in board_nodes.iter().enumerate() {
+            if b > 0 {
+                let i = net_for(&mut nets, canonical(b));
+                nets[i].1.board_pin.get_or_insert(p);
+            }
+        }
+        for (d, device) in devices.iter().enumerate() {
+            for (k, &n) in device.device_nodes().iter().enumerate() {
+                if n > 0 {
+                    let i = net_for(&mut nets, canonical(n));
+                    nets[i].1.members.push((d, k));
+                }
+            }
+        }
+        let mut nets: Vec<Net> = nets
+            .into_iter()
+            .map(|(_, net)| net)
+            .filter(|net| match net.board_pin {
+                Some(_) => !net.members.is_empty(),
+                None => net.members.len() >= 2,
+            })
+            .collect();
+
+        // The parts the board reaches, directly or through other parts.
+        let mut parts: Vec<usize> = nets
+            .iter()
+            .filter(|net| net.board_pin.is_some())
+            .flat_map(|net| net.members.iter().map(|&(d, _)| d))
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        loop {
+            let before = parts.len();
+            for net in &nets {
+                if net.members.iter().any(|(d, _)| parts.contains(d)) {
+                    parts.extend(net.members.iter().map(|&(d, _)| d));
+                }
+            }
+            parts.sort_unstable();
+            parts.dedup();
+            if parts.len() == before {
+                break;
+            }
+        }
+        nets.retain(|net| net.members.iter().all(|(d, _)| parts.contains(d)));
+        for net in &mut nets {
+            net.told = vec![None; net.members.len()];
+        }
+        Some(Wiring { nets, parts })
+    }
+
+    /// The board pins that share a net with a device, in order.
+    pub fn board_pins(&self) -> Vec<usize> {
+        let mut pins: Vec<usize> = self.nets.iter().filter_map(|n| n.board_pin).collect();
+        pins.sort_unstable();
+        pins
+    }
+
+    /// Board pin `p` drives `drive` from `cycle` on. The devices on its net
+    /// catch up to `cycle` and hear what changed.
+    pub fn board_drove(
+        &mut self,
+        devices: &mut [&mut dyn PinDevice],
+        p: usize,
+        drive: PinDrive,
+        cycle: u64,
+        hz: u64,
+    ) {
+        for net in &mut self.nets {
+            if net.board_pin == Some(p) {
+                net.board = drive;
+                Self::tell(net, devices, cycle, hz, true);
+            }
         }
     }
-    high || settled
+
+    /// Every part catches up to `now`, and each passes what its outputs now do
+    /// to the others on its nets, until nothing changes any more.
+    pub fn settle(&mut self, devices: &mut [&mut dyn PinDevice], now: u64, hz: u64) {
+        for &d in &self.parts {
+            devices[d].advance_to(now);
+        }
+        // A pass can only move what the previous pass moved on, so as many
+        // passes as there are nets is enough for anything acyclic.
+        for _ in 0..=self.nets.len() {
+            let mut moved = false;
+            for net in &mut self.nets {
+                moved |= Self::tell(net, devices, now, hz, false);
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    /// Tell each member of `net` what the rest of it does to the wire, where
+    /// that changed. Returns whether anyone was told.
+    fn tell(
+        net: &mut Net,
+        devices: &mut [&mut dyn PinDevice],
+        cycle: u64,
+        hz: u64,
+        catch_up: bool,
+    ) -> bool {
+        let mut told = false;
+        for m in 0..net.members.len() {
+            let others = net
+                .members
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != m)
+                .map(|(_, &(d, k))| devices[d].pin_output(k));
+            let drive = combine(net.board, others);
+            if net.told[m] != Some(drive) {
+                net.told[m] = Some(drive);
+                let (d, k) = net.members[m];
+                if catch_up {
+                    devices[d].advance_to(cycle);
+                }
+                devices[d].pin_driven(k, drive, cycle, hz);
+                told = true;
+            }
+        }
+        told
+    }
+
+    /// The level board pin `p` reads, with `settled` for a wire nothing
+    /// drives.
+    pub fn level(&self, devices: &[&mut dyn PinDevice], p: usize, settled: bool) -> bool {
+        match self.nets.iter().find(|n| n.board_pin == Some(p)) {
+            Some(net) => wire_level(
+                net.board,
+                net.members.iter().map(|&(d, k)| devices[d].pin_output(k)),
+                settled,
+            ),
+            None => settled,
+        }
+    }
+
+    /// The first cycle any part has an output change of its own due.
+    pub fn next_change(&self, devices: &[&mut dyn PinDevice]) -> Option<u64> {
+        self.parts
+            .iter()
+            .filter_map(|&d| devices[d].next_change())
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -145,26 +323,115 @@ mod tests {
         assert!(wire_level(Released, [], true));
     }
 
+    /// A D flip-flop on clock (pin 0), data (pin 1) and Q (pin 2), which
+    /// remembers everything it was told.
+    struct Flop {
+        nodes: Vec<NodeRef>,
+        clock: bool,
+        data: bool,
+        q: bool,
+        heard: Vec<(usize, PinDrive, u64)>,
+    }
+
+    impl Flop {
+        fn new(nodes: [NodeRef; 3], q: bool) -> Self {
+            Flop {
+                nodes: nodes.to_vec(),
+                clock: false,
+                data: false,
+                q,
+                heard: Vec::new(),
+            }
+        }
+    }
+
+    impl PinDevice for Flop {
+        fn device_nodes(&self) -> Vec<NodeRef> {
+            self.nodes.clone()
+        }
+        fn pin_driven(&mut self, pin: usize, drive: PinDrive, cycle: u64, _hz: u64) {
+            self.heard.push((pin, drive, cycle));
+            let high = drive.level().unwrap_or(false);
+            match pin {
+                0 => {
+                    if high && !self.clock {
+                        self.q = self.data;
+                    }
+                    self.clock = high;
+                }
+                1 => self.data = high,
+                _ => {}
+            }
+        }
+        fn pin_output(&self, pin: usize) -> PinDrive {
+            match (pin, self.q) {
+                (2, true) => PinDrive::High,
+                (2, false) => PinDrive::Low,
+                _ => PinDrive::Released,
+            }
+        }
+    }
+
     #[test]
-    fn pins_on_one_node_are_attached_and_labels_count_as_wires() {
-        // Board pins on nodes 3, 4, 0 (grounded) and 9; a device with pins on
-        // 4 and 7, another on 0 and 8. Node 9 is labelled into node 8.
+    fn a_chain_on_a_shared_clock_takes_the_old_bit_whatever_order_it_is_in() {
+        // The board clocks node 10 and reads node 20. Flop `near` has Q on
+        // 20 and data on 30; flop `far` drives 30 and starts with Q high. On
+        // each clock edge `near` must take what `far` held before the edge.
+        for near_first in [true, false] {
+            let mut near = Flop::new([10, 30, 20], false);
+            let mut far = Flop::new([10, 40, 30], true);
+            let mut devices: Vec<&mut dyn PinDevice> = if near_first {
+                vec![&mut near, &mut far]
+            } else {
+                vec![&mut far, &mut near]
+            };
+            let mut w = Wiring::new(&[10, 20], &devices, |n| n).expect("attached");
+            assert_eq!(w.board_pins(), vec![0, 1]);
+
+            w.board_drove(&mut devices, 0, PinDrive::Low, 0, 16);
+            w.board_drove(&mut devices, 1, PinDrive::Released, 0, 16);
+            w.settle(&mut devices, 0, 16);
+            assert!(!w.level(&devices, 1, false), "near's Q starts low");
+
+            w.board_drove(&mut devices, 0, PinDrive::High, 100, 16);
+            w.settle(&mut devices, 101, 16);
+            assert!(w.level(&devices, 1, false), "near took far's old high");
+            w.board_drove(&mut devices, 0, PinDrive::Low, 200, 16);
+            w.board_drove(&mut devices, 0, PinDrive::High, 300, 16);
+            w.settle(&mut devices, 301, 16);
+            assert!(!w.level(&devices, 1, false), "and then far's low");
+        }
+    }
+
+    #[test]
+    fn a_part_hears_what_the_others_do_to_its_wire_not_its_own_output() {
+        // One flop's Q on the board's input pin: the flop is told the wire is
+        // released, not driven low by itself; the board reads the low.
+        let mut flop = Flop::new([10, 11, 20], false);
+        let mut devices: Vec<&mut dyn PinDevice> = vec![&mut flop];
+        let mut w = Wiring::new(&[20], &devices, |n| n).expect("attached");
+        w.board_drove(&mut devices, 0, PinDrive::PullUp, 5, 16);
+        w.settle(&mut devices, 5, 16);
+        assert!(!w.level(&devices, 0, true), "Q low beats the pull-up");
+        drop(devices);
+        assert_eq!(flop.heard, vec![(2, PinDrive::PullUp, 5)]);
+    }
+
+    #[test]
+    fn nets_go_by_node_labels_join_them_and_ground_joins_nothing() {
+        // Board pins on 3, 0 (grounded) and 9, which a label joins to 8. One
+        // flop has pins on 3, 0 and 8; another sits on 50, 51 and 52, wired to
+        // nothing the board or the first one is on.
         let canonical = |n: NodeRef| if n == 9 { 8 } else { n };
-        let atts = attach(&[3, 4, 0, 9], &[vec![4, 7], vec![0, 8]], canonical);
-        assert_eq!(
-            atts,
-            vec![
-                Attachment {
-                    board_pin: 1,
-                    device: 0,
-                    pin: 0
-                },
-                Attachment {
-                    board_pin: 3,
-                    device: 1,
-                    pin: 1
-                },
-            ]
-        );
+        let mut a = Flop::new([3, 0, 8], false);
+        let mut b = Flop::new([50, 51, 52], false);
+        let devices: Vec<&mut dyn PinDevice> = vec![&mut a, &mut b];
+        let w = Wiring::new(&[3, 0, 9], &devices, canonical).expect("attached");
+        assert_eq!(w.board_pins(), vec![0, 2]);
+        assert_eq!(w.parts, vec![0], "the second flop is not involved");
+
+        let mut c = Flop::new([60, 61, 62], false);
+        let devices: Vec<&mut dyn PinDevice> = vec![&mut c];
+        assert!(Wiring::new(&[3, 9], &devices, canonical).is_none());
     }
 }

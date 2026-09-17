@@ -37,7 +37,7 @@ use crate::draw::{DisplayList, DrawCtx};
 use crate::elm::{Base, Elm, ElmKind, NodeRef, Point};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
-use crate::pin_device::PinDevice;
+use crate::pin_device::{PinDevice, Wiring};
 use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
 use crate::sim::State;
 
@@ -291,56 +291,42 @@ impl ArduinoElm {
         self.base.volts.get(p).copied().unwrap_or(0.0)
     }
 
-    /// Replay the core's pin log from `from` to `to` (cycle stamps) and hand
-    /// each watched pin's part of it to [`crate::pin_trace`].
-    ///
-    /// Every pin's drive is followed through the log whether or not anyone is
-    /// watching, so a trace that starts later still starts from the right
-    /// state.
     /// One step's worth of cycles. With no part answering on the board's
     /// pins that is a plain run; otherwise the core runs attended
-    /// ([`crate::pin_device`]): every change to an attached pin goes to the
-    /// parts on it, the core stops when a part has an output change of its
-    /// own coming, and after either the input bits are set from what is on
-    /// the wire.
+    /// ([`crate::pin_device`]): every change to a pin a part is on goes to
+    /// the parts on it, the core stops when a part has an output change of
+    /// its own coming, and after either the input bits are set from what is
+    /// on the wire.
     fn run_core(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
         let budget = self.cycles_per_step as u64;
         let board_nodes: Vec<NodeRef> = DRIVE_POST[..N_DRIVE - 1]
             .iter()
             .map(|&p| self.base.nodes[p])
             .collect();
-        let device_nodes: Vec<Vec<NodeRef>> = devices.iter().map(|d| d.device_nodes()).collect();
-        let atts =
-            crate::pin_device::attach(&board_nodes, &device_nodes, |n| st.pin_traces.canonical(n));
-        if atts.is_empty() {
+        let Some(mut wiring) = Wiring::new(&board_nodes, devices, |n| st.pin_traces.canonical(n))
+        else {
             self.avr.run(budget);
             return;
-        }
+        };
 
+        let pins = wiring.board_pins();
         let mut watch = [0u8; 3];
-        for a in &atts {
-            let (port, bit) = DRIVE_IO[a.board_pin];
+        for &p in &pins {
+            let (port, bit) = DRIVE_IO[p];
             watch[port] |= 1 << bit;
         }
-        let mut pins: Vec<usize> = atts.iter().map(|a| a.board_pin).collect();
-        pins.sort_unstable();
-        pins.dedup();
-        let mut parts: Vec<usize> = atts.iter().map(|a| a.device).collect();
-        parts.sort_unstable();
-        parts.dedup();
         let settled: Vec<bool> = (0..N_DRIVE - 1)
             .map(|i| self.post_volts(DRIVE_POST[i]) > THRESHOLD)
             .collect();
-        let mut known: Vec<Option<PinDrive>> = vec![None; N_DRIVE - 1];
+        let mut first = true;
 
         self.avr.run_attended(budget, watch, |avr, changes| {
             let now = avr.cycle_stamp();
-            // What the firmware did to the attached pins, in order. The first
-            // call has no changes: every attached pin is reported as it stands.
-            let mut reports: Vec<(u64, usize, PinDrive)> = Vec::new();
-            if known.iter().all(Option::is_none) {
+            // What the firmware did to the pins parts are on, in order; when
+            // the run begins, where each of them stands.
+            if std::mem::take(&mut first) {
                 for &p in &pins {
-                    reports.push((now, p, board_drive(avr, p)));
+                    wiring.board_drove(devices, p, board_drive(avr, p), now, F_CPU);
                 }
             }
             for change in changes {
@@ -351,29 +337,14 @@ impl ArduinoElm {
                             change.ddr & (1 << bit) != 0,
                             change.level & (1 << bit) != 0,
                         );
-                        if known[p] != Some(drive) {
-                            reports.push((change.cycle, p, drive));
-                        }
+                        wiring.board_drove(devices, p, drive, change.cycle, F_CPU);
                     }
                 }
             }
-            for (cycle, p, drive) in reports {
-                known[p] = Some(drive);
-                for a in atts.iter().filter(|a| a.board_pin == p) {
-                    devices[a.device].advance_to(cycle);
-                    devices[a.device].pin_driven(a.pin, drive, cycle, F_CPU);
-                }
-            }
-            for &d in &parts {
-                devices[d].advance_to(now);
-            }
+            wiring.settle(devices, now, F_CPU);
             // What is on the wire now.
             for &p in &pins {
-                let outputs = atts
-                    .iter()
-                    .filter(|a| a.board_pin == p)
-                    .map(|a| devices[a.device].pin_output(a.pin));
-                let high = crate::pin_device::wire_level(board_drive(avr, p), outputs, settled[p]);
+                let high = wiring.level(devices, p, settled[p]);
                 let (port, bit) = DRIVE_IO[p];
                 let cur = avr.read_data(crate::avr::DATA_PIN[port]);
                 let next = if high {
@@ -383,10 +354,16 @@ impl ArduinoElm {
                 };
                 avr.sync_pins(port, next);
             }
-            parts.iter().filter_map(|&d| devices[d].next_change()).min()
+            wiring.next_change(devices)
         });
     }
 
+    /// Replay the core's pin log from `from` to `to` (cycle stamps) and hand
+    /// each watched pin's part of it to [`crate::pin_trace`].
+    ///
+    /// Every pin's drive is followed through the log whether or not anyone is
+    /// watching, so a trace that starts later still starts from the right
+    /// state.
     fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
         let changes = self.avr.take_pin_changes();
         let watched: Vec<usize> = (0..N_DRIVE - 1)

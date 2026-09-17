@@ -102,6 +102,9 @@ async function main() {
     process.stdout.write(`opening ${url}\n`);
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForFunction(() => window.__sim && window.__sim.isReady(), null, { timeout: 20000 });
+    // `ready` is the back-end; the startup circuit is fetched after it, and
+    // arriving late it replaces whatever a check has loaded in the meantime.
+    await page.waitForFunction(() => window.__sim.isStarted(), null, { timeout: 20000 });
     await page.waitForTimeout(300);
   };
 
@@ -960,7 +963,19 @@ async function main() {
   // port used the SPST rectangle, which stopped at the first pole, so the lower
   // half of the lever's travel did nothing when clicked.
   await page.evaluate(() => window.__sim.loadCircuit('3way.txt'));
-  await page.waitForFunction(() => window.__sim.elementCount() > 0, null, { timeout: 10000 });
+  // Wait for the new circuit itself, not for "some elements": the previous one
+  // has elements too, and a click placed against its view misses the switch.
+  await page.waitForFunction(
+    () => {
+      const sim = window.__sim.sim;
+      for (let i = 0; i < sim.elementCount(); i++) {
+        if (JSON.parse(sim.elementInfo(i)).kind === 'Switch2') return true;
+      }
+      return false;
+    },
+    null,
+    { timeout: 10000 },
+  );
   await page.evaluate(() => window.__sim.step(120));
   const spdt = await page.evaluate(() => {
     const sim = window.__sim.sim;

@@ -229,6 +229,7 @@ const BY_CLASS: Record<string, string> = {
   SRAMElm: 'chip',
   Hc595Elm: 'chip',
   A4988Elm: 'chip',
+  Hc165Elm: 'chip',
   TimerElm: 'chip',
   PhaseCompElm: 'chip',
   VCOElm: 'chip',

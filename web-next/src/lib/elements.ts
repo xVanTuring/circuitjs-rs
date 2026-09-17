@@ -191,6 +191,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'RgbLedElm', label: 'Add RGB LED' },
       { className: 'LedBarGraphElm', label: 'Add LED Bar Graph' },
       { className: 'Hc595Elm', label: 'Add 74HC595 Shift Register' },
+      { className: 'Hc165Elm', label: 'Add 74HC165 Shift Register' },
       { className: 'ServoElm', label: 'Add Servo' },
       { className: 'StepperMotorElm', label: 'Add Stepper Motor' },
       { className: 'A4988Elm', label: 'Add A4988 Stepper Driver' },

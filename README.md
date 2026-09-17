@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`) and an HC-SR04 ultrasonic sensor (`228`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`) and a 74HC165 shift register (`229`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 879 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
+| Tests | 886 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, and end-to-end Arduino firmware tests) and 69 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -278,7 +278,11 @@ as any other part does.
 
 An **HC-SR04 ultrasonic sensor** (`elm/sensors.rs`, `228`) answers a 10 µs
 trigger with an echo 58 µs wide per centimetre, at a distance set in its edit
-dialog; a sketch's `pulseIn` reads it inside the same timestep.
+dialog; a sketch's `pulseIn` reads it inside the same timestep. A **74HC165**
+(`elm/shift.rs`, `229`) loads its eight inputs on PL and moves the next one
+into Q7 on each clock edge, where the sketch's next `digitalRead` finds it; a
+chain of them passes bits along Q7-to-DS inside the run, taking each
+neighbour's bit from before the shared clock edge, in any placement order.
 
 ## Layout
 

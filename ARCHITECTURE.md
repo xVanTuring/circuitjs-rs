@@ -193,6 +193,15 @@ port with no Java source to follow. It is split in two on purpose:
   model stays inside its element, which draws it, saves it and drives its
   outputs into the solver as usual.
 
+  The board sees the circuit as nets (`Wiring`): nodes with one of its pins
+  and a device pin, and nodes with two device pins and no board pin, such as
+  one 74HC165's Q7 into the next one's DS. A device pin is told what the rest
+  of its net does to the wire, never its own output, so an open-drain part
+  pulling low does not hear itself. A device's output reaches the others on a
+  device-only net when the core next stops, which is always after the
+  instruction that caused the change, so a clock shared down a chain reaches
+  every part before its neighbour's new bit does.
+
   That needs the board to reach other elements while it runs, which
   `step_finished` cannot give it. So firmware no longer runs there: the
   simulation calls `Elm::run_firmware` on every board after every element's

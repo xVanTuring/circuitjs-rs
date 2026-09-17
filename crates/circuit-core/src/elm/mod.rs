@@ -230,6 +230,7 @@ pub enum ElmKind {
     A4988,
     // parts that answer a board's firmware inside a timestep
     Hcsr04,
+    Hc165,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -335,7 +336,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 => CircuitElm,
     })
 }
 
@@ -378,7 +379,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
     ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
     ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
-    ElmKind::StepperMotor, ElmKind::A4988, ElmKind::Hcsr04,
+    ElmKind::StepperMotor, ElmKind::A4988, ElmKind::Hcsr04, ElmKind::Hc165,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
