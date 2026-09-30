@@ -49,7 +49,7 @@ RV32IMC 核 + ESP32-C3 片上系统 + ESP32-C3-DevKitM-1 元件（dump type 231�
 - `ESP.restart`、panic 报告与自动重启、中断看门狗与任务看门狗。
 
 两个前端都能上传 `.bin`。菜单"电路 → ESP32"里有一个示例（按钮、LED、I²C 液晶屏、板载 RGB LED），不装工具链也能打开。
-不支持：Wi-Fi/蓝牙、SPI 主机、RMT 接收、I2S、TWAI、加解密加速器、休眠唤醒。
+不支持：Wi-Fi/蓝牙、SPI 的 DMA 与从机模式、RMT 接收、I2S、TWAI、加解密加速器、休眠唤醒。
 现状、有意偏离、踩过的坑、扩展配方见 **`docs/ESP32.md`**。
 
 最后一次完整验证（合并 `main` 之后）：核心 1127 个测试、wasm 74 个、clippy 0 警告、两个前端 typecheck 与 smoke、
@@ -57,7 +57,8 @@ ESP32 示例用 `node scripts/build-esp32-examples.mjs --check` 可重新生成�
 
 ### ESP32 下一步候选
 
-1. **SPI 主机（GPSPI2）**：先像 Uno 一样做回环；有 SPI 从设备元件后再接到总线上。
+1. ~~SPI 主机（GPSPI2）~~：已完成（2026-10-01，`esp32c3/spi2.rs`），SCK/MOSI/CS 逐沿送到引脚，MISO 当场采样；
+   固件测试：MOSI→MISO 跳线回环、MISO 悬空、两片 74HC165 级联、两片 74HC595 级联（`tests/esp32c3_parts.rs`）。
 2. ~~独立的 WS2812 灯带元件~~：已完成（2026-10-01，`elm/neopixel.rs`，dump type 232），Uno 与 ESP32 上都有
    Adafruit NeoPixel 库的固件测试（`tests/neopixel.rs`）。
 3. ~~ESP32-C3 Super Mini 板子元件~~：已完成（2026-10-01，dump type 233），有固件测试（USB 控制台、低电平点亮的 LED、读引脚、保存重载）。

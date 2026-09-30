@@ -13,9 +13,14 @@
 //!
 //! Model choices:
 //! * Peripheral output signals reach a pad through the matrix when their
-//!   peripheral reports them ([`Gpio::set_signal`]): the LEDC and RMT
-//!   outputs. The UART transmit signals and the I²C lines sit at their idle
-//!   high level. A pad routed to any other signal does not drive.
+//!   peripheral reports them ([`Gpio::set_signal`]): the LEDC, RMT and SPI
+//!   (GPSPI2) outputs; the SPI chip selects idle high. The UART transmit
+//!   signals and the I²C lines sit at their idle high level. A pad routed to
+//!   any other signal does not drive.
+//! * A pad reads what it drives itself; failing that, what a pad the circuit
+//!   wires straight to it drives ([`Gpio::set_links`]); failing that, the
+//!   outside level the host last presented. Input signals (SPI's MISO) are
+//!   read the same way through `GPIO_FUNCn_IN_SEL_CFG`.
 //! * A pad with `PAD_DRIVER` set is open-drain: it drives low and releases
 //!   instead of driving high.
 //! * A pad left in another IO MUX function (the UART0 pads out of reset)
@@ -73,6 +78,16 @@ const SIG_RMT: std::ops::RangeInclusive<u32> = 51..=52;
 /// their idle level, which an open-drain pad shows as its pull-up.
 const SIG_I2C_SCL: u32 = 53;
 const SIG_I2C_SDA: u32 = 54;
+/// GPSPI2's outputs: `FSPICLK_OUT_IDX` .. `FSPICS5_OUT_IDX`.
+pub const SIG_FSPICLK: u32 = 63;
+pub const SIG_FSPIQ: u32 = 64;
+pub const SIG_FSPICS0: u32 = 68;
+const SIG_FSPICS5: u32 = 73;
+const SIG_FSPI: std::ops::RangeInclusive<u32> = SIG_FSPICLK..=SIG_FSPICS5;
+/// `GPIO_FUNCn_IN_SEL_CFG`: `SIG_IN_SEL` (through the matrix) and
+/// `IN_INV_SEL`.
+pub const IN_SEL_MATRIX: u32 = 1 << 6;
+pub const IN_INV: u32 = 1 << 5;
 /// `GPIO_PINn_PAD_DRIVER`: open-drain.
 const PAD_DRIVER: u32 = 1 << 2;
 const OUT_INV_SEL: u32 = 1 << 8;
@@ -135,6 +150,8 @@ pub struct Gpio {
     /// What each pad drives, as last logged.
     drive: [PadDrive; PADS],
     changes: Vec<PadChange>,
+    /// Groups of pads wired to each other, as masks.
+    links: Vec<u32>,
     /// Changes logged since power-on, including the ones taken or dropped.
     logged: u64,
     /// Pads whose changes end a run early (bit n is GPIOn), and whether one
@@ -168,9 +185,13 @@ impl Default for Gpio {
             pads,
             io_mux_date: 0x0200_6050,
             levels: 0,
-            signals: 1 << SIG_I2C_SCL | 1 << SIG_I2C_SDA,
+            // The I²C lines and the SPI chip selects idle high.
+            signals: 1 << SIG_I2C_SCL
+                | 1 << SIG_I2C_SDA
+                | ((1u128 << (SIG_FSPICS5 - SIG_FSPICS0 + 1)) - 1) << SIG_FSPICS0,
             drive: [PadDrive::Released; PADS],
             changes: Vec::new(),
+            links: Vec::new(),
             logged: 0,
             watch: 0,
             hit: false,
@@ -203,6 +224,7 @@ impl Gpio {
             SIG_U0TXD | SIG_U1TXD => true,
             s if SIG_LEDC.contains(&s)
                 || SIG_RMT.contains(&s)
+                || SIG_FSPI.contains(&s)
                 || s == SIG_I2C_SCL
                 || s == SIG_I2C_SDA =>
             {
@@ -353,13 +375,62 @@ impl Gpio {
     }
 
     fn input(&self) -> u32 {
-        let mut ie = 0;
+        let mut v = 0;
         for n in 0..PADS {
-            if self.pads[n] & FUN_IE != 0 {
-                ie |= 1 << n;
+            if self.pads[n] & FUN_IE != 0 && self.pad_level(n) {
+                v |= 1 << n;
             }
         }
-        self.levels & ie
+        v
+    }
+
+    /// The level on pad `n`'s wire as the chip reads it now: what the pad
+    /// itself drives, else what a pad wired to it drives ([`Gpio::set_links`];
+    /// low wins), else what the outside world last presented.
+    pub fn pad_level(&self, n: usize) -> bool {
+        match self.drive[n] {
+            PadDrive::High => return true,
+            PadDrive::Low => return false,
+            _ => {}
+        }
+        let group = self.links.iter().find(|&&g| g >> n & 1 != 0).copied();
+        let mut high = false;
+        for m in (0..PADS).filter(|&m| m != n && group.is_some_and(|g| g >> m & 1 != 0)) {
+            match self.drive[m] {
+                PadDrive::Low => return false,
+                PadDrive::High => high = true,
+                _ => {}
+            }
+        }
+        high || self.levels >> n & 1 != 0
+    }
+
+    /// Pads the circuit wires straight to each other, one bit mask per
+    /// group: each reads the others' drive within a run, where the outside
+    /// levels only arrive between runs.
+    pub fn set_links(&mut self, groups: Vec<u32>) {
+        self.links = groups;
+    }
+
+    /// The level of input signal `sig` as the GPIO matrix delivers it
+    /// (`GPIO_FUNCn_IN_SEL_CFG`): the pad it names, or one of the constant
+    /// inputs (0x1E high, 0x1F low), optionally inverted. A signal left on
+    /// its IO MUX pad (`SIG_IN_SEL` clear) reads low: the Arduino core
+    /// always routes through the matrix.
+    pub fn input_signal(&self, sig: u32) -> bool {
+        let Some(&cfg) = self.in_sel.get(sig as usize) else {
+            return false;
+        };
+        if cfg & IN_SEL_MATRIX == 0 {
+            return false;
+        }
+        let level = match (cfg & 0x1F) as usize {
+            0x1E => true,
+            0x1F => false,
+            pad if pad < PADS => self.pad_level(pad),
+            _ => false,
+        };
+        level ^ (cfg & IN_INV != 0)
     }
 
     pub fn read_gpio(&self, off: u32) -> Option<u32> {
@@ -537,6 +608,59 @@ mod tests {
     }
 
     #[test]
+    fn spi_signals_drive_their_pads_and_cs_idles_high() {
+        let mut g = Gpio::default();
+        output(&mut g, 4);
+        output(&mut g, 7);
+        g.write_gpio(FUNC0_OUT_SEL_CFG + 4 * 4, SIG_FSPICLK, 0);
+        g.write_gpio(FUNC0_OUT_SEL_CFG + 4 * 7, SIG_FSPICS0, 0);
+        assert_eq!(g.drive(4), PadDrive::Low, "SCK idles low");
+        assert_eq!(g.drive(7), PadDrive::High, "CS idles high");
+        g.set_signal(SIG_FSPICLK, true, 10);
+        assert_eq!(g.drive(4), PadDrive::High);
+    }
+
+    #[test]
+    fn an_input_signal_reads_the_pad_the_matrix_routes_to_it() {
+        let mut g = Gpio::default();
+        // pinMatrixInAttach(5, FSPIQ_IN_IDX, false): pad 5, through the matrix.
+        g.write_gpio(FUNC0_IN_SEL_CFG + 4 * SIG_FSPIQ, 5 | IN_SEL_MATRIX, 0);
+        assert!(!g.input_signal(SIG_FSPIQ));
+        g.set_levels(1 << 5);
+        assert!(g.input_signal(SIG_FSPIQ));
+        // Inverted, and the two constant inputs.
+        g.write_gpio(
+            FUNC0_IN_SEL_CFG + 4 * SIG_FSPIQ,
+            5 | IN_SEL_MATRIX | IN_INV,
+            0,
+        );
+        assert!(!g.input_signal(SIG_FSPIQ));
+        g.write_gpio(FUNC0_IN_SEL_CFG + 4 * SIG_FSPIQ, 0x1E | IN_SEL_MATRIX, 0);
+        assert!(g.input_signal(SIG_FSPIQ));
+        g.write_gpio(FUNC0_IN_SEL_CFG + 4 * SIG_FSPIQ, 0x1F | IN_SEL_MATRIX, 0);
+        assert!(!g.input_signal(SIG_FSPIQ));
+    }
+
+    #[test]
+    fn a_pad_reads_what_its_own_driver_or_a_linked_pads_driver_puts_on_the_wire() {
+        let mut g = Gpio::default();
+        output(&mut g, 6);
+        // Pad 6 drives high; pad 5 is an input on the same wire.
+        g.write_gpio(OUT_W1TS, 1 << 6, 0);
+        assert!(!g.pad_level(5), "not linked: the outside level, low");
+        assert!(g.pad_level(6), "a pad reads its own drive");
+        g.set_links(vec![1 << 5 | 1 << 6]);
+        assert!(g.pad_level(5));
+        assert_eq!(g.read_gpio(IN).unwrap() >> 5 & 1, 1, "GPIO_IN too");
+        g.write_gpio(OUT_W1TC, 1 << 6, 0);
+        assert!(!g.pad_level(5));
+        // Released, the link leaves the outside level.
+        g.write_gpio(ENABLE_W1TC, 1 << 6, 0);
+        g.set_levels(1 << 5);
+        assert!(g.pad_level(5));
+    }
+
+    #[test]
     fn inversion_bits_flip_level_and_enable() {
         let mut g = Gpio::default();
         output(&mut g, 3);
@@ -592,7 +716,9 @@ mod tests {
         let mut g = Gpio::default();
         g.set_levels(1 << 5 | 1 << 6);
         g.write_io_mux(4 + 4 * 6, 1 << 12, 0);
-        assert_eq!(g.read_gpio(IN), Some(1 << 5));
+        assert_eq!(g.read_gpio(IN).unwrap() & (1 << 5 | 1 << 6), 1 << 5);
+        // U0TXD's pad keeps its input on and reads its own idle-high drive.
+        assert_eq!(g.read_gpio(IN).unwrap() >> 21 & 1, 1);
     }
 
     #[test]

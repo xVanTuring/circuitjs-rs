@@ -1,0 +1,28 @@
+// The SPI library on the ESP32-C3's GPSPI2 with the default pins (SCK IO4,
+// MISO IO5, MOSI IO6) at 1 MHz, mode 0, most significant bit first. IO7 is
+// a plain output pulsed low for 5 us before each exchange: PL of a 74HC165
+// (load), or, on its rising edge, STCP of a 74HC595 (latch what the last
+// exchange shifted in). Then one byte and one 16-bit word go out, and what
+// came back is printed as "AA BBBB" every 20 ms.
+#include <SPI.h>
+
+const int LOAD = 7;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LOAD, OUTPUT);
+  digitalWrite(LOAD, HIGH);
+  SPI.begin();
+}
+
+void loop() {
+  digitalWrite(LOAD, LOW);
+  delayMicroseconds(5);
+  digitalWrite(LOAD, HIGH);
+  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+  uint8_t a = SPI.transfer(0xA5);
+  uint16_t b = SPI.transfer16(0x1234);
+  SPI.endTransaction();
+  Serial.printf("%02X %04X\n", a, b);
+  delay(20);
+}

@@ -50,6 +50,7 @@ pub mod rmt;
 mod rom;
 pub mod rtc_cntl;
 pub mod saradc;
+pub mod spi2;
 pub mod spi_mem;
 pub mod systimer;
 pub mod timg;
@@ -201,6 +202,7 @@ pub struct SocBus {
     pub ledc: ledc::Ledc,
     pub i2c: i2c::I2c,
     pub rmt: rmt::Rmt,
+    pub spi2: spi2::Spi2,
     /// Microvolts on GPIO0..GPIO5, the pads the ADC can sample.
     pad_microvolts: [i32; 6],
     /// The earliest tick at which some peripheral has something to do
@@ -287,6 +289,7 @@ impl SocBus {
             ledc: ledc::Ledc::default(),
             i2c: i2c::I2c::default(),
             rmt: rmt::Rmt::default(),
+            spi2: spi2::Spi2::default(),
             pad_microvolts: [0; 6],
             next_event: u64::MAX,
             reset_request: None,
@@ -371,6 +374,9 @@ impl SocBus {
         }
         self.ledc.update(now);
         self.rmt.update(now);
+        // SPI samples MISO on the wire as the matrix delivers it, now.
+        let gpio = &self.gpio;
+        self.spi2.update(now, || gpio.input_signal(spi2::SIG_Q));
         self.route_signals();
         self.i2c.update(now);
         self.usj.update(now);
@@ -391,6 +397,7 @@ impl SocBus {
     fn route_signals(&mut self) {
         let mut edges = self.ledc.take_edges();
         edges.extend(self.rmt.take_edges());
+        edges.extend(self.spi2.take_edges());
         edges.sort_by_key(|e| e.0);
         for (tick, signal, level) in edges {
             self.gpio.set_signal(signal, level, tick);
@@ -429,6 +436,7 @@ impl SocBus {
         let ledc = std::iter::once(self.ledc.next_event(now));
         let i2c = std::iter::once(self.i2c.next_event());
         let rmt = std::iter::once(self.rmt.next_event());
+        let spi2 = std::iter::once(self.spi2.next_event());
         let usj = std::iter::once(self.usj.next_event(now));
         self.next_event = timers
             .chain(uarts)
@@ -436,6 +444,7 @@ impl SocBus {
             .chain(ledc)
             .chain(i2c)
             .chain(rmt)
+            .chain(spi2)
             .chain(usj)
             .min()
             .unwrap_or(u64::MAX);
@@ -462,6 +471,7 @@ impl SocBus {
             ledc::BASE => self.ledc.read(off, now),
             i2c::BASE => self.i2c.read(off),
             rmt::BASE => self.rmt.read(off),
+            spi2::BASE => self.spi2.read(off),
             spi_mem::SPI0_BASE => self.spi_mem[0].read(off),
             spi_mem::SPI1_BASE => self.spi_mem[1].read(off),
             systimer::BASE => self.systimer.read(off),
@@ -518,6 +528,7 @@ impl SocBus {
             ledc::BASE => self.ledc.write(off, v, now),
             i2c::BASE => self.i2c.write(off, v, now),
             rmt::BASE => self.rmt.write(off, v, now),
+            spi2::BASE => self.spi2.write(off, v, now),
             spi_mem::SPI0_BASE => {
                 self.spi_mem[0].write(off, v, &mut self.flash_chip, &mut self.flash)
             }
@@ -967,6 +978,12 @@ impl Esp32c3 {
     pub fn set_pad_levels(&mut self, levels: u32) {
         self.bus.gpio.set_levels(levels);
         self.bus.service();
+    }
+
+    /// Pads the circuit wires straight to each other (one bit mask per
+    /// group), so each reads the others' drive within the coming run.
+    pub fn set_pad_links(&mut self, groups: Vec<u32>) {
+        self.bus.gpio.set_links(groups);
     }
 
     /// What the circuit has wired to the I²C controller's pads, for the

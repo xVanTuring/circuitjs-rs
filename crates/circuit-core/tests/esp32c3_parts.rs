@@ -53,7 +53,8 @@ fn serial_lines(c: &mut Circuit, lines: usize, limit: u32) -> Vec<String> {
             .take_serial()
             .expect("the board has a console");
         text.push_str(&String::from_utf8(out).unwrap());
-        if text.matches("\r\n").count() >= lines {
+        // `println` ends a line with "\r\n", `printf("…\n")` with "\n".
+        if text.matches('\n').count() >= lines {
             break;
         }
     }
@@ -176,16 +177,22 @@ fn parallel_inputs(x: i32, top: i32, byte: u8) -> Vec<String> {
 /// DS, PL (IO5) and CP (IO7) shared. The near chip reads 0xA5, the far one
 /// 0x3C; the chips run from 3.3 V.
 fn hc165_chain(order: [usize; 3]) -> String {
+    hc165_chain_on(HC165, [IO5, IO6, IO7], order)
+}
+
+/// `hc165_chain` with `app` on the board and LOAD, DATA and CLOCK on the
+/// three pins `pins` names.
+fn hc165_chain_on(app: &[u8], pins: [(i32, i32); 3], order: [usize; 3]) -> String {
     let lines = [
-        board(HC165, 1_600_000),
+        board(app, 1_600_000),
         "229 -400 0 -304 112 0".to_string(),
         "229 -400 200 -304 312 0".to_string(),
     ];
     let mut parts: Vec<String> = order.iter().map(|&i| lines[i].clone()).collect();
     parts.extend([
-        net_right(IO5, "LOAD"),
-        net_right(IO6, "DATA"),
-        net_right(IO7, "CLOCK"),
+        net_right(pins[0], "LOAD"),
+        net_right(pins[1], "DATA"),
+        net_right(pins[2], "CLOCK"),
     ]);
     for (top, ds, q7, byte) in [(0, "CHAIN", "DATA", 0xA5), (200, "LO", "CHAIN", 0x3C)] {
         parts.extend(parallel_inputs(-400, top, byte));
@@ -224,4 +231,111 @@ fn shiftin_and_digitalread_on_the_esp32_read_a_chain_of_two_165s() {
         assert_eq!(lines.len(), 3, "{order:?}: {lines:?}");
         assert!(lines.iter().all(|l| l == "A53C"), "{order:?}: {lines:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// SPI (GPSPI2)
+// ---------------------------------------------------------------------------
+
+/// `spi.ino.txt`: `SPI.begin()` on the default pins — SCK IO4, MISO IO5,
+/// MOSI IO6 — at 1 MHz, mode 0; IO7 pulsed low before each exchange; then
+/// `transfer(0xA5)` and `transfer16(0x1234)`, printed as "AA BBBB".
+const SPI: &[u8] = include_bytes!("fixtures/esp32c3/spi.bin");
+
+#[test]
+fn spi_with_mosi_jumpered_to_miso_reads_back_what_it_sent() {
+    // A wire from MOSI (IO6) to MISO (IO5): each bit is on the wire half a
+    // period before the edge that samples it.
+    let body = join(&[
+        board(SPI, 1_600_000),
+        wire(IO6, (176, 144)),
+        wire((176, 144), (176, 160)),
+        wire((176, 160), IO5),
+    ]);
+    let mut c = Circuit::new(&body);
+    let lines = serial_lines(&mut c, 3, 100);
+    c.assert_clean();
+    assert_eq!(lines, ["A5 1234", "A5 1234", "A5 1234"]);
+}
+
+#[test]
+fn spi_with_miso_open_reads_zeros() {
+    let mut c = Circuit::new(&board(SPI, 1_600_000));
+    let lines = serial_lines(&mut c, 2, 100);
+    assert_eq!(lines, ["00 0000", "00 0000"]);
+}
+
+#[test]
+fn spi_reads_a_chain_of_two_165s() {
+    // PL on IO7, Q7 on MISO, CP on SCK. Mode 0 samples on the rising edge,
+    // before the edge shifts the next bit in: the near chip's D7 first.
+    // After eight bits the far chip's byte has moved in behind, and then the
+    // far chip's DS (LO) fills the rest.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let mut c = Circuit::new(&hc165_chain_on(SPI, [IO7, IO5, IO4], order));
+        assert!(c.sim.bad_connection_list.is_empty());
+        let lines = serial_lines(&mut c, 3, 100);
+        c.assert_clean();
+        assert!(lines.iter().all(|l| l == "A5 3C00"), "{order:?}: {lines:?}");
+    }
+}
+
+/// The board and two 74HC595s in a chain from 3.3 V: DS of the near one on
+/// MOSI, its Q7S into the far one's DS, SHCP on SCK and STCP on IO7, with a
+/// 10 kΩ load on every output.
+fn hc595_chain() -> String {
+    let mut parts = vec![
+        board(SPI, 1_600_000),
+        "222 -400 0 -304 128 0".to_string(),
+        "222 -400 200 -304 328 0".to_string(),
+        net_right(IO6, "DATA"),
+        net_right(IO4, "CLOCK"),
+        net_right(IO7, "LATCH"),
+        "R 400 400 440 400 0 0 40 3.3 0 0 0.5".to_string(),
+        net_left((400, 400), "VCC"),
+        gnd((400, 440)),
+        net_left((400, 440), "GND"),
+        net_right((-304, 128), "CHAIN"),
+    ];
+    for (top, ds) in [(0, "DATA"), (200, "CHAIN")] {
+        parts.extend([
+            net_left((-400, top), ds),
+            net_left((-400, top + 16), "CLOCK"),
+            net_left((-400, top + 32), "LATCH"),
+            net_left((-400, top + 48), "VCC"),
+            net_left((-400, top + 64), "GND"),
+            net_left((-400, top + 80), "VCC"),
+            net_left((-400, top + 96), "GND"),
+        ]);
+        for i in 0..8 {
+            let y = top + 16 * i;
+            parts.push(res((-304, y), (-256, y), 10_000.0));
+            parts.push(gnd((-256, y)));
+        }
+    }
+    join(&parts)
+}
+
+fn chip_byte(c: &Circuit, top: i32) -> u8 {
+    (0..8).fold(0, |acc, i| {
+        acc | (u8::from(c.v(-304, top + 16 * i) > 1.65) << i)
+    })
+}
+
+#[test]
+fn spi_fills_a_chain_of_two_595s_that_a_latch_pulse_shows() {
+    // 0xA5, 0x12, 0x34 go out: the last two bytes stay in the chain, 0x34 in
+    // the near chip and 0x12 in the far one, and the next loop's rising edge
+    // on IO7 latches them to the outputs.
+    let mut c = Circuit::new(&hc595_chain());
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "{:?}",
+        c.sim.bad_connection_list
+    );
+    serial_lines(&mut c, 2, 100);
+    c.run(2);
+    c.assert_clean();
+    assert_eq!(chip_byte(&c, 0), 0x34);
+    assert_eq!(chip_byte(&c, 200), 0x12);
 }

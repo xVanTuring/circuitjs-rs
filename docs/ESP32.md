@@ -103,6 +103,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 | LEDC | `ledc.rs` | 4 个定时器、6 个通道；PWM 边沿按分频精确落到 tick；硬件渐变与完成中断 |
 | RMT（发送） | `rmt.rs` | 通道 0/1；符号在发送器走到时才从 RMT 内存读（发送中补写的符号会发出去）；结束/阈值/循环/越界中断 |
 | I²C | `i2c.rs` | 主机模式命令列表（开始/写/读/停止/结束、ACK 检查），按 SCL 周期计时，走电路的事务级总线 |
+| SPI 主机（GPSPI2） | `spi2.rs` | Arduino 用的"用户自定义事务"路径：`W0..W15` 按字节流收发、MSB/LSB 先、四种模式、按 `SPI_CLOCK` 分频计时；SCK、MOSI、CS0 作为矩阵信号逐沿送到引脚（引脚跳变记录与当场应答的器件都能用），MISO 在采样沿当时经输入矩阵读取；不做命令/地址/dummy 阶段、DMA、从机模式和中断线（Arduino 轮询 `USR`） |
 
 ### 现在能用什么 / 不能用什么
 
@@ -132,7 +133,7 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 不能用（会停机报告缺失的 ROM 函数，或卡在没有模型的寄存器上）：
 
 - **Wi-Fi / 蓝牙**：射频、PHY 与协议栈的 ROM 函数一个都没做，这是最大的缺口，短期也不打算做。
-- SPI 主机（GPSPI2）、RMT 接收、I2S、TWAI、温度传感器、硬件加解密加速器
+- SPI 的 DMA 与从机模式、RMT 接收、I2S、TWAI、温度传感器、硬件加解密加速器
   （SHA/AES/RSA，`mbedtls` 会用到）、Light/Deep sleep 的唤醒、I²C 从机模式、ADC 连续采样（DMA）。
 - 不经 Arduino 的二级 bootloader、flash 加密、安全启动、OTA 切换分区（启动只认 factory/ota_0）。
 
@@ -147,6 +148,9 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
   所以同一时刻 `millis()` 比真机小。
 - **每条指令 1 tick**：不建模流水线、分支预测、缓存未命中带来的时序差异；`delay` 之类的节奏是准的，
   忙等循环的长度只按指令条数算。
+- **引脚读数**：芯片自己在驱动的引脚读到的是自己的驱动电平；电路里用导线或标签直接连在一起的几个引脚，
+  在同一时间步内互相读到对方的驱动（`Gpio::set_links`，低电平优先），所以 MOSI 跳线到 MISO 的回环当场成立。
+  其余情况读的是上一步解出的节点电压，比如 `setup()` 里刚打开上拉，同一步内第一次读仍是上拉前的电压。
 - **CPU 频率固定 160 MHz**：`setCpuFrequencyMhz` 改的是时钟寄存器与 ROM 里报告的值，模型运行速度不变；
   只有周期计数器（`esp_cpu_get_cycle_count`）按寄存器选的频率计数，这样 ESP-IDF 换频率时对它的换算才对。
 - **缓存与 MMU**：映射过的 flash 总是可读，没有缓存失效与命中时间；flash 编程/擦除瞬时完成。
@@ -237,7 +241,7 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 
 ### 候选方向（按对电路仿真的价值排）
 
-1. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
+1. ~~SPI 主机（GPSPI2）~~：已完成（`spi2.rs`）。下一步可以是 SPI 从设备元件（SD 卡、ST7735 屏）。
 2. ~~WS2812 灯带元件~~：已完成（`elm/neopixel.rs`，dump type 232），板载 RGB LED 也改用它的解码器 `Ws2812Chain`。
 3. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
 4. **更多开发板**：Super Mini 已完成（dump type 233）。再加一块（如 XIAO ESP32C3）只需在 `elm/esp32c3.rs` 里写一份 `Board`

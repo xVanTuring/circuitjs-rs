@@ -670,6 +670,27 @@ impl Elm for Esp32c3Elm {
             self.levels = levels;
             self.soc.set_pad_levels(levels);
         }
+        // Header pins on one node (through wires or labels) hear each other
+        // inside the run: a jumper from MOSI to MISO is a loopback.
+        let gpio_posts = self.board.gpio_posts;
+        let mut groups: Vec<(NodeRef, u32)> = Vec::new();
+        for &(gpio, post) in gpio_posts {
+            let node = st.pin_traces.canonical(self.base.nodes[post]);
+            if node == 0 {
+                continue;
+            }
+            match groups.iter_mut().find(|g| g.0 == node) {
+                Some(g) => g.1 |= 1 << gpio,
+                None => groups.push((node, 1 << gpio)),
+            }
+        }
+        self.soc.set_pad_links(
+            groups
+                .into_iter()
+                .map(|g| g.1)
+                .filter(|m| m.count_ones() > 1)
+                .collect(),
+        );
         // GPIO0..GPIO5 are the ADC inputs.
         let mut adc = [0.0; 6];
         for &(gpio, post) in self.board.gpio_posts {

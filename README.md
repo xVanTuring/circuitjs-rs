@@ -337,7 +337,9 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   survives a power cycle), GPIO with the matrix and IO MUX, the one-shot ADC,
   LEDC (`analogWrite`, `ledcFade`, edge-exact PWM), the RMT transmitter, the
   I²C master (`Wire`, on the same transaction-level bus as the Uno, so the I²C
-  LCD works with it), and factory eFuses including an ADC calibration
+  LCD works with it), the GPSPI2 master (`SPI`: SCK, MOSI and CS reach the
+  pins edge by edge and MISO is sampled on the wire, so a 74HC595 or 74HC165
+  chain works on hardware SPI; a MOSI-to-MISO jumper loops back), and factory eFuses including an ADC calibration
   consistent with the model's ADC. Nine sketches compiled by `arduino-cli`
   are end-to-end tests: a blink with its uptime, inputs with an interrupt,
   serial echo and an NVS boot counter, analog in and out with a hardware fade,
@@ -365,7 +367,7 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   the pin is low in place of the RGB LED. Both boards are one element with a
   different board description (`Board` in `elm/esp32c3.rs`).
 - **Not modelled**: Wi-Fi and Bluetooth (no radio, PHY or stack ROM functions),
-  SPI master, RMT receive, I2S, TWAI, the crypto accelerators and sleep modes. The ADC has no noise or offset: it is a
+  SPI DMA and slave mode, RMT receive, I2S, TWAI, the crypto accelerators and sleep modes. The ADC has no noise or offset: it is a
   straight line bent by the non-linearity ESP-IDF's calibration corrects for
   on this chip, so `analogReadMilliVolts` gives back the pad voltage to within
   ESP-IDF's rounding (−3.3 to +1.5 mV), up to 2453 mV at 12 dB.
