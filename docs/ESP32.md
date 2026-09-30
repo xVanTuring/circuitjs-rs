@@ -114,6 +114,12 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 变量跨重启保留，以及非法访存后 ESP-IDF 的 panic 报告（Guru Meditation、寄存器与栈转储）与自动重启，
 还有它们底下的 FreeRTOS 调度。
 
+在同一时间步内应答固件的器件（`crate::pin_device`）接到板子上也能用，并有固件测试（`tests/esp32c3_parts.rs`）：
+HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC165 配 `shiftIn` 与逐位 `digitalRead`。
+和 Uno 一样，板子在所有元件的 `step_finished` 之后运行固件（`run_firmware`）；有器件和板子共用节点时，芯片按
+`Esp32c3::run_attended` 运行：被接上的引脚一变就停下来告诉器件，器件自己要改输出时也停下来，然后把线上的电平
+交给引脚。`esp_rom_delay_us` 一次跳过整段延时，器件在延时结束后补上进度（延时期间芯片本来就不读引脚）。
+
 中断看门狗（关中断死循环 300 ms 后 panic 重启，`esp_reset_reason` 为 5）与任务看门狗（订阅的任务不喂狗，
 报告任务名后 panic 重启，原因为 6）也有固件测试。实现了但还没有固件测试：开漏输出（`PAD_DRIVER`，有单元测试）。
 
@@ -264,7 +270,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
    复位时如果有电路侧的状态要带过去，在 `start` 里处理。
 5. 输出信号要进 GPIO 矩阵的，在 `gpio.rs` 的 `compute_drive` 里认它的信号号（`soc/gpio_sig_map.h`），
    由外设通过 `set_signal(信号, 电平, tick)` 报告每次变化。
-6. 电路侧需要的输入/输出，在 `Esp32c3` 上加方法，由 `elm/esp32c3.rs` 的 `step_finished` 每步调用。
+6. 电路侧需要的输入/输出，在 `Esp32c3` 上加方法，由 `elm/esp32c3.rs` 的 `run_firmware` 每步调用。
 
 ### 配方 C：加一个 ROM 函数
 

@@ -42,10 +42,11 @@
 
 use crate::avr::{b64_decode, b64_encode};
 use crate::draw::{DisplayList, DrawCtx};
-use crate::elm::{Base, EditInfo, Elm, ElmKind, Point};
+use crate::elm::{Base, EditInfo, Elm, ElmKind, NodeRef, Point};
 use crate::esp32c3::{firmware, Esp32c3, PadDrive, DEFAULT_FLASH_SIZE, TICKS_PER_SECOND};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
+use crate::pin_device::{PinDevice, Wiring};
 use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
 use crate::sim::State;
 
@@ -340,6 +341,65 @@ impl Esp32c3Elm {
         }
     }
 
+    /// One step's worth of chip time. With no part answering on the board's
+    /// pads that is a plain run; otherwise the chip runs attended
+    /// ([`crate::pin_device`]), as the Uno's core does: every change to a pad
+    /// a part is on goes to the parts on it, the chip stops when a part has
+    /// an output change of its own coming, and after either the pads are
+    /// shown what is on the wire.
+    fn run_chip(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
+        let ticks = self.ticks_per_step as u64;
+        let board_nodes: Vec<NodeRef> = GPIO_POSTS
+            .iter()
+            .map(|&(_, post)| self.base.nodes[post])
+            .collect();
+        let Some(mut wiring) = Wiring::new(&board_nodes, devices, |n| st.pin_traces.canonical(n))
+        else {
+            self.soc.run(ticks);
+            return;
+        };
+
+        // Board pins are indices into GPIO_POSTS.
+        let pins = wiring.board_pins();
+        let watch = pins.iter().fold(0u32, |m, &k| m | 1 << GPIO_POSTS[k].0);
+        let settled = self.levels;
+        let mut levels = self.levels;
+        let mut first = true;
+        self.soc.run_attended(ticks, watch, |soc, changes| {
+            let now = soc.bus.now;
+            // What the program did to the pads parts are on, in order; when
+            // the run begins, where each of them stands.
+            if std::mem::take(&mut first) {
+                for &k in &pins {
+                    let drive = pin_drive(soc.pad_drive(GPIO_POSTS[k].0));
+                    wiring.board_drove(devices, k, drive, now, TICKS_PER_SECOND);
+                }
+            }
+            for c in changes {
+                if let Some(&k) = pins.iter().find(|&&k| GPIO_POSTS[k].0 == c.pad) {
+                    wiring.board_drove(devices, k, pin_drive(c.drive), c.tick, TICKS_PER_SECOND);
+                }
+            }
+            wiring.settle(devices, now, TICKS_PER_SECOND);
+            // What is on the wire now.
+            let mut next = levels;
+            for &k in &pins {
+                let gpio = GPIO_POSTS[k].0;
+                if wiring.level(devices, k, settled >> gpio & 1 != 0) {
+                    next |= 1 << gpio;
+                } else {
+                    next &= !(1 << gpio);
+                }
+            }
+            if next != levels {
+                levels = next;
+                soc.set_pad_levels(levels);
+            }
+            wiring.next_change(devices)
+        });
+        self.levels = levels;
+    }
+
     fn drive_post(i: usize) -> usize {
         if i < GPIO_POSTS.len() {
             GPIO_POSTS[i].1
@@ -491,7 +551,14 @@ impl Elm for Esp32c3Elm {
         }
     }
 
-    fn step_finished(&mut self, st: &mut State) {
+    fn runs_firmware(&self) -> bool {
+        true
+    }
+
+    /// The chip runs here rather than in `step_finished`: after every
+    /// element has taken the step in, and with the parts that answer pins
+    /// within reach.
+    fn run_firmware(&mut self, st: &mut State, devices: &mut [&mut dyn PinDevice]) {
         let from = self.soc.bus.now;
         let mut levels = 0u32;
         for &(gpio, post) in &GPIO_POSTS {
@@ -531,7 +598,7 @@ impl Elm for Esp32c3Elm {
             self.soc.set_i2c_bus(st.i2c.snapshot(sda, scl));
         }
         if self.firmware_loaded() && !held && self.ticks_per_step > 0 {
-            self.soc.run(self.ticks_per_step as u64);
+            self.run_chip(st, devices);
         }
         let traffic = self.soc.take_i2c_traffic();
         if let Some((sda, scl)) = bus_nodes {

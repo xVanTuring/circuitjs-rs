@@ -1,0 +1,32 @@
+// Two 74HC165s in a chain: PL on IO5, CP on IO7, and the Q7 of the chip
+// nearest the board on IO6; the other chip's Q7 feeds that chip's DS. The
+// first eight bits are read with shiftIn, the next eight with digitalRead
+// and a clock pulse each, most significant bit first. Every 50 ms the
+// sixteen bits are printed in hex: the near chip's D7..D0, then the far
+// chip's.
+const int LOAD = 5;
+const int DATA = 6;
+const int CLOCK = 7;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LOAD, OUTPUT);
+  pinMode(CLOCK, OUTPUT);
+  pinMode(DATA, INPUT);
+  digitalWrite(LOAD, HIGH);
+  digitalWrite(CLOCK, LOW);
+}
+
+void loop() {
+  digitalWrite(LOAD, LOW);
+  delayMicroseconds(5);
+  digitalWrite(LOAD, HIGH);
+  unsigned int value = shiftIn(DATA, CLOCK, MSBFIRST);
+  for (int i = 0; i < 8; i++) {
+    value = (value << 1) | digitalRead(DATA);
+    digitalWrite(CLOCK, HIGH);
+    digitalWrite(CLOCK, LOW);
+  }
+  Serial.println(value, HEX);
+  delay(50);
+}

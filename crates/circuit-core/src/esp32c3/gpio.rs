@@ -135,6 +135,12 @@ pub struct Gpio {
     /// What each pad drives, as last logged.
     drive: [PadDrive; PADS],
     changes: Vec<PadChange>,
+    /// Changes logged since power-on, including the ones taken or dropped.
+    logged: u64,
+    /// Pads whose changes end a run early (bit n is GPIOn), and whether one
+    /// has changed since the last look.
+    watch: u32,
+    hit: bool,
 }
 
 impl Default for Gpio {
@@ -165,6 +171,9 @@ impl Default for Gpio {
             signals: 1 << SIG_I2C_SCL | 1 << SIG_I2C_SDA,
             drive: [PadDrive::Released; PADS],
             changes: Vec::new(),
+            logged: 0,
+            watch: 0,
+            hit: false,
         };
         for n in 0..PADS {
             g.drive[n] = g.compute_drive(n);
@@ -244,6 +253,10 @@ impl Gpio {
             let d = self.compute_drive(n);
             if d != self.drive[n] {
                 self.drive[n] = d;
+                if self.watch >> n & 1 != 0 {
+                    self.hit = true;
+                }
+                self.logged += 1;
                 if self.changes.len() >= MAX_PAD_CHANGES {
                     self.changes.drain(..MAX_PAD_CHANGES / 2);
                 }
@@ -264,6 +277,30 @@ impl Gpio {
     /// Changes since the last call.
     pub fn take_changes(&mut self) -> Vec<PadChange> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// A mark to pass to [`Gpio::changes_since`] later.
+    pub fn change_mark(&self) -> u64 {
+        self.logged
+    }
+
+    /// The changes logged after `mark` that nobody has taken yet.
+    pub fn changes_since(&self, mark: u64) -> &[PadChange] {
+        let newer = self.logged.saturating_sub(mark) as usize;
+        let len = self.changes.len();
+        &self.changes[len - newer.min(len)..]
+    }
+
+    /// Report a change to any of these pads (bit n is GPIOn) through
+    /// [`Gpio::take_hit`].
+    pub fn set_watch(&mut self, mask: u32) {
+        self.watch = mask;
+        self.hit = false;
+    }
+
+    /// Whether a watched pad has changed since the last call.
+    pub fn take_hit(&mut self) -> bool {
+        std::mem::take(&mut self.hit)
     }
 
     fn int_type(&self, n: usize) -> u32 {
@@ -473,6 +510,27 @@ mod tests {
         // Clearing the enable lets go.
         g.write_gpio(ENABLE_W1TC, 1 << 8, 3000);
         assert_eq!(g.drive(8), PadDrive::Released);
+    }
+
+    #[test]
+    fn a_change_to_a_watched_pad_is_a_hit_and_is_kept_for_the_watcher() {
+        let mut g = Gpio::default();
+        output(&mut g, 3);
+        output(&mut g, 8);
+        g.set_watch(1 << 3);
+        assert!(!g.take_hit());
+        let mark = g.change_mark();
+        g.write_gpio(OUT_W1TS, 1 << 8, 100);
+        assert!(!g.take_hit(), "pad 8 is not watched");
+        g.write_gpio(OUT_W1TS, 1 << 3, 200);
+        assert!(g.take_hit());
+        assert!(!g.take_hit(), "taking it clears it");
+        let since: Vec<(u64, usize)> =
+            g.changes_since(mark).iter().map(|c| (c.tick, c.pad)).collect();
+        assert_eq!(since, [(100, 8), (200, 3)]);
+        // The watcher's view does not take them from the host.
+        assert_eq!(g.take_changes().len(), 4);
+        assert!(g.changes_since(mark).is_empty());
     }
 
     #[test]

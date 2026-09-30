@@ -862,10 +862,14 @@ impl Esp32c3 {
         Ok(app)
     }
 
-    /// Advance `ticks` of chip time.
+    /// Advance `ticks` of chip time, or less: a run also ends after anything
+    /// that changes a pad watched through [`Esp32c3::run_attended`].
     pub fn run(&mut self, ticks: u64) {
         let end = self.bus.now + ticks;
         while self.bus.now < end {
+            if self.bus.gpio.take_hit() {
+                break;
+            }
             if self.halt.is_some() {
                 self.bus.now = end;
                 break;
@@ -897,6 +901,41 @@ impl Esp32c3 {
             self.hart.step(&mut self.bus);
             self.bus.now += 1;
         }
+    }
+
+    /// Run for `ticks` with something outside the chip in the loop: parts
+    /// wired to the pads in `watch` (bit n is GPIOn) that answer the program
+    /// inside the run ([`crate::pin_device`]), as [`crate::avr::Avr::run_attended`]
+    /// does for the Uno.
+    ///
+    /// `wake` is called before the first instruction, after every change to
+    /// a watched pad (with the changes since its last call, in order), and at
+    /// the tick it last asked for, if any. It can present new levels through
+    /// [`Esp32c3::set_pad_levels`], and returns when it next wants to be
+    /// woken. A ROM delay passes as one step, so a wake-up can land after
+    /// the tick asked for; the chip reads nothing while it waits. Returns the
+    /// ticks run.
+    pub fn run_attended(
+        &mut self,
+        ticks: u64,
+        watch: u32,
+        mut wake: impl FnMut(&mut Esp32c3, &[PadChange]) -> Option<u64>,
+    ) -> u64 {
+        let start = self.bus.now;
+        let end = start + ticks;
+        self.bus.gpio.set_watch(watch);
+        let mut mark = self.bus.gpio.change_mark();
+        let mut next = wake(self, &[]);
+        while self.bus.now < end {
+            let now = self.bus.now;
+            let until = next.map_or(end, |n| n.clamp(now + 1, end));
+            self.run(until - now);
+            let changes = self.bus.gpio.changes_since(mark).to_vec();
+            mark = self.bus.gpio.change_mark();
+            next = wake(self, &changes);
+        }
+        self.bus.gpio.set_watch(0);
+        self.bus.now - start
     }
 
     /// Collect what the console port has sent since the last call: UART0,

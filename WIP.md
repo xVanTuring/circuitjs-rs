@@ -61,9 +61,8 @@ ESP32 示例用 `node scripts/build-esp32-examples.mjs --check` 可重新生成�
 2. **独立的 WS2812 灯带元件**：板子上的解码器（`elm/esp32c3.rs` 的 `Ws2812`）已经按引脚跳变记录工作，挪成独立元件读
    `pin_trace` 即可，Uno 也能用。
 3. **ESP32-C3 Super Mini 板子元件**：新 dump type；芯片模型复用，只是排针布局不同；控制台已经能跟着 USB CDC 走。
-4. **ESP32 板子接上 `run_firmware` 与 `PinDevice`**：`main` 上 Uno 的固件改到所有元件之后运行，HC-SR04、DHT22、74HC165
-   在同一时间步内应答固件；ESP32 板子还在自己的 `step_finished` 里跑固件，这几个器件接到 ESP32 上时不会当场应答，
-   也没有测试过。合并时只补了 `PinDrive::PullDown`（ESP32 才有的片内下拉）在这些新代码里的处理。
+4. ~~ESP32 板子接上 `run_firmware` 与 `PinDevice`~~：已完成（2026-10-01），HC-SR04、DHT22、74HC165 在 ESP32 上
+   有固件测试（`tests/esp32c3_parts.rs`）。
 
 ## 已修：速度调高时页面卡死
 
