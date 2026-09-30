@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Parts a person works by hand: a 4×4 membrane keypad and a rotary encoder
-//! module (KY-040).
+//! Parts a person works by hand: a 4×4 membrane keypad, a rotary encoder
+//! module (KY-040) and a PIR motion sensor (HC-SR501) to wave at.
 //!
 //! CircuitJS1 has neither; these are additions for the microcontroller
 //! boards, modelled on the parts sold for them rather than ported. Both are
@@ -703,11 +703,319 @@ impl Elm for EncoderElm {
 }
 
 // ---------------------------------------------------------------------------
+// PIR motion sensor
+// ---------------------------------------------------------------------------
+
+/// Next free after the I²C sensors (246, 247) and the range left to the
+/// second batch of parts (248–252).
+pub const PIR_DUMP_TYPE: i32 = 253;
+
+const PIR_POSTS: usize = 3;
+const PIR_VCC: usize = 0;
+const PIR_OUT: usize = 1;
+const PIR_GND: usize = 2;
+const PIR_LABELS: [&str; PIR_POSTS] = ["VCC", "OUT", "GND"];
+const PIR_BODY_X: i32 = 16;
+const PIR_W: i32 = 96;
+const PIR_TOP: i32 = -16;
+const PIR_H: i32 = 64;
+const DOME_R: i32 = 20;
+/// The HC-SR501's output: 3.3 V from its own regulator, through a small
+/// series resistance; it works from a 4.5–20 V supply.
+const PIR_HIGH_V: f64 = 3.3;
+const PIR_R_OUT: f64 = 100.0;
+const PIR_R_SUPPLY: f64 = 100_000.0;
+const PIR_MIN_SUPPLY: f64 = 4.5;
+
+/// An HC-SR501 PIR motion sensor module: VCC, OUT and GND down its left
+/// edge. A click on its dome is movement in front of it: OUT goes high for
+/// the hold time set in the dialog (the module's delay trimmer). With
+/// retriggering on (the module's jumper at H) more movement while it is high
+/// starts the hold over; with it off (L) the output falls on time whatever
+/// happens. The module's blocking time after it falls and its warm-up are
+/// not modelled.
+pub struct PirElm {
+    base: Base,
+    vs: i32,
+    out_current: f64,
+    /// Seconds OUT stays high after movement.
+    hold: f64,
+    retrigger: bool,
+    /// Movement seen on the canvas and not yet taken in.
+    moved: bool,
+    /// The simulation time OUT falls at, while it is high.
+    high_until: Option<f64>,
+    powered: bool,
+}
+
+impl PirElm {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with(x, y, 2.0, true)
+    }
+
+    fn with(x: i32, y: i32, hold: f64, retrigger: bool) -> Self {
+        let mut e = PirElm {
+            base: Base::at(x, y),
+            vs: -1,
+            out_current: 0.0,
+            hold,
+            retrigger,
+            moved: false,
+            high_until: None,
+            powered: false,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let hold = toks.next_f64().unwrap_or(2.0).max(0.0);
+        let retrigger = toks.next_i32().unwrap_or(1) != 0;
+        let mut e = PirElm::with(x1, y1, hold, retrigger);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        Point {
+            x: self.base.x,
+            y: self.base.y + n as i32 * PITCH,
+        }
+    }
+
+    fn dome(&self) -> Point {
+        Point {
+            x: self.base.x + PIR_BODY_X + PIR_W / 2 + 8,
+            y: self.base.y + PIR_TOP + PIR_H / 2,
+        }
+    }
+
+    fn high(&self) -> bool {
+        self.powered && self.high_until.is_some()
+    }
+}
+
+impl Elm for PirElm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Pir
+    }
+    fn dump_type(&self) -> i32 {
+        PIR_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.dump_base(),
+            self.hold,
+            u8::from(self.retrigger)
+        )
+    }
+    fn post_count(&self) -> usize {
+        PIR_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(PIR_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+    fn internal_node_count(&self) -> usize {
+        1
+    }
+    fn voltage_source_count(&self) -> usize {
+        1
+    }
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(PIR_POSTS - 1);
+        self.base.x2 = x + PIR_BODY_X + PIR_W;
+        self.base.y2 = y + (PIR_POSTS as i32 - 1) * PITCH;
+        self.set_bbox(x, y + PIR_TOP, x + PIR_BODY_X + PIR_W, y + PIR_TOP + PIR_H);
+    }
+
+    fn set_voltage_source(&mut self, _j: usize, vs: i32) {
+        self.vs = vs;
+    }
+
+    fn set_current(&mut self, vn: i32, c: f64) {
+        if vn == self.vs {
+            self.out_current = c;
+        }
+    }
+
+    fn connection(&self, _n1: usize, _n2: usize) -> bool {
+        false
+    }
+
+    fn has_ground_connection(&self, n: usize) -> bool {
+        n == PIR_OUT
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        if n == PIR_OUT {
+            -self.out_current
+        } else {
+            0.0
+        }
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let n = &self.base.nodes;
+        st.stamp_resistor(n[PIR_VCC], n[PIR_GND], PIR_R_SUPPLY);
+        if self.vs >= 0 {
+            let internal = n[PIR_POSTS];
+            st.stamp_voltage_source_dynamic(0, internal, self.vs as usize);
+            st.stamp_non_linear(internal);
+            st.stamp_non_linear(n[PIR_OUT]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        if self.vs < 0 {
+            return;
+        }
+        let gnd = self.base.volts[PIR_GND];
+        let v = if self.high() { gnd + PIR_HIGH_V } else { gnd };
+        let internal = self.base.nodes[PIR_POSTS];
+        st.update_voltage_source(0, internal, self.vs as usize, v);
+        st.stamp_resistor(internal, self.base.nodes[PIR_OUT], PIR_R_OUT);
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        self.powered = self.base.volts[PIR_VCC] - self.base.volts[PIR_GND] > PIR_MIN_SUPPLY;
+        if std::mem::take(&mut self.moved) && self.powered {
+            if self.high_until.is_none() || self.retrigger {
+                self.high_until = Some(st.t + self.hold);
+            }
+        }
+        if self.high_until.is_some_and(|t| st.t >= t) || !self.powered {
+            self.high_until = None;
+        }
+    }
+
+    fn press_at(&mut self, x: i32, y: i32) -> bool {
+        let c = self.dome();
+        let (dx, dy) = (x - c.x, y - c.y);
+        if dx * dx + dy * dy > DOME_R * DOME_R {
+            return false;
+        }
+        self.moved = true;
+        true
+    }
+
+    fn reset(&mut self) {
+        self.moved = false;
+        self.high_until = None;
+        self.powered = false;
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "PIR motion sensor".to_string();
+        arr[1] = if self.high() {
+            "OUT high: movement".to_string()
+        } else {
+            "OUT low".to_string()
+        };
+        arr[2] = format!(
+            "hold = {:.2} s, {}",
+            self.hold,
+            if self.retrigger {
+                "retriggering"
+            } else {
+                "single"
+            }
+        );
+        if !self.powered {
+            arr[3] = "unpowered".to_string();
+        }
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        match n {
+            0 => Some(EditInfo::text("Hold time (s)", self.hold)),
+            1 => Some(EditInfo::choice(
+                "After more movement",
+                vec!["Hold again (H)".into(), "Fall on time (L)".into()],
+                i32::from(!self.retrigger),
+            )),
+            _ => None,
+        }
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        match n {
+            0 if ei.value.is_finite() => self.hold = ei.value.clamp(0.0, 300.0),
+            1 => self.retrigger = ei.selected() == 0,
+            _ => {}
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        for n in 0..PIR_POSTS {
+            let p = self.post_point(n);
+            let c = ctx.voltage_color(self.base.volts[n], hl);
+            d.set_color(&c);
+            crate::elm::draw_thick_line(
+                d,
+                p,
+                Point {
+                    x: x + PIR_BODY_X,
+                    y: p.y,
+                },
+            );
+        }
+        d.set_color(&Color::rgb(30, 110, 60));
+        d.fill_rect(x + PIR_BODY_X, y + PIR_TOP, PIR_W, PIR_H);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x + PIR_BODY_X, y + PIR_TOP, PIR_W, PIR_H);
+        // The Fresnel dome, tinted while the output is high.
+        let c = self.dome();
+        let dome = if self.high() {
+            Color::rgb(255, 220, 150)
+        } else {
+            Color::rgb(235, 235, 235)
+        };
+        d.set_color(&dome);
+        d.fill_oval(c.x - DOME_R, c.y - DOME_R, 2 * DOME_R, 2 * DOME_R);
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(8.0, false);
+        for (n, label) in PIR_LABELS.iter().enumerate() {
+            let p = self.post_point(n);
+            d.draw_string(label, x + PIR_BODY_X + 3, p.y + 3);
+            crate::elm::draw_post(d, p, &white);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
-pub const OWNED_TYPES: &[i32] = &[KEYPAD_DUMP_TYPE, ENCODER_DUMP_TYPE];
-pub const OWNED_CLASSES: &[&str] = &["KeypadElm", "RotaryEncoderElm"];
+pub const OWNED_TYPES: &[i32] = &[KEYPAD_DUMP_TYPE, ENCODER_DUMP_TYPE, PIR_DUMP_TYPE];
+pub const OWNED_CLASSES: &[&str] = &["KeypadElm", "RotaryEncoderElm", "PirElm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -717,6 +1025,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         KEYPAD_DUMP_TYPE => Some(ElmKind::Keypad),
         ENCODER_DUMP_TYPE => Some(ElmKind::RotaryEncoder),
+        PIR_DUMP_TYPE => Some(ElmKind::Pir),
         _ => None,
     }
 }
@@ -730,6 +1039,7 @@ pub fn construct_element(
     match name {
         "KeypadElm" => Some(Box::new(KeypadElm::new(x1, y1))),
         "RotaryEncoderElm" => Some(Box::new(EncoderElm::new(x1, y1))),
+        "PirElm" => Some(Box::new(PirElm::new(x1, y1))),
         _ => None,
     }
 }
@@ -751,6 +1061,7 @@ pub fn create_ce(
     match tint {
         KEYPAD_DUMP_TYPE => Some(Box::new(KeypadElm::undump(x1, y1, x2, y2, f, toks)?)),
         ENCODER_DUMP_TYPE => Some(Box::new(EncoderElm::undump(x1, y1, x2, y2, f, toks)?)),
+        PIR_DUMP_TYPE => Some(Box::new(PirElm::undump(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }

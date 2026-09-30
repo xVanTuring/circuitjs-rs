@@ -257,6 +257,7 @@ const BY_CLASS: Record<string, string> = {
   BuzzerElm: 'speaker',
   KeypadElm: 'chip',
   RotaryEncoderElm: 'pot',
+  PirElm: 'chip',
   Ds3231Elm: 'chip',
   Mpu6050Elm: 'chip',
   AmmeterElm: 'meter',

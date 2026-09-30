@@ -1,0 +1,17 @@
+// A PIR motion sensor (HC-SR501) on D2: prints "motion" when its output
+// goes high and "clear" when it goes low again, and "clear" once at start.
+const int PIR = 2;
+int last = -1;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIR, INPUT);
+}
+
+void loop() {
+  int now = digitalRead(PIR);
+  if (now != last) {
+    Serial.println(now ? "motion" : "clear");
+    last = now;
+  }
+}

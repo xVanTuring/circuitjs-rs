@@ -40,7 +40,7 @@
 | `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32（本仓库新增，I²C 只写器件） |
 | `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵（读引脚跳变记录，发布 DOUT 的记录） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
-| `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`，在画布上按 `Elm::press_at` 操作） |
+| `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`）、PIR 人体红外感应模块，都在画布上按 `Elm::press_at` 操作 |
 | `elm/i2c_sensors.rs` | 寄存器型 I²C 器件：DS3231 实时时钟、MPU-6050（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
 
 `elm/shift.rs` 里还有 74HC165（同样实现 `PinDevice`）：同一族的两种芯片听板子的方式不同，一个读跳变记录，一个当场应答。

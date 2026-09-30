@@ -285,7 +285,10 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   每一格是 CLK、DT 的一个完整正交周期（四次触点变化，间隔 2 ms，顺时针 CLK 先闭合），两路静止时都断开。
   接在板子上时这四次变化按板子的周期时间排（`PinDevice` 的 `next_change`），不接板子时按仿真时间排。
   指针每格转 18°（一圈 20 格）。
-- 固件测试（`tests/inputs.rs`）：手写的键盘扫描草图读出按下的 `5 D 1 *`；轮询旋转编码器的草图在每步 1 ms 与每步 25 ms
+- `PirElm`：dump type 253，HC-SR501 人体红外感应模块的 VCC / OUT / GND 三个端点。点圆顶表示有人经过：OUT 输出 3.3 V（经 100 Ω）
+  并保持编辑框里设的时间（默认 2 s，对应模块上的延时电位器）；"重复触发"（跳线 H）时保持期间再有人经过会重新计时，"单次"（L）时到时就落。
+  VCC–GND 低于 4.5 V 不工作。按仿真时间计时（输出是秒级的，不需要当场应答）；不做落下后的封锁时间与上电预热。
+- 固件测试（`tests/inputs.rs`）：手写的键盘扫描草图读出按下的 `5 D 1 *`；PIR 的保持、重复触发、无电源，草图经标签读到 `motion`/`clear`；轮询旋转编码器的草图在每步 1 ms 与每步 25 ms
   下都读出 `1 2 3 2 push`；键盘接通时的分压、编码器不接板子时按仿真时间开合。
 
 **当场应答的器件**：
@@ -602,7 +605,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **248** 起（Java 原版在这一段只用到 216，217–247 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050）；分配前先
+新的 dump type 从 **254** 起（248–252 留给 `parts2` 分支，253 是 PIR；Java 原版在这一段只用到 216，217–247 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）

@@ -221,3 +221,84 @@ fn an_encoder_without_a_board_turns_on_the_simulation_clock() {
         c.v(0, 0)
     );
 }
+
+// ---------------------------------------------------------------------------
+// PIR motion sensor
+// ---------------------------------------------------------------------------
+
+/// A PIR module at (0, 0) — VCC, OUT, GND down its left edge — on a 5 V
+/// rail, holding its output for `hold` seconds, with a 10 kΩ load on OUT.
+fn pir_bench(hold: f64, retrigger: bool) -> String {
+    join(&[
+        format!("253 0 0 112 32 0 {hold} {}", u8::from(retrigger)),
+        "R 0 0 -40 0 0 0 40 5 0 0 0.5".to_string(),
+        gnd((0, 32)),
+        res((0, 16), (-48, 16), 10_000.0),
+        gnd((-48, 16)),
+    ])
+}
+
+/// The sensor's dome, where a click is movement in front of it.
+const PIR_DOME: (i32, i32) = (72, 16);
+
+#[test]
+fn movement_raises_the_pir_output_for_its_hold_time() {
+    // 3.3 V through the module's 100 Ω into 10 kΩ: 3.3 × 10000 / 10100.
+    let mut c = Circuit::new(&pir_bench(0.01, true));
+    c.run(10);
+    assert!(c.v(0, 16) < 0.01, "quiet: {}", c.v(0, 16));
+    let mut ed = Editor::new();
+    assert!(ed.press_part(&mut c.sim, PIR_DOME.0, PIR_DOME.1));
+    ed.release_part(&mut c.sim);
+    c.run_for(0.002);
+    assert_close(c.v(0, 16), 3.3 * 10_000.0 / 10_100.0, 1e-3, "OUT held high");
+    c.run_for(0.012);
+    assert!(c.v(0, 16) < 0.01, "low after the hold: {}", c.v(0, 16));
+    c.assert_clean();
+    assert!(!ed.can_undo(), "movement is not an edit");
+}
+
+#[test]
+fn a_retriggering_pir_stays_high_while_movement_goes_on() {
+    for (retrigger, high_at_12ms) in [(true, true), (false, false)] {
+        let mut c = Circuit::new(&pir_bench(0.01, retrigger));
+        let mut ed = Editor::new();
+        ed.press_part(&mut c.sim, PIR_DOME.0, PIR_DOME.1);
+        c.run_for(0.006);
+        // More movement 6 ms in: a retriggering module holds 10 ms from here.
+        ed.press_part(&mut c.sim, PIR_DOME.0, PIR_DOME.1);
+        c.run_for(0.006);
+        assert_eq!(c.v(0, 16) > 1.5, high_at_12ms, "retrigger: {retrigger}");
+    }
+}
+
+#[test]
+fn an_unpowered_pir_stays_low() {
+    let body = pir_bench(0.01, true).replace("40 5 0 0 0.5", "40 0 0 0 0.5");
+    let mut c = Circuit::new(&body);
+    let mut ed = Editor::new();
+    ed.press_part(&mut c.sim, PIR_DOME.0, PIR_DOME.1);
+    c.run_for(0.002);
+    assert!(c.v(0, 16) < 0.01);
+}
+
+const PIR_HEX: &str = include_str!("fixtures/pir_uno.hex");
+
+#[test]
+fn a_sketch_sees_the_pir_on_a_digital_pin() {
+    // OUT on D2 through a label; the module holds for 50 ms.
+    let body = join(&[
+        uno(PIR_HEX, 16_000),
+        "253 -300 0 -188 32 0 0.05 1".to_string(),
+        "R -300 0 -340 0 0 0 40 5 0 0 0.5".to_string(),
+        gnd((-300, 32)),
+        net((-300, 16), "PIR"),
+        net(d(2), "PIR"),
+    ]);
+    let mut c = Circuit::with_options("$ 1 0.001 10.20027730826997 50 5 50 0.00000000005", &body);
+    let mut ed = Editor::new();
+    assert_eq!(run_printing(&mut c, 20), "clear\r\n");
+    assert!(ed.press_part(&mut c.sim, -300 + 72, 16));
+    let text = run_printing(&mut c, 100);
+    assert_eq!(text, "motion\r\nclear\r\n");
+}
