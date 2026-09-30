@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`) and an MPU-6050 accelerometer and gyroscope (`247`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`) and an MPU-6050 accelerometer and gyroscope (`247`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -265,11 +265,22 @@ transaction-level I²C bus (`i2c.rs`) rather than over SDA and SCL:
   The controller still has two 40-character lines; the panel's lines three and
   four are their far halves, which is why `setCursor(0, 2)` is address 0x14
   and why text running off line one carries on in line three.
+- **An SSD1306 OLED module** (`elm/oled.rs`, `235`) sits on the same bus at
+  0x3C or 0x3D, 128×64 or 128×32 as its edit dialog says. It takes the
+  control byte (Co and D/C#), the command set Adafruit_SSD1306 uses (charge
+  pump, horizontal/vertical/page addressing with column and page windows,
+  display on/off, contrast, invert, entire display on, segment remap, COM
+  scan direction, start line, offset, multiplex) and draws GDDRAM on the
+  glass, two units a pixel. The Adafruit library draws into it unchanged;
+  scrolling and the COM pin wiring are not modelled.
 
 Two LED parts sit beside it for the same line of sketches (`elm/leds.rs`): an
 **RGB LED** (`220`, legs R/COM/G/B, common cathode or common anode) and a
 **10-segment LED bar graph** (`221`, each segment its own anode and cathode, in
-five colours or green-yellow-red). Every channel is an ordinary LED junction.
+five colours or green-yellow-red), and a **4-digit seven-segment display**
+(`239`, segment lines A..G and DP shared by the four digits, one common pin
+per digit, common cathode or common anode) for sketches that multiplex the
+digits themselves. Every channel is an ordinary LED junction.
 Unlike `LEDElm`, which shows the last timestep's current, they show each
 channel's current averaged over the timesteps since the previous frame, so an
 `analogWrite` channel glows dimmer instead of flickering. The original's
@@ -300,6 +311,22 @@ neighbour's bit from before the shared clock edge, in any placement order. A
 **DHT22** (`elm/sensors.rs`, `230`) answers a start signal on its open-drain
 data line with the datasheet's forty-bit frame, which a sketch timing each
 bit with counted `digitalRead` loops, as the Adafruit library does, decodes.
+A **DS18B20** module (`elm/sensors.rs`, `234`) speaks 1-Wire on DQ with its
+own 4.7 kΩ pull-up: reset and presence, READ/SKIP/MATCH ROM, SEARCH ROM and
+ALARM SEARCH (several on one bus are told apart by the serial number in the
+edit dialog), CONVERT T with a conversion time that follows the resolution,
+the scratchpad with its CRC, and the EEPROM copy of TH, TL and the
+configuration, which is saved with the circuit. The OneWire and
+DallasTemperature libraries find and read it unchanged. A **TM1637 4-digit
+display** (`elm/ledmodules.rs`, `236`) takes its two-wire frames on CLK and
+DIO with the module's own pull-ups, acknowledges each byte by pulling DIO
+low on the ninth clock inside the run, and shows the four digits and the
+clock colon at the pulse width display control sets; TM1637Display drives
+it unchanged. A **MAX7219 8×8 LED matrix** (`elm/ledmodules.rs`, `237`)
+only listens, like the 74HC595: it replays the board's traces of DIN, CS and
+CLK into its 16-bit shift register, latches on LOAD, and traces DOUT for the
+next module, so LedControl drives a chain of them; digit registers, Code B
+decode, intensity, scan limit, shutdown and display test are modelled.
 
 A **WS2812 LED strip** (`elm/neopixel.rs`, `232`, 1–64 LEDs) decodes the
 board's pin trace on its data line: a high of 0.6 µs or more is a one, each
@@ -408,6 +435,7 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver, the on-board RGB LED |
 | `crates/circuit-core/examples/esp32c3_run.rs` | runs a flash image headless and reports where it stopped and which registers it wanted |
 | `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
+| `crates/circuit-core/src/elm/oled.rs` | the SSD1306 OLED module on the bus: controller, GDDRAM and glass |
 | `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |
 | `crates/circuit-core/src/i2c.rs` | the transaction-level I²C bus two wired elements talk over |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |

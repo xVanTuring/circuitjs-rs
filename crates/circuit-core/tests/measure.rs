@@ -982,9 +982,11 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Lcd2004I2c,
     ElmKind::Lcd1602,
     ElmKind::Lcd2004,
+    ElmKind::Ssd1306,
     // LED packages light up like `LEDElm`, which does not measure either.
     ElmKind::RgbLed,
     ElmKind::LedBarGraph,
+    ElmKind::SevenSeg4,
     // A logic chip: it drives outputs, it does not measure them.
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.
@@ -995,6 +997,10 @@ const NOT_MEASURING: &[ElmKind] = &[
     // A sensor reports what it senses to the firmware, not to the panel.
     ElmKind::Hcsr04,
     ElmKind::Dht22,
+    ElmKind::Ds18b20,
+    // Display modules show what the firmware sent them.
+    ElmKind::Tm1637,
+    ElmKind::Max7219,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

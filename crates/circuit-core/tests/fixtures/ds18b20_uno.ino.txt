@@ -1,0 +1,60 @@
+// DS18B20 sensors on D2, read with OneWire 2.3.8 and DallasTemperature 4.0.6
+// (the library defaults: search the bus in begin(), poll for the end of a
+// conversion). Prints, one line each:
+//   "<count> <parasite> <resolution>" after begin();
+//   "<ROM in hex> <resolution>" for every sensor found;
+//   "<ms> <temperature by index>..." with the power-on reading (ms 0), then
+//   after a 12-bit conversion, then after setResolution(9) and a conversion;
+// and then a 9-bit reading every 100 ms. <ms> is how long
+// requestTemperatures() took.
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+OneWire bus(2);
+DallasTemperature sensors(&bus);
+uint8_t count;
+
+void report(unsigned long ms) {
+  Serial.print(ms);
+  for (uint8_t i = 0; i < count; i++) {
+    Serial.print(' ');
+    Serial.print(sensors.getTempCByIndex(i), 4);
+  }
+  Serial.println();
+}
+
+void convert() {
+  unsigned long t = millis();
+  sensors.requestTemperatures();
+  report(millis() - t);
+}
+
+void setup() {
+  Serial.begin(115200);
+  sensors.begin();
+  count = sensors.getDeviceCount();
+  Serial.print(count);
+  Serial.print(' ');
+  Serial.print(sensors.isParasitePowerMode());
+  Serial.print(' ');
+  Serial.println(sensors.getResolution());
+  for (uint8_t i = 0; i < count; i++) {
+    DeviceAddress a;
+    sensors.getAddress(a, i);
+    for (uint8_t j = 0; j < 8; j++) {
+      if (a[j] < 16) Serial.print('0');
+      Serial.print(a[j], HEX);
+    }
+    Serial.print(' ');
+    Serial.println(sensors.getResolution(a));
+  }
+  report(0);
+  convert();
+  sensors.setResolution(9);
+  convert();
+}
+
+void loop() {
+  delay(100);
+  convert();
+}

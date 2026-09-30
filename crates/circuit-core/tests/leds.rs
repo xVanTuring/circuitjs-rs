@@ -324,3 +324,106 @@ fn the_bar_graph_lights_the_segments_whose_anodes_are_driven() {
     assert_eq!(rows[0], "LED bar graph (red)");
     assert_eq!(rows[1], "lit: 1 2 3");
 }
+
+// ---------------------------------------------------------------------------
+// 4-digit seven-segment display
+// ---------------------------------------------------------------------------
+
+/// A 4-digit display anchored at (0, 0): segment `s` (A..G, DP) at (0, 16 s)
+/// on the left, digit `d`'s common pin at (176, 16 d) on the right.
+fn segment(s: i32) -> (i32, i32) {
+    (0, 16 * s)
+}
+fn digit(d: i32) -> (i32, i32) {
+    (176, 16 * d)
+}
+
+#[test]
+fn a_common_cathode_digit_lights_the_segments_driven_high() {
+    // Segments B and C from 5 V through 220 Ω each, digit 2's cathode to
+    // ground, the other digits left open: only digit 2 shows a "1", about
+    // (5 - 2) / 220 = 13 mA a segment.
+    let mut c = Circuit::new(&join(&[
+        "239 0 0 176 112 0 0".to_string(),
+        res(segment(1), (-64, 16), 220.0),
+        res(segment(2), (-64, 32), 220.0),
+        "R -64 16 -112 16 0 0 40 5 0 0 0.5".to_string(),
+        wire((-64, 32), (-64, 16)),
+        wire(digit(1), (208, 16)),
+        gnd((208, 16)),
+    ]));
+    c.run(50);
+    c.assert_clean();
+    let d = c.elm(ElmKind::SevenSeg4);
+    assert_between(current_in(&c, d, 1), 10e-3, 15e-3, "segment B");
+    assert_between(current_in(&c, d, 2), 10e-3, 15e-3, "segment C");
+    assert!(max_kcl_residual(&c) < 1e-9);
+    let rows = info(&c, d);
+    assert_eq!(rows[0], "4-digit 7-segment (common cathode)");
+    assert_eq!(rows[1], "[ 1  ]");
+}
+
+#[test]
+fn a_common_anode_digit_lights_the_segments_pulled_low() {
+    // The same "1", now on digit 3: its common pin at 5 V, B and C to ground
+    // through 220 Ω.
+    let mut c = Circuit::new(&join(&[
+        "239 0 0 176 112 0 1".to_string(),
+        res(segment(1), (-64, 16), 220.0),
+        res(segment(2), (-64, 32), 220.0),
+        gnd((-64, 16)),
+        wire((-64, 32), (-64, 16)),
+        "R 176 32 224 32 0 0 40 5 0 0 0.5".to_string(),
+    ]));
+    c.run(50);
+    let d = c.elm(ElmKind::SevenSeg4);
+    assert_between(-current_in(&c, d, 1), 10e-3, 15e-3, "segment B");
+    assert_eq!(info(&c, d)[1], "[  1 ]");
+}
+
+/// `sevseg4_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): "12.34" multiplexed by hand,
+/// segments on D2..D9, digits on D10..D13, 2 ms a digit.
+const SEVSEG4_HEX: &str = include_str!("fixtures/sevseg4_uno.hex");
+
+#[test]
+fn a_sketch_multiplexes_four_digits() {
+    // The display at (-400, 48): its segment posts line up with D2..D9
+    // (y = 48..160), each reached through 220 Ω from a labelled net; its
+    // digit posts (-224, 48..96) go to D10..D13 (y = 176..224) on labelled
+    // nets. At 8000 cycles a step (0.5 ms) each digit is selected for four
+    // steps in sixteen, so each lit segment averages a quarter of its
+    // 13 mA: well above the 0.5 mA the info panel counts as lit, and the
+    // unlit ones carry nothing.
+    let img = circuit_core::avr::parse_hex(SEVSEG4_HEX).expect("the fixture parses");
+    let mut parts = vec![
+        format!(
+            "217 0 0 176 240 0 8000 {} {}",
+            img.start,
+            circuit_core::avr::b64_encode(&img.bytes)
+        ),
+        "239 -400 48 -224 160 0 0".to_string(),
+    ];
+    for s in 0..8 {
+        let y = 48 + 16 * s;
+        parts.push(format!("207 0 {y} -16 {y} 0 S{s}"));
+        parts.push(res((-400, y), (-464, y), 220.0));
+        parts.push(format!("207 -464 {y} -480 {y} 0 S{s}"));
+    }
+    for d in 0..4 {
+        let (y, pin_y) = (48 + 16 * d, 176 + 16 * d);
+        parts.push(format!("207 -224 {y} -208 {y} 0 D{d}"));
+        parts.push(format!("207 0 {pin_y} -16 {pin_y} 0 D{d}"));
+    }
+    let mut c = Circuit::new(&join(&parts));
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "{:?}",
+        c.sim.bad_connection_list
+    );
+    let d = c.elm(ElmKind::SevenSeg4);
+    // 40 ms of firmware: ten times round the four digits.
+    c.run(80);
+    c.assert_clean();
+    assert_eq!(info(&c, d)[1], "[12.34]");
+}

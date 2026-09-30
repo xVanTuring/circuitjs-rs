@@ -642,14 +642,333 @@ impl Elm for LedBarGraphElm {
 }
 
 // ---------------------------------------------------------------------------
+// 4-digit seven-segment display
+// ---------------------------------------------------------------------------
+
+/// The 4-digit display's type code.
+pub const SEVEN_SEG_4_DUMP_TYPE: i32 = 239;
+
+/// Posts: the eight segment lines down the left edge (A..G, DP), the four
+/// digit commons down the right.
+const SEG4_SEGMENTS: usize = 8;
+const SEG4_DIGITS: usize = 4;
+const SEG4_POSTS: usize = SEG4_SEGMENTS + SEG4_DIGITS;
+const SEG4_LABELS: [&str; SEG4_POSTS] = [
+    "A", "B", "C", "D", "E", "F", "G", "DP", "D1", "D2", "D3", "D4",
+];
+const SEG4_W: i32 = 176;
+/// A segment counts as lit, for the info panel, above this average current.
+const SEG4_LIT: f64 = 0.5e-3;
+
+/// A 4-digit seven-segment display with the digits multiplexed: each
+/// segment line joins that segment of all four digits, each digit has one
+/// common pin. Common cathode (drive a segment high and its digit low) or
+/// common anode (the reverse): 32 LEDs, each shown by its current averaged
+/// since the last frame, so a sketch that scans the digits faster than the
+/// eye sees all four at once.
+pub struct SevenSeg4Elm {
+    base: Base,
+    common_anode: bool,
+    /// Segment `s` of digit `d` is channel `8 d + s`.
+    channels: Vec<Channel>,
+}
+
+impl SevenSeg4Elm {
+    pub fn new(x: i32, y: i32, models: &mut ModelStore) -> Self {
+        Self::with(x, y, false, models)
+    }
+
+    fn with(x: i32, y: i32, common_anode: bool, models: &mut ModelStore) -> Self {
+        let model = models.diode_with_name(LED_MODEL);
+        let mut channels = Vec::with_capacity(SEG4_SEGMENTS * SEG4_DIGITS);
+        for d in 0..SEG4_DIGITS {
+            for s in 0..SEG4_SEGMENTS {
+                let (anode, cathode) = seg4_legs(common_anode, d, s);
+                channels.push(Channel::new(&model, anode, cathode));
+            }
+        }
+        let mut e = SevenSeg4Elm {
+            base: Base::at(x, y),
+            common_anode,
+            channels,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    #[allow(clippy::too_many_arguments)] // the usual undump list, plus models
+    pub fn undump(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        toks: &mut Tokens,
+        models: &mut ModelStore,
+    ) -> Option<Self> {
+        let common_anode = toks.next_i32().unwrap_or(0) != 0;
+        let mut e = SevenSeg4Elm::with(x1, y1, common_anode, models);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn common_anode(&self) -> bool {
+        self.common_anode
+    }
+
+    /// Which segments of digit `d` are lit on average since the last frame,
+    /// as a pattern with A in bit 0 and DP in bit 7.
+    pub fn lit_segments(&self, d: usize) -> u8 {
+        (0..SEG4_SEGMENTS).fold(0, |bits, s| {
+            let lit = self.channels[d * SEG4_SEGMENTS + s].average() > SEG4_LIT;
+            bits | (u8::from(lit) << s)
+        })
+    }
+
+    /// The four digits as the info panel spells them, a '.' after a digit
+    /// whose DP is lit.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for d in 0..SEG4_DIGITS {
+            let bits = self.lit_segments(d);
+            out.push(crate::elm::ledmodules::segment_char(bits & 0x7F));
+            if bits & 0x80 != 0 {
+                out.push('.');
+            }
+        }
+        out
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        if n < SEG4_SEGMENTS {
+            Point {
+                x: self.base.x,
+                y: self.base.y + n as i32 * PITCH,
+            }
+        } else {
+            Point {
+                x: self.base.x + SEG4_W,
+                y: self.base.y + (n - SEG4_SEGMENTS) as i32 * PITCH,
+            }
+        }
+    }
+}
+
+/// The posts segment `s` of digit `d` sits between: (anode, cathode).
+fn seg4_legs(common_anode: bool, d: usize, s: usize) -> (usize, usize) {
+    if common_anode {
+        (SEG4_SEGMENTS + d, s)
+    } else {
+        (s, SEG4_SEGMENTS + d)
+    }
+}
+
+impl Elm for SevenSeg4Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::SevenSeg4
+    }
+    fn dump_type(&self) -> i32 {
+        SEVEN_SEG_4_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!("{} {}", self.dump_base(), u8::from(self.common_anode))
+    }
+    fn post_count(&self) -> usize {
+        SEG4_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(SEG4_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(SEG4_POSTS - 1);
+        self.base.x2 = x + SEG4_W;
+        self.base.y2 = y + (SEG4_SEGMENTS as i32 - 1) * PITCH;
+        self.set_bbox(
+            x,
+            y - PITCH / 2,
+            x + SEG4_W,
+            y + SEG4_SEGMENTS as i32 * PITCH - PITCH / 2,
+        );
+    }
+
+    /// Every segment line reaches every digit pin through an LED.
+    fn connection(&self, n1: usize, n2: usize) -> bool {
+        (n1 < SEG4_SEGMENTS) != (n2 < SEG4_SEGMENTS)
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let nodes = self.base.nodes.clone();
+        for ch in &mut self.channels {
+            ch.stamp(&nodes, st);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        let volts = self.base.volts.clone();
+        for ch in &mut self.channels {
+            ch.do_step(&volts, st);
+        }
+    }
+
+    fn calculate_current(&mut self, _st: &mut State) {
+        let volts = self.base.volts.clone();
+        for ch in &mut self.channels {
+            ch.calculate_current(&volts);
+        }
+    }
+
+    fn step_finished(&mut self, _st: &mut State) {
+        for ch in &mut self.channels {
+            ch.sample();
+        }
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        self.channels.iter().map(|ch| ch.current_into(n)).sum()
+    }
+
+    fn reset(&mut self) {
+        for ch in &mut self.channels {
+            ch.reset();
+        }
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = if self.common_anode {
+            "4-digit 7-segment (common anode)".to_string()
+        } else {
+            "4-digit 7-segment (common cathode)".to_string()
+        };
+        arr[1] = format!("[{}]", self.text());
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        (n == 0).then(|| {
+            EditInfo::choice(
+                "Type",
+                vec!["Common cathode".into(), "Common anode".into()],
+                i32::from(self.common_anode),
+            )
+        })
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n != 0 {
+            return;
+        }
+        let anode = ei.selected() == 1;
+        if anode == self.common_anode {
+            return;
+        }
+        self.common_anode = anode;
+        for (i, ch) in self.channels.iter_mut().enumerate() {
+            let (a, k) = seg4_legs(anode, i / SEG4_SEGMENTS, i % SEG4_SEGMENTS);
+            ch.anode = a;
+            ch.cathode = k;
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        let body_x = x + PITCH;
+        let body_w = SEG4_W - 2 * PITCH;
+        let body_y = y - PITCH / 2;
+        let body_h = SEG4_SEGMENTS as i32 * PITCH;
+
+        for n in 0..SEG4_POSTS {
+            let p = self.post_point(n);
+            let inner = if n < SEG4_SEGMENTS {
+                p.x + PITCH
+            } else {
+                p.x - PITCH
+            };
+            let c = ctx.voltage_color(self.base.volts[n], hl);
+            d.set_color(&c);
+            crate::elm::draw_thick_line(d, p, Point { x: inner, y: p.y });
+        }
+        d.set_color(&Color::rgb(30, 30, 32));
+        d.fill_rect(body_x, body_y, body_w, body_h);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(body_x, body_y, body_w, body_h);
+
+        // Each segment by its own frame-averaged current: a, b, c, d, e, f,
+        // g as bars, the dot to the lower right.
+        let (w, h, t) = (18, 40, 3);
+        let half = h / 2;
+        for dig in 0..SEG4_DIGITS {
+            let dx = body_x + 18 + dig as i32 * 28;
+            let dy = body_y + 64;
+            let rects = [
+                (dx + t, dy, w - 2 * t, t),
+                (dx + w - t, dy + t, t, half - t),
+                (dx + w - t, dy + half + 1, t, half - t - 1),
+                (dx + t, dy + h - t, w - 2 * t, t),
+                (dx, dy + half + 1, t, half - t - 1),
+                (dx, dy + t, t, half - t),
+                (dx + t, dy + half - 1, w - 2 * t, t),
+                (dx + w + 2, dy + h - t, t, t),
+            ];
+            for (s, (rx, ry, rw, rh)) in rects.into_iter().enumerate() {
+                let current = self.channels[dig * SEG4_SEGMENTS + s].end_frame();
+                d.set_color(&lit_color((1.0, 0.1, 0.1), current));
+                d.fill_rect(rx, ry, rw, rh);
+            }
+        }
+
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(8.0, false);
+        for (n, label) in SEG4_LABELS.iter().enumerate() {
+            let p = self.post_point(n);
+            if n < SEG4_SEGMENTS {
+                d.draw_string(label, p.x + PITCH + 3, p.y + 3);
+            } else {
+                let w = ctx.measure(label, 8.0, false) as i32;
+                d.draw_string(label, p.x - PITCH - 3 - w, p.y + 3);
+            }
+            crate::elm::draw_post(d, p, &white);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[RGB_LED_DUMP_TYPE, LED_BAR_GRAPH_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[
+    RGB_LED_DUMP_TYPE,
+    LED_BAR_GRAPH_DUMP_TYPE,
+    SEVEN_SEG_4_DUMP_TYPE,
+];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["RgbLedElm", "LedBarGraphElm"];
+pub const OWNED_CLASSES: &[&str] = &["RgbLedElm", "LedBarGraphElm", "SevenSeg4Elm"];
 
 /// Does this module build `tint`?
 pub fn is_ported(tint: i32) -> bool {
@@ -661,6 +980,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         RGB_LED_DUMP_TYPE => Some(ElmKind::RgbLed),
         LED_BAR_GRAPH_DUMP_TYPE => Some(ElmKind::LedBarGraph),
+        SEVEN_SEG_4_DUMP_TYPE => Some(ElmKind::SevenSeg4),
         _ => None,
     }
 }
@@ -674,6 +994,7 @@ pub fn construct_element(
     match name {
         "RgbLedElm" => Some(Box::new(RgbLedElm::new(x1, y1, models))),
         "LedBarGraphElm" => Some(Box::new(LedBarGraphElm::new(x1, y1, models))),
+        "SevenSeg4Elm" => Some(Box::new(SevenSeg4Elm::new(x1, y1, models))),
         _ => None,
     }
 }
@@ -697,6 +1018,9 @@ pub fn create_ce(
             x1, y1, x2, y2, f, toks, models,
         )?)),
         LED_BAR_GRAPH_DUMP_TYPE => Some(Box::new(LedBarGraphElm::undump(
+            x1, y1, x2, y2, f, toks, models,
+        )?)),
+        SEVEN_SEG_4_DUMP_TYPE => Some(Box::new(SevenSeg4Elm::undump(
             x1, y1, x2, y2, f, toks, models,
         )?)),
         _ => None,
@@ -727,7 +1051,10 @@ mod tests {
             assert!(is_a(kind, ElmKind::CircuitElm));
             assert!(!is_a(kind, ElmKind::ChipElm));
         }
-        assert_eq!(OWNED_CLASSES, ["RgbLedElm", "LedBarGraphElm"]);
+        assert_eq!(
+            OWNED_CLASSES,
+            ["RgbLedElm", "LedBarGraphElm", "SevenSeg4Elm"]
+        );
     }
 
     #[test]
@@ -818,5 +1145,39 @@ mod tests {
         assert_eq!(intensity(0.05), 255.0);
         let quarter = intensity(FULL_CURRENT / 4.0);
         assert!(quarter > 150.0 && quarter < 200.0, "{quarter}");
+    }
+
+    #[test]
+    fn the_four_digit_display_wires_32_leds_and_keeps_its_type_in_the_file() {
+        let e = registry::construct_element("SevenSeg4Elm", 0, 0).expect("constructible");
+        assert_eq!(e.kind(), ElmKind::SevenSeg4);
+        assert!(registry::is_ported(SEVEN_SEG_4_DUMP_TYPE));
+        assert_eq!(
+            registry::kind_for_type(SEVEN_SEG_4_DUMP_TYPE),
+            Some(ElmKind::SevenSeg4)
+        );
+        assert!(ALL_KINDS.contains(&ElmKind::SevenSeg4));
+        assert!(is_a(ElmKind::SevenSeg4, ElmKind::CircuitElm));
+        assert_eq!(e.dump(), "239 0 0 176 112 0 0");
+
+        let mut models = ModelStore::new();
+        let mut e = SevenSeg4Elm::new(0, 0, &mut models);
+        assert_eq!(e.channels.len(), 32);
+        // Common cathode: segment C (post 2) of digit 4 (post 11).
+        assert_eq!(
+            (e.channels[3 * 8 + 2].anode, e.channels[3 * 8 + 2].cathode),
+            (2, 11)
+        );
+        let mut ei = e.edit_info(0).unwrap();
+        ei.widget = crate::elm::EditWidget::Choice(vec![], 1);
+        e.set_edit_value(0, &ei, &mut State::default());
+        assert_eq!(
+            (e.channels[3 * 8 + 2].anode, e.channels[3 * 8 + 2].cathode),
+            (11, 2)
+        );
+        assert_eq!(e.dump(), "239 0 0 176 112 0 1");
+        let mut toks = Tokens::new("1");
+        let e = SevenSeg4Elm::undump(0, 0, 176, 112, 0, &mut toks, &mut models).unwrap();
+        assert!(e.common_anode());
     }
 }

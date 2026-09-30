@@ -32,11 +32,13 @@ pub mod display;
 pub mod esp32c3;
 pub mod i2c_sensors;
 pub mod inputs;
+pub mod ledmodules;
 pub mod leds;
 pub mod logic;
 pub mod magnetics;
 pub mod measure;
 pub mod neopixel;
+pub mod oled;
 pub mod passive;
 pub mod registry;
 pub mod routing;
@@ -236,6 +238,14 @@ pub enum ElmKind {
     Hcsr04,
     Hc165,
     Dht22,
+    Ds18b20,
+    // an OLED module on the I²C bus (also original to this port)
+    Ssd1306,
+    // LED display modules with a driver chip (also original to this port)
+    Tm1637,
+    Max7219,
+    // a multiplexed 4-digit seven-segment display (LEDs in one package)
+    SevenSeg4,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
@@ -349,15 +359,19 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
-        ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
+        ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 | Ssd1306 => {
+            CircuitElm
+        }
         // The ESP32-C3 board, for the same reasons as the Uno.
         Esp32c3DevKit | Esp32c3SuperMini => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
-        RgbLed | LedBarGraph => CircuitElm,
+        RgbLed | LedBarGraph | SevenSeg4 => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip | Keypad
-        | RotaryEncoder | Ds3231 | Mpu6050 => CircuitElm,
+        | RotaryEncoder | Ds3231 | Mpu6050 | Ds18b20 => CircuitElm,
+        // Display modules drawn as a whole, not as a chip's pin array.
+        Tm1637 | Max7219 => CircuitElm,
     })
 }
 
@@ -517,6 +531,11 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Hcsr04,
     ElmKind::Hc165,
     ElmKind::Dht22,
+    ElmKind::Ds18b20,
+    ElmKind::Ssd1306,
+    ElmKind::Tm1637,
+    ElmKind::Max7219,
+    ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,
     ElmKind::Ws2812Strip,
@@ -1168,6 +1187,13 @@ pub trait Elm {
     /// The element's non-volatile memory, for a panel that shows it. Only
     /// elements with firmware have one.
     fn eeprom(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// The memory a display module shows from — an OLED's GDDRAM, an LED
+    /// driver's digit registers — so that a host or a test can check, byte
+    /// for byte, what the firmware drew. Only display modules have one.
+    fn display_memory(&self) -> Option<Vec<u8>> {
         None
     }
 

@@ -32,11 +32,13 @@
 | `elm/arduino.rs` | Arduino Uno（本仓库新增，无 Java 对应） |
 | `elm/esp32c3.rs` | ESP32-C3-DevKitM-1（本仓库新增，芯片模型在 `esp32c3/`，见 `docs/ESP32.md`） |
 | `elm/display.rs` | I²C 字符液晶屏 16x2 / 20x4（本仓库新增） |
-| `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
+| `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图、四位七段数码管（本仓库新增） |
 | `elm/shift.rs` | 74HC595 移位寄存器（本仓库新增，读引脚跳变记录） |
 | `elm/servo.rs` | 舵机（本仓库新增，读引脚跳变记录） |
 | `elm/stepper.rs` | 双极步进电机、A4988 驱动器（本仓库新增，读引脚跳变记录，驱动器发布自己的输出记录） |
-| `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
+| `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度、DS18B20 单总线测温（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
+| `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32（本仓库新增，I²C 只写器件） |
+| `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵（读引脚跳变记录，发布 DOUT 的记录） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
 | `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`，在画布上按 `Elm::press_at` 操作） |
 | `elm/i2c_sensors.rs` | 寄存器型 I²C 器件：DS3231 实时时钟、MPU-6050（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
@@ -45,4 +47,4 @@
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → i2c_sensors → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → i2c_sensors → oled → ledmodules → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

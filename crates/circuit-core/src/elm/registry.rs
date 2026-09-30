@@ -60,6 +60,8 @@ pub fn create_ce(
     try_family!(crate::elm::neopixel::create_ce);
     try_family!(crate::elm::inputs::create_ce);
     try_family!(crate::elm::i2c_sensors::create_ce);
+    try_family!(crate::elm::oled::create_ce);
+    try_family!(crate::elm::ledmodules::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -139,6 +141,8 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::neopixel::construct_element);
     try_family!(crate::elm::inputs::construct_element);
     try_family!(crate::elm::i2c_sensors::construct_element);
+    try_family!(crate::elm::oled::construct_element);
+    try_family!(crate::elm::ledmodules::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -214,6 +218,8 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::neopixel::is_ported(tint)
         || crate::elm::inputs::is_ported(tint)
         || crate::elm::i2c_sensors::is_ported(tint)
+        || crate::elm::oled::is_ported(tint)
+        || crate::elm::ledmodules::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
@@ -258,6 +264,8 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::neopixel::kind_for_type(tint))
         .or_else(|| crate::elm::inputs::kind_for_type(tint))
         .or_else(|| crate::elm::i2c_sensors::kind_for_type(tint))
+        .or_else(|| crate::elm::oled::kind_for_type(tint))
+        .or_else(|| crate::elm::ledmodules::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {

@@ -1,0 +1,32 @@
+// A TM1637 4-digit display module on D2 (CLK) and D3 (DIO), driven by the
+// TM1637 library 1.2.0 (avishorp's TM1637Display) with its default 100 us
+// bit delay. Each step prints a line and waits 200 ms:
+//   "1234"  showNumberDec(1234) at brightness 7;
+//   "15:30" showNumberDecEx(1530) with the colon, at brightness 2;
+//   "-12"   showNumberDec(-12);
+//   "off"   setBrightness(7, false) and clear().
+#include <TM1637Display.h>
+
+TM1637Display display(2, 3);
+
+void step(const __FlashStringHelper *what) {
+  Serial.println(what);
+  delay(200);
+}
+
+void setup() {
+  Serial.begin(115200);
+  display.setBrightness(7);
+  display.showNumberDec(1234);
+  step(F("1234"));
+  display.setBrightness(2);
+  display.showNumberDecEx(1530, 0b01000000, true);
+  step(F("15:30"));
+  display.showNumberDec(-12);
+  step(F("-12"));
+  display.setBrightness(7, false);
+  display.clear();
+  step(F("off"));
+}
+
+void loop() {}

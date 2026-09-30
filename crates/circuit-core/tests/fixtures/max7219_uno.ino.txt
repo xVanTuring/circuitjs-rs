@@ -1,0 +1,29 @@
+// Two MAX7219 8x8 LED matrix modules in a chain (the first one's DOUT into
+// the second one's DIN), driven by LedControl 1.0.6 on D12 (DIN), D11 (CLK)
+// and D10 (CS/LOAD). LedControl's constructor sets both chips up (display
+// test off, scan limit 7, no decode, cleared, shut down); the sketch wakes
+// them, draws a little on each and prints "drawn", then shuts the second
+// one down and limits the first one's scan to rows 0..3, and prints
+// "changed". 200 ms after each line.
+#include <LedControl.h>
+
+LedControl lc(12, 11, 10, 2);
+
+void setup() {
+  Serial.begin(115200);
+  lc.shutdown(0, false);
+  lc.shutdown(1, false);
+  lc.setIntensity(0, 8);
+  lc.setIntensity(1, 3);
+  lc.setRow(0, 0, 0b10100101);
+  lc.setLed(0, 7, 7, true);
+  lc.setColumn(1, 0, 0xF0);
+  Serial.println(F("drawn"));
+  delay(200);
+  lc.shutdown(1, true);
+  lc.setScanLimit(0, 3);
+  Serial.println(F("changed"));
+  delay(200);
+}
+
+void loop() {}

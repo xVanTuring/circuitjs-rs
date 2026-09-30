@@ -315,3 +315,157 @@ fn an_unpowered_dht22_leaves_the_read_failing() {
     assert_eq!(lines, ["failed"]);
     assert_eq!(info(&c, ElmKind::Dht22)[3], "unpowered");
 }
+
+// ---------------------------------------------------------------------------
+// DS18B20
+// ---------------------------------------------------------------------------
+
+/// `ds18b20_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7) with OneWire 2.3.8 and
+/// DallasTemperature 4.0.6: the sensors on D2 are found with the library's
+/// search, their ROMs and resolutions printed, then readings with the time
+/// `requestTemperatures()` took (12 bits, then 9 bits, then 9 bits every
+/// 100 ms).
+const DS18B20_HEX: &str = include_str!("fixtures/ds18b20_uno.hex");
+
+/// A DS18B20 module at (-200, `y`) — GND, DQ, VCC down its left edge — with
+/// its own 5 V rail and ground, DQ on the net "DQ".
+fn ds18b20(y: i32, celsius: f64, serial: u64) -> Vec<String> {
+    vec![
+        format!(
+            "234 -200 {y} -104 {} 0 {celsius} {serial} 75 70 127",
+            y + 32
+        ),
+        gnd((-200, y)),
+        net((-200, y + 16), "DQ"),
+        format!("R -200 {} -248 {} 0 0 40 5 0 0 0.5", y + 32, y + 32),
+    ]
+}
+
+/// A board with the sensors on D2 over the net "DQ"; the board goes last
+/// unless `board_first`.
+fn board_and_ds18b20(cycles_per_step: u32, sensors: &[(f64, u64)], board_first: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (i, &(celsius, serial)) in sensors.iter().enumerate() {
+        parts.extend(ds18b20(32 + 80 * i as i32, celsius, serial));
+    }
+    let board = uno(DS18B20_HEX, cycles_per_step);
+    if board_first {
+        parts.insert(0, board);
+    } else {
+        parts.push(board);
+    }
+    parts.push(net((0, 48), "DQ"));
+    join(&parts)
+}
+
+/// The ROM a DS18B20 with `serial` prints: family 28h, the serial least
+/// significant byte first, the CRC.
+fn rom_hex(serial: u64) -> String {
+    let mut rom = [0u8; 8];
+    rom[0] = 0x28;
+    for (i, b) in rom[1..7].iter_mut().enumerate() {
+        *b = (serial >> (8 * i)) as u8;
+    }
+    rom[7] = circuit_core::elm::sensors::crc8(&rom[..7]);
+    rom.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+/// The time field and the rest of a reading line.
+fn timed(line: &str) -> (u32, &str) {
+    let (ms, rest) = line.split_once(' ').unwrap_or((line, ""));
+    (ms.parse().unwrap(), rest)
+}
+
+#[test]
+fn dallas_temperature_finds_and_reads_a_ds18b20_whatever_the_step() {
+    // begin() searches the bus, reads the scratchpad and the power-supply
+    // bit: one part, powered from VDD, 12 bits. Before any conversion the
+    // scratchpad holds its power-up 0550h (+85 °C) with 0Ch in byte 6,
+    // which DallasTemperature 4.0.6 recognises (calculateTemperature) and
+    // reports as a disconnected sensor, -127. A 12-bit conversion takes 625 ms
+    // here; requestTemperatures() also resets the bus and writes two bytes
+    // (about 2.1 ms) and polls until the part reads 1, so it takes 627 ms,
+    // give or take millis()' millisecond. setResolution(9) writes 1Fh and
+    // copies it to EEPROM; a 9-bit conversion is 78.125 ms (80 in all) and
+    // drops the 1/16 from 23.5625.
+    for (cycles_per_step, board_first) in [(65536, false), (65536, true), (8000, false)] {
+        let what = format!("{cycles_per_step} cycles a step, board first: {board_first}");
+        let mut c = Circuit::new(&board_and_ds18b20(
+            cycles_per_step,
+            &[(23.5625, 1)],
+            board_first,
+        ));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{what}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let lines = serial_lines(&mut c, 6, 6000);
+        c.assert_clean();
+        assert_eq!(lines.len(), 6, "{what}: {lines:?}");
+        assert_eq!(lines[0], "1 0 12", "{what}");
+        assert_eq!(lines[1], format!("{} 12", rom_hex(1)), "{what}");
+        assert_eq!(lines[2], "0 -127.0000", "{what}");
+        let (ms, t) = timed(&lines[3]);
+        assert!((626..=629).contains(&ms), "{what}: {ms} ms");
+        assert_eq!(t, "23.5625", "{what}");
+        for line in &lines[4..] {
+            let (ms, t) = timed(line);
+            assert!((79..=82).contains(&ms), "{what}: {ms} ms");
+            assert_eq!(t, "23.5000", "{what}");
+        }
+        let info = info(&c, ElmKind::Ds18b20);
+        assert_eq!(info[2], "resolution = 9 bits", "{what}");
+        assert!(c
+            .dump()
+            .contains("234 -200 32 -104 64 0 23.5625 1 75 70 31"));
+    }
+}
+
+#[test]
+fn two_ds18b20s_share_one_bus_and_are_read_by_index() {
+    // Serials 1 and 2 first differ in the serial's lowest bit, where the
+    // search takes the 0 branch first: index 0 is serial 2.
+    let mut c = Circuit::new(&board_and_ds18b20(
+        65536,
+        &[(23.5625, 1), (-10.125, 2)],
+        false,
+    ));
+    let lines = serial_lines(&mut c, 5, 6000);
+    c.assert_clean();
+    assert_eq!(lines[0], "2 0 12");
+    assert_eq!(lines[1], format!("{} 12", rom_hex(2)));
+    assert_eq!(lines[2], format!("{} 12", rom_hex(1)));
+    assert_eq!(lines[3], "0 -127.0000 -127.0000");
+    // -10.125 °C is 0xFF5E at 12 bits.
+    assert_eq!(timed(&lines[4]).1, "-10.1250 23.5625");
+}
+
+#[test]
+fn a_new_temperature_is_what_the_next_ds18b20_conversion_reads() {
+    let mut c = Circuit::new(&board_and_ds18b20(65536, &[(23.5625, 1)], false));
+    serial_lines(&mut c, 5, 6000);
+    let i = c.elm(ElmKind::Ds18b20);
+    let mut t = c.sim.elms[i].edit_info(0).expect("a temperature row");
+    // Not the bottom of the range: -55 °C is raw -7040 in the library's
+    // 1/128 units, exactly its DEVICE_DISCONNECTED_RAW, so
+    // DallasTemperature 4.0.6 prints -127 for it.
+    t.value = -40.0;
+    c.sim.elms[i].set_edit_value(0, &t, &mut c.sim.st);
+    // The conversion under way may still have the old reading.
+    let lines = serial_lines(&mut c, 2, 3000);
+    assert_eq!(timed(&lines[1]).1, "-40.0000");
+}
+
+#[test]
+fn an_unpowered_ds18b20_is_not_found() {
+    // Nothing pulls DQ up, so OneWire's reset gives up waiting for a high
+    // line; the library's resolution stays at its initial 9.
+    let body = board_and_ds18b20(65536, &[(23.5625, 1)], false)
+        .replace("R -200 64 -248 64 0 0 40 5 0 0 0.5", "g -200 64 -248 64 0");
+    let mut c = Circuit::new(&body);
+    let lines = serial_lines(&mut c, 1, 3000);
+    assert_eq!(lines[0], "0 0 9");
+    assert_eq!(info(&c, ElmKind::Ds18b20)[4], "unpowered");
+}
