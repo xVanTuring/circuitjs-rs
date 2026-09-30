@@ -100,7 +100,10 @@ shows the marquee without implementing it.
   mutations (`add_element`, `finish_add`, `move_selected`, `move_post`,
   `split_wire`, `delete_selected`), switch clicks (`press_switch` on mouse-down;
   a push switch stays held until `release_switch` on mouse-up, the original's
-  `heldSwitchElm`) and undo/redo/copy/paste. Undo entries are dump
+  `heldSwitchElm`), presses on parts worked by hand (`press_part` asks each
+  element's `Elm::press_at` whether it has a key or knob under the pointer,
+  and `release_part` lets it go on mouse-up; neither is an undo step) and
+  undo/redo/copy/paste. Undo entries are dump
   strings, which means undo, redo, the clipboard, auto-recovery, save and export all
   share one implementation.
 

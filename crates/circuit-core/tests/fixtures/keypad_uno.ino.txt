@@ -1,0 +1,41 @@
+// A 4x4 keypad scanned the way the Keypad library does it: rows R1..R4 on
+// D9..D6 with their pull-ups on, columns C1..C4 on D5..D2 left as inputs
+// until each in turn is driven low while the rows are read. A key that goes
+// down is printed once; nothing is printed when it comes up.
+const byte ROWS[4] = {9, 8, 7, 6};
+const byte COLS[4] = {5, 4, 3, 2};
+const char KEYS[4][4] = {
+  {'1', '2', '3', 'A'},
+  {'4', '5', '6', 'B'},
+  {'7', '8', '9', 'C'},
+  {'*', '0', '#', 'D'},
+};
+char last = 0;
+
+void setup() {
+  Serial.begin(115200);
+  for (byte r = 0; r < 4; r++) pinMode(ROWS[r], INPUT_PULLUP);
+  for (byte c = 0; c < 4; c++) pinMode(COLS[c], INPUT);
+}
+
+char scan() {
+  char key = 0;
+  for (byte c = 0; c < 4; c++) {
+    pinMode(COLS[c], OUTPUT);
+    digitalWrite(COLS[c], LOW);
+    for (byte r = 0; r < 4; r++) {
+      if (digitalRead(ROWS[r]) == LOW) key = KEYS[r][c];
+    }
+    pinMode(COLS[c], INPUT);
+  }
+  return key;
+}
+
+void loop() {
+  char key = scan();
+  if (key != last) {
+    if (key) Serial.println(key);
+    last = key;
+  }
+  delay(10);
+}

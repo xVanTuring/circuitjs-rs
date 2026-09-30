@@ -199,6 +199,8 @@ pub struct Editor {
     /// The push switch the pointer is holding down, released on mouse-up
     /// (`CirSim.heldSwitchElm`).
     pub held_switch: Option<usize>,
+    /// The part holding a press ([`Elm::press_at`]), let go on mouse-up.
+    pub held_part: Option<usize>,
 }
 
 /// Squared pick radius for a post, matching `CirSim.POSTGRABSQ`.
@@ -358,6 +360,36 @@ impl Editor {
             .get(elm)
             .is_some_and(|e| is_a(e.kind(), ElmKind::Switch) && e.momentary());
         held && Editor::toggle_switch(sim, elm)
+    }
+
+    /// Press whatever part has something to press at (`x`, `y`) — a key, a
+    /// knob — and hold it until [`Editor::release_part`]. The topmost part
+    /// (the last drawn) is asked first. Returns whether one took it, which
+    /// the caller must analyse.
+    pub fn press_part(&mut self, sim: &mut Simulator, x: i32, y: i32) -> bool {
+        for i in (0..sim.elms.len()).rev() {
+            if sim.elms[i].press_at(x, y) {
+                self.held_part = Some(i);
+                sim.need_analyze();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Let go of the part a press is holding, as mouse-up does. Returns
+    /// whether there was one.
+    pub fn release_part(&mut self, sim: &mut Simulator) -> bool {
+        let Some(i) = self.held_part.take() else {
+            return false;
+        };
+        // The document may have changed while the button was down.
+        let Some(e) = sim.elms.get_mut(i) else {
+            return false;
+        };
+        e.release_press();
+        sim.need_analyze();
+        true
     }
 
     pub fn selection(sim: &Simulator) -> Vec<usize> {

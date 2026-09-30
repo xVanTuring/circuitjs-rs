@@ -30,6 +30,7 @@ pub mod digital;
 pub mod discrete;
 pub mod display;
 pub mod esp32c3;
+pub mod inputs;
 pub mod leds;
 pub mod logic;
 pub mod magnetics;
@@ -239,6 +240,9 @@ pub enum ElmKind {
     Esp32c3SuperMini,
     // addressable LEDs, decoded from a board's pin trace
     Ws2812Strip,
+    // parts worked by hand on the canvas
+    Keypad,
+    RotaryEncoder,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -346,7 +350,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip | Keypad
+        | RotaryEncoder => CircuitElm,
     })
 }
 
@@ -508,6 +513,8 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,
     ElmKind::Ws2812Strip,
+    ElmKind::Keypad,
+    ElmKind::RotaryEncoder,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
@@ -1288,6 +1295,16 @@ pub trait Elm {
     fn momentary(&self) -> bool {
         false
     }
+
+    /// A press on the canvas at (`x`, `y`) in circuit coordinates: a part
+    /// with something to press there (a keypad's key, an encoder's knob)
+    /// takes it and returns true. Not an edit, so it takes no undo step.
+    fn press_at(&mut self, _x: i32, _y: i32) -> bool {
+        false
+    }
+
+    /// The press this part took has been let go.
+    fn release_press(&mut self) {}
 
     // ---- naming --------------------------------------------------------
 

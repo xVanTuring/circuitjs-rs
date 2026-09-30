@@ -1001,6 +1001,9 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Esp32c3SuperMini,
     // A WS2812 strip shows colours, like an LED, and measures nothing.
     ElmKind::Ws2812Strip,
+    // Parts worked by hand report what they are doing, not a reading.
+    ElmKind::Keypad,
+    ElmKind::RotaryEncoder,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

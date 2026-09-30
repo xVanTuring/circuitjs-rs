@@ -1,0 +1,35 @@
+// A KY-040 rotary encoder polled the way the usual tutorials do it: CLK on
+// D2 and DT on D3 (the module pulls both up), SW on D4 with the board's
+// pull-up. On each falling edge of CLK, DT still high means a clockwise
+// detent. The position is printed after every detent, and "push" when the
+// knob is pushed in.
+const int CLK = 2;
+const int DT = 3;
+const int SW = 4;
+int lastClk;
+long position = 0;
+bool wasDown = false;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(CLK, INPUT);
+  pinMode(DT, INPUT);
+  pinMode(SW, INPUT_PULLUP);
+  lastClk = digitalRead(CLK);
+}
+
+void loop() {
+  int clk = digitalRead(CLK);
+  if (clk != lastClk && clk == LOW) {
+    if (digitalRead(DT) != clk) {
+      position++;
+    } else {
+      position--;
+    }
+    Serial.println(position);
+  }
+  lastClk = clk;
+  bool down = digitalRead(SW) == LOW;
+  if (down && !wasDown) Serial.println("push");
+  wasDown = down;
+}

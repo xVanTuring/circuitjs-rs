@@ -259,6 +259,15 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
         s.gesture = Gesture::None;
         return;
     }
+    // So does a key or a knob on a part that has one there (a keypad, an
+    // encoder); it is held until `mouse_up`.
+    if s.editor.press_part(&mut s.sim, gx, gy) {
+        s.editor.mouse_post = None;
+        s.sim.analyze_circuit();
+        s.stale = false;
+        s.gesture = Gesture::None;
+        return;
+    }
 
     // A modifier starts a one-off gesture; otherwise the mode from the toolbar
     // decides. The precedence is the original's.
@@ -483,6 +492,7 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
     let gesture = std::mem::replace(&mut s.gesture, Gesture::None);
     // A push switch springs back wherever the pointer lets go.
     let mut changed = s.editor.release_switch(&mut s.sim);
+    changed |= s.editor.release_part(&mut s.sim);
     match gesture {
         Gesture::AddElm(i) => {
             Editor::finish_add(&mut s.sim, i, gx, gy);
@@ -762,6 +772,32 @@ mod tests {
         mouse_up(&mut s, sx + 200.0, sy);
         assert!(s.dump().contains("s 32 0 32 32 0 1 true"), "{}", s.dump());
         assert!(!s.can_undo(), "a press that springs back is not an edit");
+    }
+
+    #[test]
+    fn a_click_on_a_keypad_key_holds_it_until_the_button_comes_up() {
+        let mut s = session(&format!("{DIVIDER}243 200 0 356 112 0\n"));
+        render(&mut s);
+        let keypad = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::Keypad)
+            .expect("a keypad");
+        let info = |s: &Session| {
+            let mut arr = vec![String::new(); 10];
+            s.sim.elms[keypad].get_info(&mut arr);
+            arr[1].clone()
+        };
+        // Key '5': the keys start 40 right of the anchor and 4 above it,
+        // 28 apart; aim for the middle of one.
+        let (sx, sy) = s
+            .view
+            .to_screen(200.0 + 40.0 + 28.0 + 12.0, -4.0 + 28.0 + 12.0);
+        let before = s.dump();
+        mouse_down(&mut s, sx, sy, 0);
+        assert_eq!(info(&s), "key 5 held");
+        mouse_up(&mut s, sx, sy);
+        assert_eq!(info(&s), "no key held");
+        assert_eq!(s.dump(), before, "pressing a key moves nothing");
+        assert!(!s.can_undo(), "and is not an edit");
     }
 
     #[test]

@@ -230,6 +230,20 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   Adafruit NeoPixel 1.15.5 在 Uno（周期计数的汇编）与 ESP32-C3（RMT）上都有固件测试（`tests/neopixel.rs`）。
   ESP32-C3 板载的 RGB LED 用同一个解码器（`Ws2812Chain`，一颗）。
 
+**手动操作的元件**（`elm/inputs.rs`，在画布上点击操作：`Elm::press_at` / `release_press`，经 `Editor::press_part` /
+`release_part`，不算编辑、不进撤销栈）：
+- `KeypadElm`：dump type 243，R1..R4、C1..C4 八个端点（左边缘，间距 16），常见 4×4 薄膜键盘的键位
+  （`123A / 456B / 789C / *0#D`）。按下一个键把它所在的行和列接通：电路里是 10 Ω（松开时是 1 GΩ，让没接线的端点也不悬空），
+  对板子是 `PinDevice`：一侧收到什么驱动就原样交给另一侧，所以"把一列拉低、立刻读各行"的扫描在同一次运行里就能读到。
+  用鼠标一次只能按住一个键。
+- `RotaryEncoderElm`：dump type 244，KY-040 模块的 CLK / DT / SW / + / GND 五个端点。模块自带的 10 kΩ 上拉接在 CLK、DT 到 +；
+  SW 按下接地，需要板子的上拉。点旋钮左半边逆时针转一格、右半边顺时针转一格、中间是按下（松开鼠标弹起）。
+  每一格是 CLK、DT 的一个完整正交周期（四次触点变化，间隔 2 ms，顺时针 CLK 先闭合），两路静止时都断开。
+  接在板子上时这四次变化按板子的周期时间排（`PinDevice` 的 `next_change`），不接板子时按仿真时间排。
+  指针每格转 18°（一圈 20 格）。
+- 固件测试（`tests/inputs.rs`）：手写的键盘扫描草图读出按下的 `5 D 1 *`；轮询旋转编码器的草图在每步 1 ms 与每步 25 ms
+  下都读出 `1 2 3 2 push`；键盘接通时的分压、编码器不接板子时按仿真时间开合。
+
 **当场应答的器件**：
 - `Hcsr04Elm`（`elm/sensors.rs`）：dump type 228，VCC / TRIG / ECHO / GND 四个端点（左边缘，间距 16，Wokwi 的顺序），尺寸 144×48，
   末尾字段是距离（cm，2–400，编辑框里可改，运行中改了下一次测量生效）。TRIG 高电平至少 10 µs 后的下降沿触发：
@@ -490,7 +504,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **234** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini）；分配前先
+新的 dump type 从 **245** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234–239 留给 `parts` 分支的常用元件，240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
