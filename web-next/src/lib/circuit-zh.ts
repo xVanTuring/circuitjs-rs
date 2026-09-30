@@ -440,6 +440,11 @@ const PART9: Record<string, CircuitZh> = {
     name: '旋转编码器',
     desc: 'KY-040 旋转编码器的 CLK、DT、SW 接 D2、D3、D4。点旋钮右半边顺时针转一格、左半边逆时针转一格，位置打印到串口面板；点中间是按下旋钮，位置清零。',
   },
+  'arduino-joystick-motor.txt': {
+    en: 'Joystick Motor Control',
+    name: '摇杆控制直流电机',
+    desc: '双轴摇杆的 VRy 接 A1，L298N 的 IN1、IN2、ENA 接 D8、D7、D9。在摇杆上按住往上推电机正转、往下推反转，推得越远越快（ENA 上的 PWM 占空比越大），靠近中间停转；速度打印到串口面板。',
+  },
   'arduino-serial-link.txt': {
     en: 'Two Unos over Serial',
     name: '两块 Uno 串口通信',

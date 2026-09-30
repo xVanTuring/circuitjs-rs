@@ -88,6 +88,7 @@ const EXAMPLE_SETS = [
       ['keypad-serial', 'Keypad to Serial'],
       ['encoder-serial', 'Rotary Encoder'],
       ['serial-link', 'Two Unos over Serial'],
+      ['joystick-motor', 'Joystick Motor Control'],
     ],
   },
   {

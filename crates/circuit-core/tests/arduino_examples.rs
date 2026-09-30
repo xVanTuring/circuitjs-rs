@@ -29,6 +29,7 @@ const NEOPIXEL_RAINBOW: &str = include_str!("../../../assets/arduino/neopixel-ra
 const KEYPAD_SERIAL: &str = include_str!("../../../assets/arduino/keypad-serial.txt");
 const ENCODER_SERIAL: &str = include_str!("../../../assets/arduino/encoder-serial.txt");
 const SERIAL_LINK: &str = include_str!("../../../assets/arduino/serial-link.txt");
+const JOYSTICK_MOTOR: &str = include_str!("../../../assets/arduino/joystick-motor.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -446,4 +447,53 @@ fn the_serial_link_example_shows_nothing_without_the_link() {
     assert_ne!(text, SERIAL_LINK);
     let mut c = Circuit::from_text(&text);
     assert_eq!(digits_shown(&mut c, 800), [None]);
+}
+
+/// The middle of the joystick in the joystick-motor example; a full
+/// deflection is 28 pixels away.
+const MOTOR_STICK: (i32, i32) = (464 + 72, 32);
+
+fn bridge_a(c: &Circuit) -> String {
+    let mut info = vec![String::new(); 8];
+    c.sim.elms[c.elm(ElmKind::L298n)].get_info(&mut info);
+    info[1].clone()
+}
+
+#[test]
+fn the_joystick_motor_example_drives_the_motor_both_ways() {
+    let mut c = Circuit::from_text(JOYSTICK_MOTOR);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    let motor = c.elm(ElmKind::DcMotor);
+    c.run(100);
+    assert_eq!(bridge_a(&c), "A: off", "the stick at rest");
+    let mut ed = Editor::new();
+    // All the way up: full speed forward.
+    assert!(ed.press_part(&mut c.sim, MOTOR_STICK.0, MOTOR_STICK.1 - 28));
+    c.run(200);
+    assert_eq!(bridge_a(&c), "A: forward 100%");
+    assert!(
+        c.current(motor) > 0.5,
+        "turning forward: {}",
+        c.current(motor)
+    );
+    // Half way down: VRy 1.25 V reads 256, 256 below the middle, which
+    // the sketch maps to 149 of 255 in reverse.
+    ed.release_part(&mut c.sim);
+    assert!(ed.press_part(&mut c.sim, MOTOR_STICK.0, MOTOR_STICK.1 + 14));
+    c.run(200);
+    assert_eq!(bridge_a(&c), "A: reverse 58%");
+    assert!(
+        c.current(motor) < -0.2,
+        "turning back: {}",
+        c.current(motor)
+    );
+    ed.release_part(&mut c.sim);
+    c.run(200);
+    assert_eq!(bridge_a(&c), "A: off", "let go: it stops driving");
+    c.assert_clean();
+    assert_eq!(
+        serial_out(&mut c, uno),
+        "speed 255\r\nspeed -149\r\nspeed 0\r\n"
+    );
 }

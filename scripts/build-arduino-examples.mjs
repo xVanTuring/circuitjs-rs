@@ -49,6 +49,7 @@ const SKETCHES = [
   'keypad-serial',
   'encoder-serial',
   'serial-link',
+  'joystick-motor',
 ];
 
 /**
@@ -72,6 +73,7 @@ const BOARDS = {
   'keypad-serial': 'board-keypad.txt',
   'encoder-serial': 'board-encoder.txt',
   'serial-link': 'board-serial-link.txt',
+  'joystick-motor': 'board-joystick-motor.txt',
 };
 
 /** The FQBN the examples are built for; the element emulates this board. */
