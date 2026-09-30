@@ -1,0 +1,26 @@
+// A buzzer on D8, played with the Arduino core's tone() (Timer2, the pin
+// toggled in the compare interrupt): 440 Hz, then 1000 Hz, then noTone().
+// Each step prints a line and lasts 300 ms; after that D8 goes high for
+// 300 ms ("high"), as an active buzzer would be switched on.
+const int PIN = 8;
+
+void step(const __FlashStringHelper *what) {
+  Serial.println(what);
+  delay(300);
+}
+
+void setup() {
+  Serial.begin(115200);
+  tone(PIN, 440);
+  step(F("440"));
+  tone(PIN, 1000);
+  step(F("1000"));
+  noTone(PIN);
+  step(F("off"));
+  digitalWrite(PIN, HIGH);
+  step(F("high"));
+  digitalWrite(PIN, LOW);
+  step(F("low"));
+}
+
+void loop() {}

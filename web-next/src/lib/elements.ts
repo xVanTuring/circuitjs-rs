@@ -206,6 +206,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'Hcsr04Elm', label: 'Add HC-SR04 Ultrasonic Sensor' },
       { className: 'Dht22Elm', label: 'Add DHT22 Temperature and Humidity Sensor' },
       { className: 'Ds18b20Elm', label: 'Add DS18B20 Temperature Sensor' },
+      { className: 'BuzzerElm', label: 'Add Buzzer' },
       { className: 'KeypadElm', label: 'Add 4x4 Keypad' },
       { className: 'RotaryEncoderElm', label: 'Add Rotary Encoder' },
       { className: 'Ds3231Elm', label: 'Add DS3231 Real-Time Clock' },

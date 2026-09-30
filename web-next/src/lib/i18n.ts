@@ -97,6 +97,7 @@ const ZH: Record<string, string> = {
   'Add DS3231 Real-Time Clock': '添加 DS3231 实时时钟',
   'Add MPU-6050 Accelerometer and Gyroscope': '添加 MPU-6050 加速度计与陀螺仪',
   'Add DS18B20 Temperature Sensor': '添加 DS18B20 温度传感器',
+  'Add Buzzer': '添加蜂鸣器',
   'Add LCD 16x2': '添加 LCD 16x2（并口）',
   'Add LCD 20x4': '添加 LCD 20x4（并口）',
 
@@ -232,6 +233,7 @@ const FR: Record<string, string> = {
   'Add DS3231 Real-Time Clock': 'Ajouter une horloge temps réel DS3231',
   'Add MPU-6050 Accelerometer and Gyroscope': 'Ajouter un accéléromètre et gyroscope MPU-6050',
   'Add DS18B20 Temperature Sensor': 'Ajouter un capteur de température DS18B20',
+  'Add Buzzer': 'Ajouter un buzzer',
   'Add LCD 16x2': 'Ajouter un LCD 16x2 (parallèle)',
   'Add LCD 20x4': 'Ajouter un LCD 20x4 (parallèle)',
   'Logic Gates, Input and Output': 'Portes logiques, entrées et sorties',
@@ -371,6 +373,7 @@ const RU: Record<string, string> = {
   'Add DS3231 Real-Time Clock': 'Добавить часы реального времени DS3231',
   'Add MPU-6050 Accelerometer and Gyroscope': 'Добавить акселерометр и гироскоп MPU-6050',
   'Add DS18B20 Temperature Sensor': 'Добавить датчик температуры DS18B20',
+  'Add Buzzer': 'Добавить зуммер',
   'Add LCD 16x2': 'Добавить ЖК-дисплей 16x2 (параллельный)',
   'Add LCD 20x4': 'Добавить ЖК-дисплей 20x4 (параллельный)',
   'Logic Gates, Input and Output': 'Логические вентили, входы и выходы',

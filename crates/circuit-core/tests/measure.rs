@@ -1001,6 +1001,9 @@ const NOT_MEASURING: &[ElmKind] = &[
     // Display modules show what the firmware sent them.
     ElmKind::Tm1637,
     ElmKind::Max7219,
+    // A buzzer shows the pitch it sounds in its info panel, as a servo shows
+    // its angle: an actuator, not a meter.
+    ElmKind::Buzzer,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

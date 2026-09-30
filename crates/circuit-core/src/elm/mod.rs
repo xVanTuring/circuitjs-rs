@@ -26,6 +26,7 @@ use crate::units;
 
 pub mod analog;
 pub mod arduino;
+pub mod buzzer;
 pub mod digital;
 pub mod discrete;
 pub mod display;
@@ -246,6 +247,8 @@ pub enum ElmKind {
     Max7219,
     // a multiplexed 4-digit seven-segment display (LEDs in one package)
     SevenSeg4,
+    // a buzzer that shows the pitch it is driven at (also original to this port)
+    Buzzer,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
@@ -372,6 +375,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         | RotaryEncoder | Ds3231 | Mpu6050 | Ds18b20 => CircuitElm,
         // Display modules drawn as a whole, not as a chip's pin array.
         Tm1637 | Max7219 => CircuitElm,
+        // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
+        Buzzer => CircuitElm,
     })
 }
 
@@ -535,6 +540,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ssd1306,
     ElmKind::Tm1637,
     ElmKind::Max7219,
+    ElmKind::Buzzer,
     ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,
