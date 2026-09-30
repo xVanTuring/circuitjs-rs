@@ -1,238 +1,326 @@
-# Raspberry Pi Pico 仿真 — 调研与方案
+# Raspberry Pi Pico 仿真 — circuitjs-rs
 
-状态：**调研阶段，尚无代码**（2026-09-16 开始；worktree `../circuitjs-rs-pico`，分支 `pico`，从 `arduino-parts` 5a94242 开出）。
+Pico 这条线（ARMv6-M 核、RP2040 片上系统、Raspberry Pi Pico 板元件）的专题文档：
+**现状、有意偏离、踩过的坑、往后怎么扩展**。要加外设、加 ROM 函数、加固件测试，从这里开始。
 
-本文记录：Pico 固件实际依赖哪些硬件（从源码核实过的）、打算怎么分层、需要先定下来的问题、分阶段计划、需要安装的依赖。
-实现开始后，本文照 `docs/ARDUINO.md` 的结构改写成"现状 / 偏离 / 踩坑 / 配方"。
+与其他文档的分工：`README.md` 是面向读者的状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
+`docs/ARDUINO.md` 是 AVR/Uno 那条线（I²C 事务级总线、引脚跳变记录这些几块板共用的层在那里讲得更细），
+`docs/ESP32.md` 是 ESP32-C3 那条线（本线的目录结构、调试工具、配方都照它来）。本文是实现向的细节，加了东西之后几处都要同步。
 
----
-
-## 0. 结论摘要
-
-- **先做 RP2040（Raspberry Pi Pico，不带 W）。** Pico W 的板载 LED 和无线都挂在 CYW43 芯片上，不做；
-  Pico 2（RP2350）放到最后：它的 RISC-V 核（Hazard3）可以复用 ESP32 分支的 `rv32`，Cortex-M33 核则是另一套指令集。
-- **可行，结构照 Uno 的做法分三层**：`armv6m/`（CPU，只认 `Bus` trait）+ `rp2040/`（片上外设、ROM、UF2）+
-  `elm/pico.rs`（排针、GPIO 桥、I²C 与引脚跳变记录的接入）。现有的 `i2c.rs`、`pin_trace.rs` 以及 LCD、74HC595、舵机等元件不需要改就能接上。
-- **工作量集中在四处**：Cortex-M0+ 指令集与异常模型；ROM（**§3，需要决定**）；PIO（arduino-pico 的 `Servo`、`tone` 都用它）；
-  USB CDC（arduino-pico 的 `Serial` 默认走 USB，不是 UART）。
-- **编译测试固件需要 arduino-pico 内核**（内含 arm-none-eabi 工具链与 pico-sdk），见 §7。
-
----
-
-## 1. 规范来源
+`../circuitjs1/`（Java 原版，只读）**没有任何微控制器代码**——这块是纯新增。规范来源：
 
 | 资料 | 用途 |
 |---|---|
-| ARMv6-M Architecture Reference Manual（ARM DDI 0419） | 指令编码、标志位、异常进入与返回、`EXC_RETURN`、`PRIMASK`、WFI/WFE 语义 |
-| Cortex-M0+ Technical Reference Manual（ARM DDI 0484） | NVIC、SysTick、SCB 寄存器与 RP2040 选用的实现选项（32 个外部中断、2 位优先级、VTOR） |
-| RP2040 Datasheet | 地址映射、寄存器与复位值、GPIO 功能表、bootrom 章节 |
-| pico-sdk 2.x `src/rp2040/hardware_regs/include/hardware/regs/*.h` | 寄存器地址与位定义（相当于 AVR 那边的 `iom328p.h`，装好 arduino-pico 后本地就有） |
-| arduino-pico 6.1.0 源码（earlephilhower/arduino-pico，LGPL-2.1） | Arduino API 实际调用了哪些外设 |
-| pico-bootrom-rp2040（Raspberry Pi，BSD-3 加例外，见 §3） | ROM 函数的语义 |
-| Wokwi rp2040js（MIT） | 可对照的现成实现，**不是规范**；§5 列了不适合照搬的地方 |
+| ARMv6-M Architecture Reference Manual（ARM DDI 0419） | 指令编码、标志位、异常进入与返回、`EXC_RETURN`、`PRIMASK`、WFI/WFE |
+| Cortex-M0+ Technical Reference Manual（ARM DDI 0484） | NVIC、SysTick、SCB 与 RP2040 选用的实现选项（32 个外部中断、2 位优先级、VTOR） |
+| RP2040 Datasheet | 地址映射、寄存器与复位值、GPIO 功能表、bootrom（§2.8）、各外设章节 |
+| pico-sdk 2.x（随 arduino-pico 6.1.0 安装）`hardware_regs/include/hardware/regs/*.h` | 寄存器地址、位定义、复位值 |
+| pico-sdk 的驱动与 TinyUSB（`dcd_rp2040.c`、`rp2040_usb.c`） | **以驱动的实际用法为准**的依据 |
+| `arm-none-eabi-as` / `objdump` 16.1（arduino-pico 自带的 pqt-gcc） | 指令编码的真值；反汇编固件确认 ROM 函数码与库的行为 |
+| 用 `arduino-cli` 编译的真实固件 | 端到端测试 |
 
-`../circuitjs1/` 没有任何微控制器代码，这块和 Arduino 一样是纯新增。
+仓库里**没有任何 Raspberry Pi 的二进制**：bootrom 用 Rust 按陷阱地址实现（§2 第 1 条）。
 
 ---
 
-## 2. 固件实际会碰到什么（已从源码核实）
+## 0. 验证命令
 
-### 2.1 启动链
+```bash
+cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-pico
 
-1. **芯片复位 → ROM**：检查 flash 开头 256 字节的 boot2（CRC32），复制到 SRAM 执行。
-2. **boot2**：通过 SSI 外设（0x1800_0000）给 flash 芯片发命令，打开 QSPI XIP；结束时 `LR == 0` 则把 VTOR 设为 `0x1000_0100`、
-   装入 MSP、跳到应用复位向量。arduino-pico 的 Pico 板用 `boot2_w25q080_2_padded_checksum`。
-3. **SDK `crt0.S`**：读 SIO `CPUID`（非 0 号核回 ROM）→ 拷 `.data`、清 `.bss` → `runtime_init()`：
-   - 复位外设（RESETS，轮询 `RESET_DONE`）；
-   - `clocks_init`：XOSC 轮询 `STABLE`、PLL 轮询 `LOCK`、时钟多路选择轮询 `SELECTED`——**这些"就绪"位不给，固件就卡在启动里**；
-   - 向量表复制到 RAM；初始化默认 alarm pool（TIMER）；
-   - 通过 ROM 查表拿到 `memcpy/memset/clz/ctz/popcount/reverse` 和浮点函数表 `SF`/`SD`（ROM 版本 ≥ 2 时整张表从 ROM 拷贝，`float_init_rom_rp2040.c`）。
-4. **arduino-pico `main()`**（`cores/rp2040/main.cpp`）：
-   - RP2040 板默认 **F_CPU = 200 MHz**（`tools/makeboards.py` 里 `BuildFreq(name, 200)`），不等于 125 MHz 时先把稳压器调到 1.15 V（VREG_AND_CHIP_RESET）、
-     忙等、`set_sys_clock_khz(200000)` 重新配置 PLL——**时间模型必须跟着固件设置的 clk_sys 走**；
-   - `rp2040.begin()` 打开 **SysTick**（`rp2040.getCycleCount()` 用）；
-   - 默认 USB 栈时 `USB.begin()` + `Serial.begin()`；
-   - 只有定义了 `setup1/loop1` 才启动 core1，其余情况全程单核。
+cargo test -p circuit-core --lib armv6m rp2040          # 单元测试：Thumb 指令、异常模型、各外设、ROM、UF2
+cargo test -p circuit-core --release --test pico        # 端到端：真实固件 + 板子接进电路
+cargo test -p circuit-core --release --test pico_pio    # PIO：Servo、tone、NeoPixel
+cargo test -p circuit-core --release --test pico_usb    # USB CDC：默认的 Serial
+cargo test -p circuit-core --release --test pico_parts  # 当场应答的器件（HC-SR04）
+cargo test -p circuit-core --release --test pico_examples  # 菜单里的 Pico 示例电路
+cargo test -p circuit-wasm a_pico                       # wasm 会话里上传 .uf2 并收到串口输出
+cargo clippy --workspace --all-targets                  # 期望：0 warning
 
-### 2.2 Arduino API 用到的硬件
+# 无头运行任意固件，排查"卡在哪 / 缺哪个寄存器 / 缺哪个 ROM 函数"
+cargo run --release -p circuit-core --example pico_run -- <sketch>.ino.uf2 2000
+```
 
-Pico 板默认引脚来自 `variants/rpipico/pins_arduino.h`。
+`pico_run` 的选项：`[ms]` 运行的固件毫秒数；`--calls N` 单步并在结束时列出最后 N 次函数调用（`BL`/`BLX` 的目标与返回地址，
+喂给 `arm-none-eabi-addr2line -f -i -e <sketch>.ino.elf`）；`--trace N` 列出最后 N 个程序计数器；`--level PIN 0|1` 从一开始
+给某个引脚一个电平；`--volts N V` 给 ADC 通道 N 加电压；`--input TEXT` 在 100 ms 时向控制台输入。它总会打印控制台输出、
+停机原因、结束时的寄存器与 IPSR、每个引脚的跳变（毫秒），以及**固件读写过但没有模型的寄存器清单**——这份清单是加外设时最有用的线索。
 
-| API | arduino-pico 的实现 | 需要的模型 |
+改了 `crates/` 之后**必须重建 wasm**，否则两个前端跑的还是旧核心：
+
+```bash
+wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
+```
+
+**worktree 必须和 `circuitjs1/` 同级**（`circuitjs/circuitjs-rs-pico`），测试按相对路径 `../circuitjs1` 找原版电路。
+
+---
+
+## 1. 现状
+
+| 层 | 文件 | 内容 |
 |---|---|---|
-| `pinMode` / `digitalWrite` / `digitalRead` | SDK `gpio_*` | SIO + IO_BANK0（功能选择 FUNCSEL）+ PADS_BANK0（上下拉、输入使能） |
-| `delay` / `delayMicroseconds` | `sleep_ms` / `sleep_us`：挂一个 alarm，然后循环 `WFE` | TIMER alarm；**核心等待时快进到下一个事件** |
-| `millis` / `micros` | `time_us_64` / `time_us_32` | TIMER |
-| `attachInterrupt` | IO_BANK0 的 `PROC0_INTE/INTS` + NVIC | GPIO 中断 |
-| `analogWrite` | 硬件 PWM（`pwm_init`、`pwm_set_gpio_level`） | PWM（8 个 slice，每个 A/B 两路） |
-| `analogRead` | ADC：GP26/27/28 = 通道 0/1/2，通道 4 = 片内温度 | ADC（12 位） |
-| **`Serial`** | **USB CDC**。选 `usbstack=nousb` 时是空实现，源码注释原文："NO_USB selected. No output to Serial will occur!" | USB 设备控制器 + 模拟主机端枚举 CDC |
-| `Serial1` / `Serial2` | UART0 / UART1（PL011），默认 GP0/GP1、GP8/GP9 | UART |
-| `Wire` / `Wire1` | `i2c_write_blocking_until` / `i2c_read_blocking_until`（DesignWare I²C，轮询）；默认 GP4/GP5、GP26/GP27。异步接口另走 DMA | I²C 主模式 → 现有事务级 `i2c.rs` |
-| `SPI` / `SPI1` | PL022；默认 SPI0 = GP16..19，SPI1 = GP12..15 | SPI 主模式 |
-| `Servo` / `tone` | **PIO 状态机**（`servo.pio`、`tone2.pio`） | PIO |
-| `EEPROM.commit()` | 关中断、暂停另一个核、调用 ROM 的 `flash_range_erase` / `flash_range_program` | flash 写入（在 ROM 实现里完成） |
-| `pulseIn` | 轮询 `gpio_get` + `time_us_64` | GPIO + TIMER 已覆盖 |
-| 整数除法 `/`、`%` | SIO 里的**硬件除法器**（`pico_divider`） | SIO `DIV_*` 寄存器 |
-| `float` / `double` 运算 | ROM 里的浮点库（`SF`/`SD` 表） | ROM |
-| 板载 LED | GP25（不在排针上） | 画在板子上 |
+| ARMv6-M 核 | `crates/circuit-core/src/armv6m/` | Cortex-M0+：全部 16 位 Thumb 指令与 32 位的 `BL`/`MSR`/`MRS`/`DMB`/`DSB`/`ISB`/`UDF`；异常模型（NVIC、SysTick、SCB、`EXC_RETURN`、锁死）；`Bus` trait 让片上系统接管访存 |
+| 片上系统 | `crates/circuit-core/src/rp2040/mod.rs` | 内存映射、APB/AHB 原子别名、运行循环、事件调度、复位、上电与 boot2 |
+| ROM | `rp2040/rom.rs`、`rom_float.rs`、`fpmath.rs` | 用 Rust 实现的 bootrom：查表、内存函数、flash 擦写、`SF`/`SD` 浮点表（各 32 项） |
+| 固件 | `rp2040/uf2.rs` | UF2 解析（家族号 `0xE48BFF56`）、原始 `.bin`、电路文件里的打包格式 |
+| 外设 | `rp2040/` 其余文件 | 见下表 |
+| 板元件 | `crates/circuit-core/src/elm/pico.rs` | Raspberry Pi Pico（dump type **240**，241、242 也留给 Pico）：两排 20 针、GPIO 桥、RUN、ADC 输入、I²C 接入、引脚跳变发布、板载 LED（GP25）；编辑对话框里可改"每个时间步的固件时间（µs）"（默认 5 µs，即与电路同速） |
+| 端到端测试 | `crates/circuit-core/tests/pico*.rs` | `pico.rs` 17 个、`pico_pio.rs` 4 个、`pico_usb.rs` 3 个、`pico_parts.rs` 1 个、`pico_examples.rs` 1 个 |
+| fixture | `crates/circuit-core/tests/fixtures/rp2040/` | `blink`（.uf2）、`blink_usb`、`serial`、`io`、`hcsr04`、`lcd_i2c`、`eeprom`、`spi`、`servo`、`tone`、`neopixel`、`usb_serial`（.bin）+ 各自源码（`.ino.txt`） |
+| 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 沿用 `uploadFirmwareBin(i, bytes)`（接受 .uf2 与 .bin）；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
+| 前端 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 板子下拉框多一项 Raspberry Pi Pico，上传按钮接受 `.uf2,.bin`；元件菜单有 "Add Raspberry Pi Pico"（中/法/俄文案齐全） |
+| 调试工具 | `crates/circuit-core/examples/pico_run.rs` | 见 §0 |
 
-### 2.3 Wokwi 支持到什么程度（docs.wokwi.com/parts/wokwi-pi-pico）
+### 已实现
 
-处理器只模拟一个核；GPIO、PIO、UART、PWM、Timer、SysTick、Watchdog、RTC 完整；USB 只有 CDC；I²C、SPI 只有主模式；
-DMA 只给 PIO 用；ADC 温度传感器恒为 0；SSI 只够 boot2 用。支持 arduino-pico、C SDK、MicroPython。
-这可以作为"做到什么程度就够大多数教学例子用"的参考线。
+**CPU**：ARMv6-M 全部指令，编码逐条对照 `arm-none-eabi-as` 16.1 的输出。异常：NVIC 32 条线（电平敏感，外设的线由片上系统
+每次服务后重算）、2 位优先级、SysTick（按需计算，不逐周期计数）、PendSV、SVC、HardFault；入栈 8 字并按 8 字节对齐（`xPSR` 第 9 位）、
+`EXC_RETURN` 三种值、`PRIMASK`、`VTOR`、`AIRCR.SYSRESETREQ`；HardFault 里再出错即锁死并停机报告。
+`WFI`/`WFE` 置等待标志，运行循环直接跳到下一个事件；`WFE` 有事件寄存器（`SEV` 与中断挂起会置位）。
+每条指令的周期数按 Cortex-M0+ TRM（单周期乘法器，访存两周期，跳转三周期）。
 
----
+**时间**：以 `clk_sys` 周期计时。`Clock`（`clock.rs`）把周期换算成纳秒与微秒，**频率变化时分段精确换算**，不累积误差：
+上电时是环形振荡器 6.5 MHz，pico-sdk 的 `clocks_init` 切到 125 MHz，arduino-pico 再切到 200 MHz。TIMER 按真实微秒走。
+引脚跳变按**纳秒**打戳，所以跳变记录的 `hz` 是 1e9（不是 `clk_sys`），频率变化前后的记录能直接比较。
 
-## 3. 需要决定：ROM 从哪里来
+**启动**：不跑 bootrom 的代码，而是做它做的事：检查 flash 开头 256 字节 boot2 的 CRC-32/MPEG-2（不对就按 BOOTSEL 停机），
+把 boot2 拷到 SRAM `0x20041F00`，在 SP = `0x20041F00`、LR = 0 下执行它；boot2 通过 SSI 打开 XIP 后按 LR = 0 的约定
+设 VTOR、装 MSP、跳到应用。SSI 只做到 boot2 所需（`ssi.rs`：状态寄存器、读 JEDEC ID 与唯一 ID、写使能与状态寄存器命令），XIP 读直接读 flash 镜像。
 
-RP2040 固件离不开 ROM：SDK 通过 ROM 查表调用内存与位运算函数、**全部 float/double 运算**、flash 擦写，core1 启动时也在 ROM 的等待循环里接收入口地址。
+**ROM（`rom.rs`）**：`0x10` 的魔数 `'M' 'u' 1`、版本 3，`0x14`/`0x16`/`0x18` 的表指针与查表函数；表项都指向
+`0x1000..0x2000` 的陷阱地址（内容是 `bx lr`），PC 走到那里时执行对应的 Rust 函数再返回 LR。函数码由反汇编 arduino-pico 6.1.0
+的固件确定：`L3`（clz32）、`MS`/`MC`/`S4`/`C4`（memset/memcpy）、`IF`/`EX`/`RE`/`RP`/`FC`/`CX`（flash 的连接、退出 XIP、擦除、编程、
+刷新缓存、进入 XIP——擦写直接改 flash 缓冲区）、`UB`（reset_usb_boot，按 BOOTSEL 停机）等；数据码 `SF`/`SD`
+（版本 ≥ 2 时 SDK 把整张 32 项的表拷走）。浮点：加减乘除、开方按 IEEE 754 就近舍入到偶数，次正规数输入当 0、结果刷成 0（与 ROM 一致）；
+整数与定点转换向 −∞ 舍入并饱和；`sin/cos/tan/exp/ln/atan2` 用 fdlibm 5.3 的算法（`fpmath.rs`），只用 IEEE 基本运算，
+原生与 wasm 逐位一致。碰到没实现的 ROM 函数就停机并报告地址。
 
-### 方案 A：内置官方 bootrom 二进制（16 KB，rp2040js 就是这么做的）
+**外设**（寄存器布局与复位值都来自 pico-sdk 头文件，每个文件顶部写明取舍）：
 
-- 优点：行为与芯片一致（包括浮点结果的最后一位），实现量最小。
-- 问题一（许可）：pico-bootrom-rp2040 的 `LICENSE.TXT` 写明 `mufplib.S` / `mufplib-double.S`（浮点库）**不在 BSD-3 范围内**；
-  其文件头的授权是 "solely on a Raspberry Pi RP2040 device. No other use is permitted"，同时说明作者另以 GPLv2 提供。
-  由 Raspberry Pi 编译出的二进制能否按 GPLv2 这条路径放进本仓库（GPL-2.0-or-later）并在浏览器里运行，需要你判断。
-- 问题二：`flash_range_*` 要走 SSI + flash 芯片命令模型；core1 启动要跑 ROM 里的等待循环（需要 SIO FIFO 行为精确）。
-
-### 方案 B：ROM 用 Rust 实现（ESP32 分支的做法，推荐）
-
-- 构造一个 ROM 映像：固定地址的头（`0x10` 魔数 `'M' 'u' 0x01`，`0x13` 版本号，`0x14`/`0x16` 函数表与数据表指针，`0x18` 查表函数），
-  表项指向 ROM 区里的"陷阱地址"；PC 落到这些地址时执行对应的 Rust 函数，再返回 `LR`。
-- 优点：仓库里没有二进制，没有许可问题；flash 擦写直接改 flash 缓冲区（不需要 SSI 命令模型）；core1 等待循环直接写成状态机。
-- 代价：
-  - float 与 double 各 32 个表项要自己实现。加减乘除、`sqrt`、整数与定点转换可以按 IEEE 754 做到逐位一致；
-  - `sin/cos/tan/exp/ln/atan2` 等**不能用 Rust 标准库**（各平台 libm 实现不同，wasm 与原生会算出不同结果，违反可重复性），
-    要写确定性的实现，最后一位可能与真芯片不同，记进 `docs/DEVIATIONS.md`；
-  - 要逐个核实 SDK 真正用到的函数码：装好工具链后反汇编固件统计，不凭记忆。
-
-### 方案 C：不内置，由用户上传 bootrom 文件
-
-使用门槛高，示例电路也没法开箱即用，不建议。
-
----
-
-## 4. 模块设计
-
-### 4.1 CPU：`crates/circuit-core/src/armv6m/`
-
-| 文件 | 内容 |
-|---|---|
-| `mod.rs` | `Bus` trait（`read/write(addr, Width)`，与 `rv32::Bus` 同形）、寄存器 R0–R15、MSP/PSP、xPSR、Thread/Handler 模式、`step` |
-| `thumb.rs` | 16 位指令全部 + 32 位的 `BL`、`MSR`、`MRS`、`DMB/DSB/ISB`、`UDF`；标志位按手册 |
-| `exception.rs` | NVIC（32 个中断、2 位优先级、挂起/使能/活动）、SysTick、SCB（`ICSR` 的 PendSV/NMI、`VTOR`、`AIRCR`、`SHPR2/3`）、8 字入栈与对齐、`EXC_RETURN` 三种值、`PRIMASK`、`SVC`、HardFault |
-| `testutil.rs` | 手写指令的测试帮手 |
-
-中断由 SoC 注入（和 `rv32` 一样，核心不认识任何外设）。WFI/WFE 置等待标志，宿主据此快进；WFE 还要有"事件寄存器"（`SEV`、中断挂起都会置位）。
-
-### 4.2 片上系统：`crates/circuit-core/src/rp2040/`
-
-| 文件 | 内容 |
-|---|---|
-| `mod.rs` | 地址分派（ROM 0x0、XIP 0x1000_0000、SRAM 0x2000_0000、APB 0x4000_0000、AHB 0x5000_0000、SIO 0xD000_0000、PPB 0xE000_0000）、**APB 原子别名**（+0x1000 异或、+0x2000 置位、+0x3000 清零，统一在分派层处理）、时间、运行循环 |
-| `uf2.rs` | UF2 解析：每块 512 字节，魔数 `0x0A324655`/`0x9E5D5157`/`0x0AB16F30`，RP2040 家族号 `0xE48BFF56` |
-| `rom.rs` | 方案 B 的 ROM（或方案 A 的装载） |
-| `sio.rs` | GPIO 输出/方向/输入、硬件除法器、自旋锁、`CPUID`、核间 FIFO |
-| `gpio.rs` | IO_BANK0 功能复用与输出覆盖、PADS_BANK0、GPIO 中断（边沿锁存、电平） |
-| `system.rs` | RESETS、CLOCKS、XOSC、PLL、VREG、WATCHDOG、PSM：寄存器存取 + 就绪位；**由 PLL 与时钟选择寄存器算出 clk_sys** |
-| `timer.rs` / `uart.rs` / `i2c.rs` / `spi.rs` / `adc.rs` / `pwm.rs` | 各自的寄存器、状态、推进函数与中断线（照 `avr/` 的一外设一文件） |
-| `ssi.rs` | 只够 boot2 通过的最小实现（方案 B 下不需要 flash 命令模型） |
-| `pio.rs` | 2 个 PIO 块 × 4 个状态机，9 种指令、FIFO、时钟分频；**按 CPU 周期时间推进** |
-| `usb.rs` | USB 设备控制器 + 模拟主机端的枚举与 CDC 收发 |
-| `pins.rs` | 带周期戳的引脚变化日志（同 `avr/pins.rs`） |
-
-### 4.3 板子元件：`crates/circuit-core/src/elm/pico.rs`
-
-- 类名 `RaspberryPiPicoElm`。**dump type 待定**：226/227 已被主工作区未提交的步进电机 / A4988 占用，ESP32 分支也会要一个，合并前统一分配。
-- 40 个排针按实物顺序排两列（间距 16）：
-  左列 1–20：GP0 GP1 GND GP2 GP3 GP4 GP5 GND GP6 GP7 GP8 GP9 GND GP10 GP11 GP12 GP13 GND GP14 GP15；
-  右列 40–21：VBUS VSYS GND 3V3_EN 3V3 ADC_VREF GP28 AGND GP27 GP26 RUN GP22 GND GP21 GP20 GP19 GP18 GND GP17 GP16。
-  26 个 I/O（GP0–GP22、GP26–GP28）各占一个内部节点与一个电压源，照 Uno 的 `do_step` 写法。
-- 电气：输出 3.3 V；复位后 FUNCSEL 为空（不驱动）、PADS 默认**下拉**打开；上拉/下拉取数据手册的 50–80 kΩ 范围内一个值；
-  输入阈值取 3.3 V 电源下的中间值（写进偏离清单）；RUN 低电平保持复位（同 Uno 的 RESET）。
-- 电源脚：Uno 的 5V/3V3 是被动端点。Pico 先保持一致；如果要"用板子给外设供电"，两块板一起改。
-- I²C：按 FUNCSEL 找出当前是 I2C0/I2C1 的 SDA/SCL 的引脚，用它们的节点对接 `st.i2c`（引脚可以重映射，这比 Uno 固定 A4/A5 多一步）。
-- 引脚跳变：声明全部 26 个 I/O，照 Uno 的 `publish_pin_traces` 发布，`hz` 用当前 clk_sys。
-
-### 4.4 宿主接口与前端
-
-- 固件是 **UF2 二进制**（Uno 是 hex 文本）：`Elm` trait 与 wasm 要加按字节上传的接口；电路文件照 Uno 用 URL-safe base64，只存 flash 实际占用的块。
-- 串口控制台要能选 UART0 / UART1 / USB CDC。
-- `web-next/src/lib/elements.ts` 的 "Microcontrollers" 分组加 Pico，`i18n.ts` 补文案；两个前端的 smoke 都要跑。
-
----
-
-## 5. 时间模型
-
-- **沿用 Uno 的原则**：以仿真时间为基准，每个被接受的时间步推进一段固件时间，固件相对墙钟是慢放。
-- **周期长度跟着固件设置的 clk_sys 变**（启动时 125 MHz，arduino-pico 默认改到 200 MHz）。TIMER 的微秒计数由累计时间推出：
-  按"周期数 × 1 000 000 ÷ 频率"做整数累加、余数进位，不累积误差，也不用浮点。
-  因此 Uno 的 `cycles_per_step` 参数在这里更适合改成"每步固件时间"，频率变化时每步的固件时间不变。实现时再定，并写清与 Uno 的差别。
-- **每条指令的周期数是近似值**（ARM 没有公开逐条周期表；参考 TRM 的流水线说明与 rp2040js 的计数）。
-  只影响 `busy_wait_at_least_cycles` 这类按周期忙等的代码和跳变的周期戳，记进偏离清单。
-- **WFI/WFE 快进**：核心等待时直接跳到下一个事件（TIMER alarm、SysTick、外设的下一次状态变化、本步结束）。
-  `delay()` 走的就是 alarm + WFE，这是示例电路跑得动的关键。
-- **所有外设在同一个时间轴上推进**：PWM 计数、UART 位时间、I²C SCL 周期、PIO 分频都按周期算，引脚跳变带周期戳，下游的舵机、595 才能按记录回放。
-  **不要照搬 rp2040js 的 PIO 调度**：它用 `setTimeout` 每次跑 1000 步，和 CPU 时间不同步（`src/peripherals/pio.ts` 的 `run()`），脉宽因此不准。
-- **速度要实测**：200 MHz 下一个 5 µs 的时间步是 1000 个周期，Uno 同样步长只要 80 个。M1 结束时在原生与 wasm 下各测一次每秒指令数，再决定示例电路的步长设置。
-
----
-
-## 6. 分阶段计划
-
-每一阶段都按 TDD：先写手算期望值的单元测试，再用真实固件做端到端测试（Arduino 那边的教训：手写的整齐输入覆盖不到真实固件的路径）。
-
-| 阶段 | 内容 | 验收 |
+| 外设 | 文件 | 要点 |
 |---|---|---|
-| **M0 工具与指令集** | 依赖安装；UF2 解析；`armv6m` 全部指令 + 异常模型 | 每条指令的编码真值来自 `arm-none-eabi-as`（不凭手册手算）；异常入栈/返回、优先级、PendSV/SysTick 单元测试 |
-| **M1 能启动、能闪灯** | ROM（按 §3 的决定）、系统寄存器就绪位、SIO（含除法器）、IO_BANK0/PADS、TIMER、SSI + boot2、SysTick；Pico 板元件 + GPIO 桥 + 跳变记录 + WFE 快进；测速度 | arduino-pico 的 blink（默认 USB 栈与 `nousb` 两种都能启动，USB 寄存器不把固件卡住）；LED 在电路里按 `delay` 周期翻转；测试电路的读数与 `millis()` 一致 |
-| **M2 常用外设** | UART0/1 → 串口控制台；GPIO 中断；ADC（含温度通道）；PWM | `Serial1` 回显；`attachInterrupt`；`analogRead` 读分压；`analogWrite` 调光（沿用 `tests/leds.rs` 的做法） |
-| **M3 总线** | DesignWare I²C 主模式 → `i2c.rs`；PL022 SPI；flash 写入 → `EEPROM` | `LiquidCrystal_I2C` 在 Pico 上驱动 LCD 16x2（两种时间结构）；`EEPROM.commit` 后复位仍能读回 |
-| **M4 PIO** | PIO 全部指令、FIFO、分频，按周期推进并发布跳变；DMA 只做 PIO 需要的部分 | arduino-pico 的 `Servo.write(0/90/180)` 让现有舵机元件转到对应角度；`tone` 频率 |
-| **M5 USB CDC** | USB 设备控制器 + 模拟主机枚举 | 默认 USB 栈下 `Serial.println` 出现在控制台；（可选）MicroPython REPL |
-| **M6 双核** | core1、核间 FIFO、`multicore_lockout` | `setup1/loop1` 草图；`EEPROM.commit` 暂停另一个核 |
-| **M7（可选）Pico 2** | RP2350：RISC-V 模式复用 `rv32`（需补 Zba/Zbb/Zbs/Zbkb/Zcb/Zcmp），新的 bootrom 与镜像格式 | 另行调研 |
+| RESETS、CLOCKS、XOSC、ROSC、PLL、VREG、WATCHDOG、PSM | `system.rs` | 就绪位立即置位；由时钟多路选择与 PLL 寄存器算出 `clk_sys`、`clk_peri`、`clk_adc`；看门狗按微秒倒数，超时或 `TRIGGER` 真的复位芯片；`FC0` 频率计立即报告 |
+| SIO | `sio.rs` | GPIO 输出/方向/输入（含 SET/CLR/XOR 寄存器）、硬件除法器（结果立即可读）、自旋锁、`CPUID`、核间 FIFO（只有 core0） |
+| IO_BANK0 + PADS_BANK0 | `gpio.rs` | 功能选择（SIO、UART、I²C、SPI、PWM、PIO0/1、USB）、输出与输入覆盖、上下拉、输入使能、边沿锁存与电平中断；带纳秒戳的跳变日志；**接在同一节点上的两个引脚互相立即可见**（`set_wired`） |
+| TIMER | `timer.rs` | 64 位微秒计数、4 个 alarm 与中断；`delay` 的 alarm + `WFE` 靠它快进 |
+| UART0/UART1 | `uart.rs` | PL011：32 级 FIFO、按波特率计时的字节、接收超时与各中断；UART0 是控制台（只开了 UART1 时用 UART1） |
+| ADC | `adc.rs` | 12 位、5 个输入（GP26–GP29、温度传感器）、每次转换 96 个 `clk_adc` 周期、4 级 FIFO、轮转与中断 |
+| PWM | `pwm.rs` | 8 个 slice × A/B；`CC`/`TOP` 双缓冲、相位校正、分频（含小数），边沿精确到周期 |
+| I²C0/I²C1 | `i2c.rs` | DesignWare 主模式，走电路的事务级总线；按 SCL 周期计时；地址无应答时按芯片的方式中止 |
+| SPI0/SPI1 | `spi.rs` | PL022 主模式，Motorola 格式、四种时钟模式、4–16 位帧、8 级 FIFO；SCK/MOSI 的边沿进跳变记录（74HC595 能读）；MISO 与 MOSI 接在一起时读回发出的数据 |
+| PIO0/PIO1 | `pio.rs` | 每块 4 个状态机、全部 9 种指令、side-set（可选位、pindirs）、延时、wrap、自动 push/pull 与阈值、FIFO 合并、`EXEC`/`SM_INSTR`、IRQ 标志（相对编号）与等待、`FDEBUG`、块中断；各状态机按自己的分频（含小数）计时 |
+| USB | `usb.rs` | 设备模式控制器 + 4 KiB 双口 RAM，另一端是一台模拟主机：复位总线、枚举、打开 CDC 串口，之后收发数据（§2 第 9 条） |
 
-前端（菜单、控制台、示例电路、smoke）在 M1 末开始，随各阶段补。
+### 现在能用什么 / 不能用什么
+
+能用，并有真实固件测试（arduino-pico 6.1.0）：
+
+- `pinMode`/`digitalWrite`/`digitalRead`（含 `INPUT_PULLUP`/`INPUT_PULLDOWN`）、`attachInterrupt`、`millis`/`micros`/`delay`/`delayMicroseconds`；
+- `analogRead`（GP26–GP28，温度用 `analogReadTemp`）、`analogWrite`（硬件 PWM，默认 1 kHz）；
+- `Serial1`/`Serial2`（UART）收发；**默认的 `Serial`（USB CDC）**收发，含 `while (!Serial)`；
+- `Wire`（`LiquidCrystal_I2C` 驱动 LCD1602）、`SPI`（跳线回环、驱动 74HC595）、`EEPROM.commit()`（写 flash，复位后读回）；
+- `Servo`（PIO）、`tone`/`noTone`（PIO）、Adafruit NeoPixel（PIO，WS2812 时序）；
+- `float`/`double` 运算与数学函数（ROM 浮点表）、整数除法（SIO 除法器）；
+- `rp2040.reboot()`、看门狗复位、RUN 脚复位；`pulseIn`（配 HC-SR04）。
+
+在同一时间步内应答固件的器件（`crate::pin_device`）接到板子上也能用：板子按 `Rp2040::run_attended` 运行，被接上的引脚一变就停下来
+告诉器件，器件要改输出时也停下来。HC-SR04 有固件测试（`tests/pico_parts.rs`），DHT22、74HC165 走同一条路径。
+
+**速度**（2026-10 实测，M1 结束时测的忙循环，200 MHz）：本机 release 约每秒 7500 万条指令，约为真实时间的 0.74 倍；
+浏览器里（Node 的 wasm）约每秒 4500 万条，约 0.44 倍。`delay` 里的草图靠 `WFE` 快进，远快于真实时间。
+USB 串口的草图轮询 `Serial`，外设服务更频繁，约每秒 5000 万条。
+
+不能用：
+
+- **core1**（M6，可选，未做）：带 `setup1`/`loop1` 的草图只跑 core0；核间 FIFO 只有 core0 这一侧。
+- DMA（包括 PIO、SPI、UART、ADC 的 DMA 请求）、RTC、插值器的计算（寄存器能读写，结果为 0）。
+- I²C 与 SPI 的从机模式、SPI 的 TI/Microwire 格式、PWM 的 B 通道输入模式、UART 的 IrDA。
+- USB 主机模式、除 CDC 以外的 USB 类（HID、MSC 等会被枚举，但主机不和它们通信）、USB 挂起与唤醒。
+- 两个 PIO 块之间、PIO 与 DMA 之间的交互。
+- Pico W（无线芯片 CYW43）、Pico 2（RP2350）。
+- 没有测试过：MicroPython、C SDK 直接编译的固件（按道理能跑，没有验证）。
 
 ---
 
-## 7. 依赖（需要你安装）
+## 2. 有意偏离（都在代码注释与 README/ARCHITECTURE 里写明）
 
-### 现在就需要：arduino-pico 内核
+1. **ROM 用 Rust 实现，不加载官方 bootrom**：官方 bootrom 的浮点库另有授权限制，所以仓库与网页都不带它。只实现固件实际调用到的函数；
+   浮点超越函数的最后一位可能与芯片不同（芯片用 CORDIC 等不同算法）。每次 ROM 调用按数据手册给的大致周期数计时，不是实测。
+2. **每条指令的周期数是近似值**：按 TRM 的流水线说明取整，不建模 XIP 缓存未命中、总线竞争与访问 flash 的等待。
+   `delay` 之类按 TIMER 的节奏是准的，按周期忙等的代码（`busy_wait_at_least_cycles`）只按指令周期数算。
+3. **异常时序是简化的**：挂起的中断在下一条指令边界进入，进入与返回各记 15 个周期（TRM 给的中断延迟）；
+   尾链与迟到优化不建模——返回后紧接着的下一个异常照常出栈再入栈，软件看到的结果相同，只有周期数不同。
+   外部中断线是电平敏感的；SysTick 不管 `CLKSOURCE` 都按内核时钟计数。
+4. **振荡器立即起振、PLL 立即锁定**；晶振 12 MHz，环形振荡器按标称 6.5 MHz（真片在 1.8–12 MHz 之间）。
+   上电后到 `clocks_init` 之前的约 4.7 ms 都在 6.5 MHz 下运行（crt0 拷 `.data`、清 `.bss`），所以 `millis()` 的起点与真片不同。
+   TICK 发生器不建模：TIMER 与看门狗总按真实微秒走，不看 `TICK.CYCLES`。
+5. **ADC 是理想的**：`round(V / 3.3 V × 4096)`，饱和到 0–4095；无噪声、无偏置，不建模 RP2040-E11 勘误的非线性。
+   片内温度传感器固定为 27 °C（0.706 V，读 876，`analogReadTemp` 算出 27.1 °C）。
+6. **UART 与 I²C 是字节级、事务级的**：UART 按波特率计时但不出现比特波形（TX 引脚在发送器使能期间保持高电平）；
+   I²C 与 Uno、ESP32-C3 相同，SDA/SCL 保持上拉电平，一次传输在它的 SCL 时长结束时整体执行，无仲裁、时钟拉伸、超时。
+   在固件把 I²C 接到引脚之前，板子按 Arduino 默认引脚取总线快照：I2C0 是 GP4/GP5，I2C1 是 GP26/GP27。
+7. **SPI 的 MISO 按帧采样**：一帧开始时读一次 MISO 电平并保持整帧（电路每个时间步只给一次电平）；
+   MISO 与 MOSI 在电路里是同一节点时直接读回发出的数据。SCK 与 MOSI 的每个边沿都精确记进跳变记录。
+8. **PIO 按需追赶，不逐周期运行**：状态机不在每个 CPU 周期里推进，而是在固件访问 PIO 或 SIO、引脚电平变化、外设服务、
+   每次运行结束时补到当前周期。三个不改变结果的捷径：卡在只有处理器能改变的条件上（TX FIFO 空、RX FIFO 满）或
+   只有它自己在等的引脚与 IRQ 条件上时"停放"，保留时钟相位，被唤醒时从唤醒时刻接着算；延时一步走完；
+   只改 X/Y 计数器的循环第二次出现时按整圈跳过，停在分支结果可能变化之前。跳变的周期戳与逐周期运行完全相同。
+9. **USB 主机是脚本，不是协议栈**：固件拉高 D+ 后，主机等 1 ms、复位总线、再等 1 ms，然后枚举（设备描述符、`SET_ADDRESS`、
+   设备与配置描述符、`SET_CONFIGURATION`），从配置描述符找到 CDC 数据接口的批量端点，设 115200 8N1 并拉高 DTR 与 RTS，
+   就像终端程序打开串口。之后固件放出的每个 IN 包都立即取走（CDC 数据进控制台），键盘输入从批量 OUT 端点送进去。
+   包按 12 Mbit/s 总线上的字节数计时；主机从不回 NAK、从不重试；被 STALL 的控制传输直接结束。VBUS 始终存在，没有挂起与断开。
+   端口打开后控制台输入走 USB，否则走控制台 UART；输出两边都进控制台。
+10. **板子不供电**：VBUS、VSYS、3V3、3V3_EN、ADC_VREF、GND、AGND 都是无源端点，和 Uno、ESP32-C3 一样。
+    GP24（VBUS 检测）读作有 USB 供电，ADC3（GP29，VSYS/3）读作 4.7/3 V。引脚高电平是 3.3 V 电压源经 1 Ω，
+    内部上下拉取数据手册 50–80 kΩ 的下限 50 kΩ，释放是 1e8 Ω；逻辑阈值取 1.65 V。输入同步器（两个周期）不建模。
+11. **向 XIP 窗口的写入被丢弃**：真片上它们进缓存；flash 只经由 ROM 的擦写函数改变。
+12. **板载 LED（GP25）画在板子上，不在电路里。**
 
-arduino-cli 的配置里**已经有** arduino-pico 的板管理地址（`arduino-cli config get board_manager.additional_urls` 已核实），只需：
+---
+
+## 3. 踩过的坑（别重踩）
+
+1. **boot2 的栈不能放在 `0x20042000`**：boot2 在 SRAM `0x20041F00` 执行，栈顶若在它上方 256 字节处，入栈会覆盖它自己的文字池，
+   随即 HardFault。按 bootrom 的做法 SP = `0x20041F00`（栈向下长，不碰代码）。
+2. **ADC 的 `READY` 在使能且空闲时必须读 1**：`adc_init` 轮询它，否则启动卡住。
+3. **窄写要复制到整个字**：APB 外设的 8/16 位写在总线上被复制到 32 位各处（数据手册 §2.1.4），SDK 有地方依赖这一点。
+4. **原子别名对"写 1 清零"的寄存器要直接传掩码**：TinyUSB 用 CLR 别名清 `SIE_STATUS` 的位（`usb_hw_clear->sie_status = BIT`）。
+   通用的"读出旧值再 `old & !v` 写回"会把其余置位的位写成 1 清掉、却清不掉想清的那一位，于是总线复位中断永远挂着，
+   处理函数无限重入。`usb::write_clears` 列出这些寄存器。
+5. **写 ROM 不能出总线错误**：TinyUSB 的 `hw_endpoint_start_next_buffer` 对 EP0 通过空指针读写"端点控制寄存器"
+   （EP0 没有这个寄存器，指针是 NULL）。真片上写 ROM 被忽略，模型起初报总线错误，于是 HardFault 后锁死。
+6. **`delayMicroseconds(10)` 可能只有 9.x µs**：它数的是整微秒的 TIMER 跳变，从某微秒中间开始就少了一截。
+   HC-SR04 要求 TRIG 至少 10 µs，所以测试草图用 11 µs；这是 arduino-pico 的行为，真片一样。
+7. **I²C 不能跨标签节点**：板子按引脚所在的节点登记总线，事务级总线只认直连的节点；示例电路用导线连 LCD。
+8. **arduino-pico 的 `Servo` 默认范围是 1000–2000 µs**，不是 AVR `Servo` 的 544–2400 µs；舵机元件按 544–2400 µs 换算角度，
+   所以测试草图写 `attach(pin, 544, 2400)`。
+9. **`analogWrite` 的量程是 1020，不是 255**：arduino-pico 为了让分频不超过 255 把量程翻倍（200 MHz / (255 × 1000) = 784 太大，
+   ×4 后 196.08），`TOP` = 1019、`DIV` = 0xC41。
+10. **`clk_sys` 会变两次**：跳变按周期打戳时，频率变化前后的记录没法比较，所以改成纳秒戳；运行目标（`run_until_ns`、
+    `run_attended`）也用纳秒。板子的 `ns_per_step` 同理用固件时间而不是周期数。
+11. **PIO 被唤醒时要把时钟相位对齐到现在**：停放期间状态机没有推进，唤醒后若从停放时刻接着算，会执行一段"过去"的周期。
+12. **PIO 循环加速不能越过 X == Y**：计数器用 `saturating_sub` 算可跳过的圈数，并在计数器与比较值相等时停下，否则会跳过分支条件变化的那一圈。
+13. **启动慢的前 4.7 ms 不是模型错误**：所有草图在环形振荡器下都要先拷 `.data`、清 `.bss`，`pico_run --trace` 会看到停在 crt0 的
+    `data_cpy_loop`。
+14. **UART 复位时要把还没发完的字节并入控制台**，否则 `rp2040.reboot()` 之前打印的最后几个字节会丢。
+15. **I²C 中止要在传输结束时才生效**：地址无应答时芯片发完地址字节才中止，过早中止会让 `Wire.endTransmission` 的返回值与真片不同。
+
+---
+
+## 4. 扩展方向与配方
+
+### 候选方向（按对电路仿真的价值排）
+
+1. **板间串口**：`main` 上已有 `State::uart`（`UartBus`），Uno 与 ESP32-C3 已接入；Pico 的 UART0/UART1 要在功能选择路由到的引脚上接进去（等合并 `main` 之后做）。
+2. **I²C 主机把每个事件登记到总线**（`bus.note(&ev)`，AVR 的 TWI 与 ESP32 的 I²C 已这样做；同样等合并）。
+3. **core1**（M6）：SIO 核间 FIFO 两侧、`multicore_launch_core1` 的 ROM 等待循环、`multicore_lockout`（`EEPROM.commit` 会暂停另一个核）。
+4. **DMA**：先做 PIO/SPI 用到的通道与 DREQ。
+5. **Pico 2（RP2350）**：RISC-V 模式可以复用 `rv32`（要补 Zba/Zbb/Zbs/Zbkb/Zcb/Zcmp），bootrom 与镜像格式另做。
+
+### 配方 A：让一份新固件跑起来
+
+1. 用 `arduino-cli` 编译（§5），拿到 `.ino.uf2`（或 `.ino.bin`）和 `.ino.elf`。
+2. `pico_run <uf2> 2000`：
+   - **停机 "call to unmodelled ROM function"**：在 pico-sdk 的 `bootrom_constants.h` 查函数码，在 `rom.rs` 加实现与单元测试。
+   - **程序计数器停在一处**：`addr2line` 看卡在哪个函数；多半在轮询一个没有模型的寄存器，查看结尾的未建模寄存器清单。
+   - **HardFault / 锁死**：`--trace 60` 看出错前的指令，与 `objdump -d` 对照。
+3. 给缺的外设建模（配方 B），直到控制台输出正确。
+4. 把 `.bin`（或 `.uf2`）和源码（改名 `.ino.txt`）放进 `tests/fixtures/rp2040/`，写端到端测试，**期望值手算**并在注释里写出推导。
+
+### 配方 B：加一个外设
+
+1. 从 pico-sdk 的 `hardware/regs/<名字>.h` 取基址、偏移、字段与复位值；从 `hardware_<名字>/` 的驱动与 arduino-pico 的库看实际怎么用它。
+2. 新建 `rp2040/<名字>.rs`：GPL 头、模块注释写清来源与取舍、`read(off)`/`write(off, v, now)`、需要计时的话
+   `update(now)` + `next_event()`、有中断的话 `irq()`，单元测试放在同文件。
+3. 接进 `mod.rs`：`SocBus` 字段、`register_read`/`register_write` 分发（基址按 16 KiB 对齐，原子别名已在分派层处理；
+   有"写 1 清零"的寄存器要像 USB 那样声明）、`service`（更新与下一个事件）、`sync_interrupts`（中断号查 `intctrl.h`）、`apply_resets`（`RESETS` 的位）。
+4. 输出到引脚的，用 `gpio.set_function_output(功能, 引脚, 电平, 使能, 纳秒)` 报告每次变化，功能号查数据手册 §2.19.2。
+5. 电路侧需要的输入/输出，在 `Rp2040` 上加方法，由 `elm/pico.rs` 的 `run_firmware` 每步调用。
+
+### 配方 C：加一个 ROM 函数
+
+函数码是两个 ASCII 字符（`rom::code(b'X', b'Y')`），在 `rom.rs` 的表里给它一个陷阱地址并在分发处实现；参数在 r0–r3，
+`double` 与 64 位整数占两个寄存器（低位在前），返回同理。读写固件内存越界时按 `RomAccessFault` 停机。浮点表的新项放在 `rom_float.rs`。
+
+---
+
+## 5. 工具链与 fixture 生成
+
+需要用户自己装（本文不执行安装）：
 
 ```bash
 arduino-cli core update-index
 arduino-cli core install rp2040:rp2040@6.1.0
 ```
 
-- 下载量约 500 MB：平台本身 133 MB、`pqt-gcc`（arm-none-eabi）104 MB、`pqt-gcc-riscv` 172 MB、`pqt-python3` 90 MB，其余几个很小；
-  装到 `~/Library/Arduino15/packages/rp2040/`。
-- 用途：
-  - `arduino-cli compile --fqbn rp2040:rp2040:rpipico` 编出 `.uf2` / `.elf` 作为测试固件（`.ino.txt` 原文一起进仓库，同 Uno 的规矩）；
-  - `arm-none-eabi-as` / `objdump`：核对指令编码、写手写汇编固件、反汇编统计 ROM 函数码；
-  - 内含的 pico-sdk 头文件（寄存器定义）与 `pioasm`、`picotool`。
-- 不需要另外装 brew 的 `arm-none-eabi-gcc`、`cmake`，也不需要单独克隆 pico-sdk。
+编译（默认板子选项：2 MiB flash、无文件系统、200 MHz、`-Os`；除 `usb` 字样的 fixture 外都加 `usbstack=nousb`）：
 
-### 以后的阶段再装（到时候再问）
+```bash
+arduino-cli compile -b rp2040:rp2040:rpipico:usbstack=nousb \
+  --build-path <草稿区>/build --output-dir <草稿区>/out <草图目录>
+```
 
-- M4：Adafruit NeoPixel 库（PIO 的第二个验收对象）。
-- M5：MicroPython 的 Pico UF2 固件（下载一个文件，不是安装）。
-- 可选：rp2040js 作为逐条指令对比的参照（Node 项目，放在临时目录 `npm install`），用于排查 CPU 实现错误。
+工具在 `~/Library/Arduino15/packages/rp2040/tools/pqt-gcc/<版本>/bin/arm-none-eabi-*`（`objdump -d`、`addr2line -f -i`、`size -A`），
+pico-sdk 与 TinyUSB 源码在 `~/Library/Arduino15/packages/rp2040/hardware/rp2040/6.1.0/pico-sdk/`。
+
+网页里上传：`.uf2` 与 `.bin`（从 flash 开头起的原始镜像）都接受。电路文件里存的是用到的 4 KiB 扇区打包后的 URL 安全 base64
+（`RPFL` 标记、长度、连续扇区段），没写过的 flash 不占地方。
+
+### 菜单里的示例电路
+
+`assets/pico/` 是本仓库自己的 Pico 示例，菜单"电路 → Raspberry Pi Pico"里打开，不需要装工具链：
+
+```
+assets/pico/button-lcd.ino     草图（唯一的事实来源）
+assets/pico/board-lcd.txt      它运行的电路板：板子元件（固件处留 "-"）+ GP14 上的按钮 + GP16 上的 LED + GP26 上的电位器 + GP4/GP5 上的 LCD1602 I2C
+assets/pico/button-lcd.txt     生成物：固件拼进板子那一行 —— 提交进仓库（约 87 KB）
+```
+
+改了草图或电路板之后重新生成（需要 arduino-pico 核心和 `LiquidCrystal_I2C@2.0.0` 库，由使用者自己安装）：
+
+```bash
+node scripts/build-pico-examples.mjs            # 写
+node scripts/build-pico-examples.mjs --check    # 只比对（逐字节）
+```
+
+新增一个例子要动四处：生成脚本的 `SKETCHES`、`scripts/sync-assets.mjs` 的 `EXAMPLE_SETS`、
+`web-next/src/lib/circuit-zh.ts` 的中文名与说明、`crates/circuit-core/tests/pico_examples.rs` 的行为测试。
+示例每步 4 ms 固件时间（`4000000` ns），`lcd.init()` 的等待在前端默认速度下很快过完；草图每 1 ms 查一次按钮，因为一次点击可能只按住一个时间步。
 
 ---
 
-## 8. 预先登记的风险与偏离
+## 6. 文件地图
 
-- M6 之前只模拟 core0，带 `setup1/loop1` 的草图不支持。
-- M5 之前 `Serial`（USB）没有输出，固件照常运行；需要改用 `Serial1`。
-- M4 之前 `Servo`、`tone`、NeoPixel 不工作。
-- 方案 B 下浮点超越函数的最后一位可能与芯片不同。
-- I²C 是事务级、读方向晚一个时间步（与 Uno 相同，见 `docs/ARDUINO.md` §2）。
-- 指令周期数是近似值；片内温度传感器返回固定值。
-- **固件体积**：arduino-pico 最小草图的 flash 占用要实测，预计比 Uno 大一个数量级以上，电路文件会明显变大，`cct=` 分享链接可能放不下。
-- Pico W、RP2350 不在前六个阶段内。
+```
+crates/circuit-core/src/armv6m/
+  mod.rs          Core、Bus trait、寄存器、运行一步
+  thumb.rs        Thumb 指令译码执行
+  exception.rs    NVIC、SysTick、SCB、异常进入与返回、锁死
+  testutil.rs     测试用的内存总线（只在测试里编译）
+crates/circuit-core/src/rp2040/
+  mod.rs          内存映射、SocBus、运行循环、复位、boot2、对宿主的接口
+  uf2.rs          UF2 / .bin → flash、电路文件里的打包格式
+  clock.rs        周期与纳秒/微秒的分段换算
+  rom.rs          bootrom 映像、查表、内存与 flash 函数
+  rom_float.rs    SF/SD 浮点表
+  fpmath.rs       确定性的超越函数（fdlibm 算法）
+  system.rs       RESETS、时钟、振荡器、PLL、看门狗
+  sio.rs          SIO（GPIO、除法器、自旋锁、FIFO）
+  gpio.rs         IO_BANK0、PADS_BANK0、跳变日志
+  timer.rs        TIMER
+  ssi.rs          SSI（boot2 所需）
+  uart.rs         UART
+  adc.rs          ADC
+  pwm.rs          PWM
+  i2c.rs          I²C 主模式
+  spi.rs          SPI 主模式
+  pio.rs          PIO
+  usb.rs          USB 设备控制器与模拟主机
+  tests.rs        芯片级测试
+crates/circuit-core/src/elm/pico.rs         Raspberry Pi Pico 板元件
+crates/circuit-core/tests/pico*.rs          端到端测试
+crates/circuit-core/tests/fixtures/rp2040/  固件与源码
+crates/circuit-core/examples/pico_run.rs    无头运行与排查
+assets/pico/、scripts/build-pico-examples.mjs  菜单里的示例及其生成脚本
+```

@@ -31,6 +31,7 @@
 | `elm/discrete.rs` | JFET、晶闸管族、电子管、变容管、隧道二极管、热敏/光敏电阻、灯、音频 |
 | `elm/arduino.rs` | Arduino Uno（本仓库新增，无 Java 对应） |
 | `elm/esp32c3.rs` | ESP32-C3-DevKitM-1（本仓库新增，芯片模型在 `esp32c3/`，见 `docs/ESP32.md`） |
+| `elm/pico.rs` | Raspberry Pi Pico（本仓库新增，芯片模型在 `rp2040/`、CPU 在 `armv6m/`，见 `docs/PICO.md`） |
 | `elm/display.rs` | I²C 字符液晶屏 16x2 / 20x4（本仓库新增） |
 | `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
 | `elm/shift.rs` | 74HC595 移位寄存器（本仓库新增，读引脚跳变记录） |
@@ -42,4 +43,4 @@
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → pico → display → leds → shift → servo → stepper → sensors → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

@@ -397,6 +397,55 @@ and trace reader works with either board. Firmware arrives as a `.bin`
 (`Elm::load_firmware_bin`, `uploadFirmwareBin` through the binding) and
 travels in the circuit file as a packed, base64 flash image.
 
+## The Raspberry Pi Pico: the same three layers on ARM
+
+The third board repeats the ESP32-C3's split with a different core:
+
+- **`armv6m/` is only the Cortex-M0+.** `Core` holds the registers, both
+  stack pointers and the special registers; `step` executes one Thumb
+  instruction against a `Bus` trait (`read`/`write`/`fetch16`/`now`). Unlike
+  RISC-V, the exception model belongs to the architecture, so it lives here:
+  the NVIC with level-sensitive lines the chip sets after every service, the
+  SysTick (computed from the cycle count on demand, not clocked), stacking,
+  `EXC_RETURN` and lockup. `WFI`/`WFE` leave a wait flag the chip's run loop
+  turns into a jump to the next event. Every encoding was checked against
+  `arm-none-eabi-as`.
+- **`rp2040/` is the chip.** `SocBus` implements `Bus` and dispatches the
+  peripheral windows to one file per block. The RP2040's atomic register
+  aliases (+0x1000 XOR, +0x2000 set, +0x3000 clear) and the replication of
+  narrow writes are handled once in the dispatch, so no block sees them.
+- **The bootrom is code**, as on the ESP32-C3, but reached differently: the
+  SDK finds ROM functions through lookup tables at fixed addresses, so the
+  model builds a 16 KiB ROM image whose tables point at trap addresses, and
+  the run loop runs the Rust function when the pc reaches one.
+
+**Time is `clk_sys` cycles, and the frequency changes under the firmware.**
+The SDK starts on the ring oscillator and moves to 125 MHz, arduino-pico to
+200 MHz. `Clock` keeps the cycle at which each frequency took over, so cycles
+convert to nanoseconds and microseconds exactly across the changes; TIMER
+reads true microseconds, and every pin change is stamped in nanoseconds so the
+traces the board publishes (at 1e9 Hz) are comparable across a change. The
+board's per-step budget is firmware nanoseconds for the same reason.
+
+**PIO is brought up to date, not clocked.** Its state machines run on their
+own dividers in time order; the chip catches them up when the firmware
+touches PIO or SIO, when a pad level changes, at each service and at the end
+of a run. Parking (a state machine waiting on something only the processor or
+itself can change), taking delays in one step and jumping whole iterations of
+counting loops keep a `Servo` at a few dozen PIO steps per period while every
+edge keeps its exact cycle.
+
+**The USB port has a host on it.** `usb.rs` is the device controller and its
+dual-ported RAM; the other end is a script that resets the bus, enumerates,
+finds the CDC interface in the configuration descriptor and opens it. After
+that the console follows the port: output from it and from the UARTs goes to
+the console, and typed input goes to USB while the port is open.
+
+**The element is the other boards' again**, with two additions: pins wired to
+each other are told to the chip each step, so a GPIO reading a GPIO that
+drives the same node sees it at once (an SPI jumper loop needs this), and
+releasing RUN powers the chip on again with its flash kept.
+
 ## What a macOS front-end needs
 
 Nothing new in the core. A Swift front-end supplies:
