@@ -217,6 +217,7 @@ const BY_CLASS: Record<string, string> = {
   SevenSegElm: 'chip',
   SevenSegDecoderElm: 'chip',
   Tm1637Elm: 'chip',
+  Max7219Elm: 'chip',
   MultiplexerElm: 'chip',
   DeMultiplexerElm: 'chip',
   SipoShiftElm: 'chip',

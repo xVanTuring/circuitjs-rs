@@ -139,3 +139,110 @@ fn an_unpowered_tm1637_takes_nothing_in() {
     assert_eq!(info(&c, ElmKind::Tm1637)[1], "unpowered");
     assert_eq!(memory(&c, ElmKind::Tm1637), [0; 8]);
 }
+
+// ---------------------------------------------------------------------------
+// MAX7219
+// ---------------------------------------------------------------------------
+
+/// `max7219_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7) with LedControl 1.0.6: two chained
+/// modules on D12 (DIN), D11 (CLK) and D10 (CS); a few rows and dots, then
+/// the second shut down and the first's scan limited to four rows.
+const MAX7219_HEX: &str = include_str!("fixtures/max7219_uno.hex");
+
+/// Module A at (-400, 0) and module B at (-400, 160): VCC, GND, DIN, CS, CLK
+/// down the left edge, DOUT on the right edge level with DIN (x + 176).
+/// A's DIN is on D12's net, A's DOUT is wired to B's DIN, CS and CLK go to
+/// both on labelled nets. `order` lists the board ("U") and the modules
+/// ("A", "B") in the order the file has them.
+fn board_and_matrices(cycles_per_step: u32, order: &str) -> String {
+    let module = |y: i32| format!("237 -400 {y} -224 {} 0", y + 64);
+    let mut parts: Vec<String> = order
+        .chars()
+        .map(|c| match c {
+            'U' => uno(MAX7219_HEX, cycles_per_step),
+            'A' => module(0),
+            _ => module(160),
+        })
+        .collect();
+    for y in [0, 160] {
+        parts.push(format!("R -400 {y} -448 {y} 0 0 40 5 0 0 0.5"));
+        parts.push(gnd((-400, y + 16)));
+        parts.push(net((-400, y + 48), "CS"));
+        parts.push(net((-400, y + 64), "CLK"));
+    }
+    parts.extend([
+        net((-400, 32), "DIN"),
+        // A's DOUT (-224, 32) down and round to B's DIN (-400, 192).
+        wire((-224, 32), (-208, 32)),
+        wire((-208, 32), (-208, 128)),
+        wire((-208, 128), (-464, 128)),
+        wire((-464, 128), (-464, 192)),
+        wire((-464, 192), (-400, 192)),
+        net((0, 208), "DIN"), // D12
+        net((0, 192), "CLK"), // D11
+        net((0, 176), "CS"),  // D10
+    ]);
+    join(&parts)
+}
+
+/// Both modules' memories in element order: eight digit registers, decode
+/// mode, intensity, scan limit, shut down (1/0), display test (1/0).
+fn matrices(c: &Circuit) -> Vec<Vec<u8>> {
+    c.elms(ElmKind::Max7219)
+        .into_iter()
+        .map(|i| c.sim.elms[i].display_memory().expect("a display"))
+        .collect()
+}
+
+#[test]
+fn ledcontrol_drives_a_chain_of_two_matrices_whatever_the_order() {
+    // LedControl sends each command to one chip as 32 bits, the far chip's
+    // two bytes (a no-op for it, or the other way round) first: the chain is
+    // one 32-bit shift register, and LOAD latches both halves. What each
+    // chip ends up holding, from the sketch:
+    //   A: row 0 = 1010 0101 (setRow), row 7 = column 7 = bit 0 (setLed),
+    //      intensity 8, scan limit 7, no decode, awake;
+    //   B: column 0 (bit 7) in rows 0..3 (setColumn with F0h), intensity 3.
+    // Then B is shut down and A's scan limit becomes 3.
+    for (cycles_per_step, order) in [
+        (65536, "UAB"),
+        (65536, "BAU"),
+        (65536, "ABU"),
+        (65536, "UBA"),
+        (8000, "UAB"),
+    ] {
+        let what = format!("{cycles_per_step} cycles a step, order {order}");
+        let mut c = Circuit::new(&board_and_matrices(cycles_per_step, order));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{what}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let a_first = order.find('A') < order.find('B');
+        let split = |m: Vec<Vec<u8>>| {
+            if a_first {
+                (m[0].clone(), m[1].clone())
+            } else {
+                (m[1].clone(), m[0].clone())
+            }
+        };
+        run_until_line(&mut c, "drawn", 3000);
+        // The modules replay the board's trace a step or two later.
+        c.run(3);
+        c.assert_clean();
+        let (a, b) = split(matrices(&c));
+        assert_eq!(a, [0xA5, 0, 0, 0, 0, 0, 0, 0x01, 0, 8, 7, 0, 0], "{what}");
+        assert_eq!(
+            b,
+            [0x80, 0x80, 0x80, 0x80, 0, 0, 0, 0, 0, 3, 7, 0, 0],
+            "{what}"
+        );
+
+        run_until_line(&mut c, "changed", 3000);
+        c.run(3);
+        let (a, b) = split(matrices(&c));
+        assert_eq!(a[10], 3, "{what}: A's scan limit");
+        assert_eq!(b[11], 1, "{what}: B shut down");
+    }
+}

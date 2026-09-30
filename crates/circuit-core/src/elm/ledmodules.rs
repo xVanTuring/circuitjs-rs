@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! LED display modules with a driver chip of their own: the TM1637 4-digit
-//! seven-segment module.
+//! seven-segment module and the MAX7219 8×8 LED matrix module.
 //!
 //! CircuitJS1 has no counterpart; these are original additions written from
-//! the drivers' datasheets (Titan Micro TM1637 V2.4) and checked against the
-//! libraries sketches use with them. The TM1637 acknowledges every byte by
-//! pulling DIO low on the ninth clock, which the library reads a bit delay
-//! later, so it is a [`PinDevice`] that answers inside the board's run.
+//! the drivers' datasheets (Titan Micro TM1637 V2.4, Maxim MAX7219/MAX7221)
+//! and checked against the libraries sketches use with them. The TM1637
+//! acknowledges every byte by pulling DIO low on the ninth clock, which the
+//! library reads a bit delay later, so it is a [`PinDevice`] that answers
+//! inside the board's run. The MAX7219 only listens: it replays the board's
+//! pin traces, as the 74HC595 does.
 
 use crate::color::Color;
 use crate::draw::{DisplayList, DrawCtx};
@@ -14,7 +16,7 @@ use crate::elm::{Base, Elm, ElmKind, NodeRef, Point};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
 use crate::pin_device::PinDevice;
-use crate::pin_trace::PinDrive;
+use crate::pin_trace::{LogicInputs, OutputTraces, PinDrive};
 use crate::sim::State;
 
 const PITCH: i32 = 16;
@@ -554,14 +556,480 @@ impl Elm for Tm1637Elm {
 }
 
 // ---------------------------------------------------------------------------
+// MAX7219
+// ---------------------------------------------------------------------------
+
+/// The MAX7219 matrix module's type code.
+pub const MAX7219_DUMP_TYPE: i32 = 237;
+
+/// Code B font (datasheet Table 5) in the no-decode bit order: DP, A, B, C,
+/// D, E, F, G from bit 7 down. Codes 0..9, then -, E, H, L, P and blank.
+const CODE_B: [u8; 16] = [
+    0x7E, 0x30, 0x6D, 0x79, 0x33, 0x5B, 0x5F, 0x70, 0x7F, 0x7B, 0x01, 0x4F, 0x37, 0x0E, 0x67, 0x00,
+];
+
+/// The MAX7219: a 16-bit shift register clocked on CLK's rising edge (the
+/// first bit in ends up as D15), latched into the register D11..D8 address
+/// on LOAD's rising edge, with the bit shifted out of D15 on DOUT from CLK's
+/// falling edge — so a chain of them is one long shift register.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Max7219 {
+    shift: u16,
+    /// Digit registers 0..7: on a matrix module, rows 0..7.
+    pub digits: [u8; 8],
+    /// Decode mode: bit n puts digit n through the Code B font.
+    pub decode: u8,
+    /// 0..15: a duty of (2n + 1) / 32.
+    pub intensity: u8,
+    /// Digits 0..=scan_limit are shown.
+    pub scan_limit: u8,
+    pub shutdown: bool,
+    pub display_test: bool,
+    pub dout: bool,
+}
+
+impl Default for Max7219 {
+    /// Power-up: every control register cleared, shut down.
+    fn default() -> Self {
+        Max7219 {
+            shift: 0,
+            digits: [0; 8],
+            decode: 0,
+            intensity: 0,
+            scan_limit: 0,
+            shutdown: true,
+            display_test: false,
+            dout: false,
+        }
+    }
+}
+
+impl Max7219 {
+    fn clock_rise(&mut self, din: bool) {
+        self.shift = (self.shift << 1) | u16::from(din);
+    }
+
+    fn clock_fall(&mut self) {
+        self.dout = self.shift & 0x8000 != 0;
+    }
+
+    fn load(&mut self) {
+        let data = self.shift as u8;
+        match (self.shift >> 8) & 0x0F {
+            a @ 1..=8 => self.digits[a as usize - 1] = data,
+            0x9 => self.decode = data,
+            0xA => self.intensity = data & 0x0F,
+            0xB => self.scan_limit = data & 0x07,
+            0xC => self.shutdown = data & 1 == 0,
+            0xF => self.display_test = data & 1 != 0,
+            // No-op (0) and the unused addresses.
+            _ => {}
+        }
+    }
+
+    /// What digit `i` shows, in the no-decode bit order.
+    pub fn row(&self, i: usize) -> u8 {
+        if self.display_test {
+            0xFF
+        } else if self.shutdown || i > self.scan_limit as usize {
+            0
+        } else if self.decode & (1 << i) != 0 {
+            let d = self.digits[i];
+            CODE_B[(d & 0x0F) as usize] | (d & 0x80)
+        } else {
+            self.digits[i]
+        }
+    }
+
+    /// Whether the LED at `row`, `col` of a matrix module is lit: LedControl's
+    /// setLed puts column 0 in bit 7.
+    pub fn led(&self, row: usize, col: usize) -> bool {
+        self.row(row) & (0x80 >> col) != 0
+    }
+}
+
+const MX_POSTS: usize = 6;
+const MX_VCC: usize = 0;
+const MX_GND: usize = 1;
+const MX_DIN: usize = 2;
+const MX_CS: usize = 3;
+const MX_CLK: usize = 4;
+const MX_DOUT: usize = 5;
+/// The input header's order on the common module; DOUT is on the output
+/// header at the other end.
+const MX_LABELS: [&str; MX_POSTS] = ["VCC", "GND", "DIN", "CS", "CLK", "DOUT"];
+/// The inputs in replay order: data before the latch before the clock, so
+/// data set on the cycle of an edge is in place for it.
+const MX_INPUTS: [usize; 3] = [MX_DIN, MX_CS, MX_CLK];
+const IN_DIN: usize = 0;
+const IN_CS: usize = 1;
+const IN_CLK: usize = 2;
+const MX_W: i32 = 176;
+const MX_TOP: i32 = -16;
+const MX_H: i32 = 96;
+const MX_R_SUPPLY: f64 = 250.0;
+const MX_MIN_SUPPLY: f64 = 4.0;
+const DOT: i32 = 10;
+
+/// A MAX7219 8×8 LED matrix module on VCC, GND, DIN, CS and CLK, with DOUT
+/// for the next module in a chain.
+///
+/// It only listens, so it replays the board's pin traces
+/// ([`crate::pin_trace`]) like the 74HC595, falling back to voltages for
+/// inputs no board drives; and it traces DOUT, one cycle after the falling
+/// edge that sets it, so a module wired to it replays the chain in order.
+pub struct Max7219Elm {
+    base: Base,
+    chip: Max7219,
+    inputs: LogicInputs,
+    levels: [bool; 3],
+    outputs: OutputTraces,
+    powered: bool,
+    rail: (f64, f64),
+    vs: i32,
+    out_current: f64,
+    span_from: u64,
+}
+
+impl Max7219Elm {
+    pub fn new(x: i32, y: i32) -> Self {
+        let mut e = Max7219Elm {
+            base: Base::at(x, y),
+            chip: Max7219::default(),
+            inputs: LogicInputs::new(MX_INPUTS.len()),
+            levels: [false; 3],
+            outputs: OutputTraces::new(1),
+            powered: false,
+            rail: (0.0, 0.0),
+            vs: -1,
+            out_current: 0.0,
+            span_from: 0,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, _toks: &mut Tokens) -> Option<Self> {
+        let mut e = Max7219Elm::new(x1, y1);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn chip(&self) -> &Max7219 {
+        &self.chip
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        if n == MX_DOUT {
+            return Point {
+                x: self.base.x + MX_W,
+                y: self.base.y + MX_DIN as i32 * PITCH,
+            };
+        }
+        Point {
+            x: self.base.x,
+            y: self.base.y + n as i32 * PITCH,
+        }
+    }
+
+    fn dout(&self) -> PinDrive {
+        match (self.powered, self.chip.dout) {
+            (false, _) => PinDrive::Released,
+            (true, true) => PinDrive::High,
+            (true, false) => PinDrive::Low,
+        }
+    }
+}
+
+impl Elm for Max7219Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Max7219
+    }
+    fn dump_type(&self) -> i32 {
+        MAX7219_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        self.dump_base()
+    }
+    fn post_count(&self) -> usize {
+        MX_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(MX_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+    fn internal_node_count(&self) -> usize {
+        1
+    }
+    fn voltage_source_count(&self) -> usize {
+        1
+    }
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(MX_DOUT);
+        self.base.x2 = x + MX_W;
+        self.base.y2 = y + MX_CLK as i32 * PITCH;
+        self.set_bbox(x, y + MX_TOP, x + MX_W, y + MX_TOP + MX_H);
+    }
+
+    fn set_voltage_source(&mut self, _j: usize, vs: i32) {
+        self.vs = vs;
+    }
+
+    fn set_current(&mut self, vn: i32, c: f64) {
+        if vn == self.vs {
+            self.out_current = c;
+        }
+    }
+
+    fn connection(&self, _n1: usize, _n2: usize) -> bool {
+        false
+    }
+
+    fn has_ground_connection(&self, n: usize) -> bool {
+        n == MX_DOUT
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        let v = &self.base.volts;
+        let supply = (v[MX_VCC] - v[MX_GND]) / MX_R_SUPPLY;
+        match n {
+            MX_DOUT => self.out_current,
+            MX_VCC => -supply,
+            MX_GND => supply,
+            _ => 0.0,
+        }
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let n = &self.base.nodes;
+        st.stamp_resistor(n[MX_VCC], n[MX_GND], MX_R_SUPPLY);
+        for p in MX_INPUTS {
+            st.stamp_resistor(n[p], 0, R_IN);
+        }
+        if self.vs >= 0 {
+            let internal = n[MX_POSTS];
+            st.stamp_voltage_source_dynamic(0, internal, self.vs as usize);
+            st.stamp_non_linear(internal);
+            st.stamp_non_linear(n[MX_DOUT]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        if self.vs < 0 {
+            return;
+        }
+        let (gnd, vcc) = self.rail;
+        let (v, r) = match self.dout() {
+            PinDrive::High => (vcc, R_OUT),
+            PinDrive::Low => (gnd, R_OUT),
+            _ => (gnd, R_OFF),
+        };
+        let internal = self.base.nodes[MX_POSTS];
+        st.update_voltage_source(0, internal, self.vs as usize, v);
+        st.stamp_resistor(internal, self.base.nodes[MX_DOUT], r);
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        let nodes = MX_INPUTS.map(|p| self.base.nodes[p]);
+        LogicInputs::watch(&mut st.pin_traces, &nodes);
+        if nodes.iter().any(|&n| st.pin_traces.announced(n)) {
+            st.pin_traces.announce(self.base.nodes[MX_DOUT]);
+        }
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        let gnd = self.base.volts[MX_GND];
+        let vcc = self.base.volts[MX_VCC];
+        self.rail = (gnd, vcc);
+        let powered = vcc - gnd > MX_MIN_SUPPLY;
+        let threshold = if powered { (vcc - gnd) / 2.0 } else { 2.5 };
+
+        let nodes = MX_INPUTS.map(|p| self.base.nodes[p]);
+        let volts = MX_INPUTS.map(|p| self.base.volts[p] - gnd);
+        let edges = self
+            .inputs
+            .step(&mut st.pin_traces, &nodes, &volts, threshold);
+
+        if powered != self.powered {
+            self.powered = powered;
+            if !powered {
+                self.chip = Max7219::default();
+            }
+            let d = self.dout();
+            self.outputs.set(0, None, d);
+        }
+        for e in edges {
+            let rising = e.high && !self.levels[e.input];
+            let falling = !e.high && self.levels[e.input];
+            self.levels[e.input] = e.high;
+            if !self.powered {
+                continue;
+            }
+            match e.input {
+                IN_CLK if rising => self.chip.clock_rise(self.levels[IN_DIN]),
+                IN_CLK if falling => {
+                    self.chip.clock_fall();
+                    let d = self.dout();
+                    // One cycle of propagation delay, as for the 74HC595.
+                    self.outputs.set(0, e.cycle.map(|c| c + 1), d);
+                }
+                IN_CS if rising => self.chip.load(),
+                _ => {}
+            }
+        }
+
+        match self.inputs.reached() {
+            Some(to) => {
+                let from = self.span_from.min(to);
+                self.outputs.publish(
+                    &mut st.pin_traces,
+                    &[self.base.nodes[MX_DOUT]],
+                    from,
+                    to,
+                    self.inputs.hz(),
+                );
+                self.span_from = to;
+            }
+            None => {
+                self.outputs.discard();
+                self.span_from = 0;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.chip = Max7219::default();
+        self.inputs = LogicInputs::new(MX_INPUTS.len());
+        self.levels = [false; 3];
+        self.outputs = OutputTraces::new(1);
+        self.powered = false;
+        self.span_from = 0;
+        self.out_current = 0.0;
+        self.base.volts.fill(0.0);
+    }
+
+    /// The eight digit registers, then decode mode, intensity, scan limit,
+    /// shut down (1/0) and display test (1/0).
+    fn display_memory(&self) -> Option<Vec<u8>> {
+        let c = &self.chip;
+        let mut m = c.digits.to_vec();
+        m.extend([
+            c.decode,
+            c.intensity,
+            c.scan_limit,
+            u8::from(c.shutdown),
+            u8::from(c.display_test),
+        ]);
+        Some(m)
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "MAX7219 8x8 LED matrix".to_string();
+        if !self.powered {
+            arr[1] = "unpowered".to_string();
+            return;
+        }
+        let c = &self.chip;
+        arr[1] = if c.display_test {
+            "display test".to_string()
+        } else if c.shutdown {
+            "shut down".to_string()
+        } else {
+            format!("intensity = {}/15", c.intensity)
+        };
+        arr[2] = format!("scan limit = {}", c.scan_limit);
+        arr[3] = format!("decode = {:08b}", c.decode);
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        let body_x = x + PITCH;
+        let body_y = y + MX_TOP;
+        let body_w = MX_W - 2 * PITCH;
+
+        for n in 0..MX_POSTS {
+            let p = self.post_point(n);
+            let inner = if n == MX_DOUT {
+                p.x - PITCH
+            } else {
+                p.x + PITCH
+            };
+            let c = ctx.voltage_color(self.base.volts[n], hl);
+            d.set_color(&c);
+            crate::elm::draw_thick_line(d, p, Point { x: inner, y: p.y });
+        }
+        d.set_color(&Color::rgb(24, 84, 150));
+        d.fill_rect(body_x, body_y, body_w, MX_H);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(body_x, body_y, body_w, MX_H);
+
+        // The matrix: row r is digit register r, column 0 its bit 7.
+        let (mx, my) = (body_x + 28, body_y + 8);
+        d.set_color(&Color::rgb(20, 20, 22));
+        d.fill_rect(mx - 2, my - 2, 8 * DOT + 4, 8 * DOT + 4);
+        let on = lit_color((2.0 * f64::from(self.chip.intensity) + 1.0) / 31.0);
+        let off = UNLIT;
+        for row in 0..8 {
+            for col in 0..8 {
+                let lit = self.powered && self.chip.led(row, col);
+                d.set_color(if lit { &on } else { &off });
+                d.fill_oval(
+                    mx + col as i32 * DOT + 1,
+                    my + row as i32 * DOT + 1,
+                    DOT - 2,
+                    DOT - 2,
+                );
+            }
+        }
+
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(8.0, false);
+        for (n, label) in MX_LABELS.iter().enumerate() {
+            let p = self.post_point(n);
+            if n == MX_DOUT {
+                let w = ctx.measure(label, 8.0, false) as i32;
+                d.draw_string(label, p.x - PITCH - 3 - w, p.y + 3);
+            } else {
+                d.draw_string(label, body_x + 2, p.y + 3);
+            }
+            crate::elm::draw_post(d, p, &white);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[TM1637_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[TM1637_DUMP_TYPE, MAX7219_DUMP_TYPE];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["Tm1637Elm"];
+pub const OWNED_CLASSES: &[&str] = &["Tm1637Elm", "Max7219Elm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -570,6 +1038,7 @@ pub fn is_ported(tint: i32) -> bool {
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         TM1637_DUMP_TYPE => Some(ElmKind::Tm1637),
+        MAX7219_DUMP_TYPE => Some(ElmKind::Max7219),
         _ => None,
     }
 }
@@ -582,6 +1051,7 @@ pub fn construct_element(
 ) -> Option<Box<dyn Elm>> {
     match name {
         "Tm1637Elm" => Some(Box::new(Tm1637Elm::new(x1, y1))),
+        "Max7219Elm" => Some(Box::new(Max7219Elm::new(x1, y1))),
         _ => None,
     }
 }
@@ -602,6 +1072,7 @@ pub fn create_ce(
 ) -> Option<Box<dyn Elm>> {
     match tint {
         TM1637_DUMP_TYPE => Some(Box::new(Tm1637Elm::undump(x1, y1, x2, y2, f, toks)?)),
+        MAX7219_DUMP_TYPE => Some(Box::new(Max7219Elm::undump(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }
@@ -778,5 +1249,101 @@ mod tests {
         assert!(ALL_KINDS.contains(&ElmKind::Tm1637));
         assert!(is_a(ElmKind::Tm1637, ElmKind::CircuitElm));
         assert_eq!(e.dump(), "236 0 0 176 48 0");
+    }
+
+    /// LedControl 1.0.6's spiTransfer, bit for bit, into a chain of chips
+    /// sharing CLK and LOAD, the first one's DIN on the board: every chip's
+    /// (data, opcode) pair, the far chip's first, each byte MSB first
+    /// (shiftOut), then LOAD high. On a shared clock edge each chip takes
+    /// the DOUT its neighbour set on the falling edge before.
+    fn spi_transfer(chain: &mut [Max7219], addr: usize, opcode: u8, data: u8) {
+        let mut bytes = vec![0u8; 2 * chain.len()];
+        bytes[2 * addr + 1] = opcode;
+        bytes[2 * addr] = data;
+        for &b in bytes.iter().rev() {
+            for bit in (0..8).rev() {
+                let din = b & (1 << bit) != 0;
+                // Rising edge: everyone samples what is on its DIN now.
+                let ins: Vec<bool> = (0..chain.len())
+                    .map(|i| if i == 0 { din } else { chain[i - 1].dout })
+                    .collect();
+                for (chip, d) in chain.iter_mut().zip(ins) {
+                    chip.clock_rise(d);
+                }
+                for chip in chain.iter_mut() {
+                    chip.clock_fall();
+                }
+            }
+        }
+        for chip in chain.iter_mut() {
+            chip.load();
+        }
+    }
+
+    #[test]
+    fn a_max7219_latches_address_and_data_on_load() {
+        let mut chain = [Max7219::default()];
+        assert!(chain[0].shutdown, "power-up is shut down");
+        spi_transfer(&mut chain, 0, 0x0C, 1); // wake
+        spi_transfer(&mut chain, 0, 0x0B, 7); // scan all eight
+        spi_transfer(&mut chain, 0, 0x0A, 0x1F); // intensity: four bits
+        spi_transfer(&mut chain, 0, 0x01, 0b1010_0101); // digit 0
+        spi_transfer(&mut chain, 0, 0x08, 0x01); // digit 7
+        let c = &chain[0];
+        assert!(!c.shutdown);
+        assert_eq!((c.scan_limit, c.intensity), (7, 0x0F));
+        assert_eq!(c.digits[0], 0xA5);
+        // LedControl's column 0 is bit 7: 1010 0101 lights columns 0, 2, 5, 7.
+        let row0: Vec<usize> = (0..8).filter(|&col| c.led(0, col)).collect();
+        assert_eq!(row0, [0, 2, 5, 7]);
+        assert!(c.led(7, 7) && !c.led(7, 6));
+    }
+
+    #[test]
+    fn a_chain_of_two_is_one_32_bit_shift_register() {
+        let mut chain = [Max7219::default(), Max7219::default()];
+        spi_transfer(&mut chain, 1, 0x01, 0x80);
+        spi_transfer(&mut chain, 0, 0x01, 0x3C);
+        spi_transfer(&mut chain, 1, 0x0A, 3);
+        // Each command reached its own chip; the other took a no-op.
+        assert_eq!(chain[0].digits[0], 0x3C);
+        assert_eq!(chain[1].digits[0], 0x80);
+        assert_eq!((chain[0].intensity, chain[1].intensity), (0, 3));
+    }
+
+    #[test]
+    fn decode_scan_limit_shutdown_and_test_decide_what_a_digit_shows() {
+        let mut chain = [Max7219::default()];
+        spi_transfer(&mut chain, 0, 0x0C, 1);
+        spi_transfer(&mut chain, 0, 0x0B, 2);
+        spi_transfer(&mut chain, 0, 0x09, 0x01); // Code B on digit 0 only
+        spi_transfer(&mut chain, 0, 0x01, 0x80 | 7); // "7."
+        spi_transfer(&mut chain, 0, 0x02, 7);
+        spi_transfer(&mut chain, 0, 0x04, 0xFF);
+        let c = &chain[0];
+        // Code B 7 is segments A, B, C: 0111 0000, with DP from bit 7.
+        assert_eq!(c.row(0), 0xF0);
+        assert_eq!(c.row(1), 0x07, "no decode: the byte itself");
+        assert_eq!(c.row(3), 0, "beyond the scan limit");
+        spi_transfer(&mut chain, 0, 0x0F, 1);
+        assert_eq!(chain[0].row(5), 0xFF, "display test lights everything");
+        spi_transfer(&mut chain, 0, 0x0F, 0);
+        spi_transfer(&mut chain, 0, 0x0C, 0);
+        assert_eq!(chain[0].row(0), 0, "shut down");
+        assert_eq!(chain[0].digits[0], 0x87, "but the registers keep");
+    }
+
+    #[test]
+    fn the_max7219_is_its_own_kind_and_saves_nothing_but_its_place() {
+        let e = registry::construct_element("Max7219Elm", 0, 0).expect("constructible");
+        assert_eq!(e.kind(), ElmKind::Max7219);
+        assert!(registry::is_ported(MAX7219_DUMP_TYPE));
+        assert_eq!(
+            registry::kind_for_type(MAX7219_DUMP_TYPE),
+            Some(ElmKind::Max7219)
+        );
+        assert!(ALL_KINDS.contains(&ElmKind::Max7219));
+        assert!(is_a(ElmKind::Max7219, ElmKind::CircuitElm));
+        assert_eq!(e.dump(), "237 0 0 176 64 0");
     }
 }

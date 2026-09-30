@@ -38,7 +38,7 @@
 | `elm/stepper.rs` | 双极步进电机、A4988 驱动器（本仓库新增，读引脚跳变记录，驱动器发布自己的输出记录） |
 | `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度、DS18B20 单总线测温（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
 | `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32（本仓库新增，I²C 只写器件） |
-| `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`） |
+| `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵（读引脚跳变记录，发布 DOUT 的记录） |
 
 `elm/shift.rs` 里还有 74HC165（同样实现 `PinDevice`）：同一族的两种芯片听板子的方式不同，一个读跳变记录，一个当场应答。
 
