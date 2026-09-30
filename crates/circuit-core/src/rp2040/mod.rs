@@ -44,6 +44,7 @@ pub mod clock;
 pub mod fpmath;
 pub mod gpio;
 pub mod i2c;
+pub mod pio;
 pub mod pwm;
 mod rom;
 mod rom_float;
@@ -63,6 +64,7 @@ use adc::Adc;
 use clock::Clock;
 use gpio::Gpio;
 use i2c::I2c;
+use pio::Pio;
 use pwm::Pwm;
 use sio::Sio;
 use spi::Spi;
@@ -86,6 +88,7 @@ pub const FLASH_SIZE: usize = uf2::FLASH_SIZE;
 /// Interrupt numbers (datasheet §2.3.2, `intctrl.h`).
 pub const IRQ_TIMER_0: u32 = 0;
 pub const IRQ_PWM_WRAP: u32 = 4;
+pub const IRQ_PIO0_0: u32 = 7;
 pub const IRQ_IO_BANK0: u32 = 13;
 pub const IRQ_SIO_PROC0: u32 = 15;
 pub const IRQ_SPI0: u32 = 18;
@@ -160,6 +163,7 @@ pub struct SocBus {
     pub pwm: Pwm,
     pub i2c: [I2c; 2],
     pub spi: [Spi; 2],
+    pub pio: [Pio; 2],
     pub clock: Clock,
     /// What the UARTs have sent, until the host collects it.
     console: Vec<u8>,
@@ -207,6 +211,7 @@ impl SocBus {
             pwm: Pwm::default(),
             i2c: [I2c::default(), I2c::default()],
             spi: [Spi::default(), Spi::default()],
+            pio: [Pio::default(), Pio::default()],
             clock,
             console: Vec::new(),
             now: 0,
@@ -238,6 +243,7 @@ impl SocBus {
     /// work out when to look again.
     pub fn service(&mut self) {
         let now = self.now;
+        self.pio_catch_up();
         let us = self.micros();
         self.timer.update(us);
         if self.system.watchdog_deadline_us().is_some_and(|d| d <= us) {
@@ -276,7 +282,8 @@ impl SocBus {
             .chain(self.adc.next_event())
             .chain(self.pwm.next_event())
             .chain(self.i2c.iter().filter_map(|i| i.next_event()))
-            .chain(self.spi.iter().filter_map(|s| s.next_event()));
+            .chain(self.spi.iter().filter_map(|s| s.next_event()))
+            .chain(self.pio.iter().filter_map(|p| p.next_event()));
         self.next_event = from_us
             .into_iter()
             .chain(cycles)
@@ -299,7 +306,36 @@ impl SocBus {
         lines |= (self.i2c[1].irq() as u32) << (IRQ_I2C0 + 1);
         lines |= (self.spi[0].irq() as u32) << IRQ_SPI0;
         lines |= (self.spi[1].irq() as u32) << (IRQ_SPI0 + 1);
+        for (n, p) in self.pio.iter().enumerate() {
+            let [a, b] = p.irq_lines();
+            lines |= (a as u32) << (IRQ_PIO0_0 + 2 * n as u32);
+            lines |= (b as u32) << (IRQ_PIO0_0 + 2 * n as u32 + 1);
+        }
         self.lines = lines;
+    }
+
+    /// Bring the PIO blocks up to now, hand their pin changes to the pads,
+    /// and show them the pads' present levels from here on.
+    fn pio_catch_up(&mut self) {
+        if !self.pio[0].active() && !self.pio[1].active() {
+            return;
+        }
+        let now = self.now;
+        for n in 0..2 {
+            self.pio[n].run_to(now);
+            let func = gpio::FUNC_PIO0 + n;
+            for (tick, out, dir) in self.pio[n].take_changes() {
+                let ns = self.clock.ns_at(tick);
+                for pin in 0..gpio::PINS {
+                    let (o, d) = (out >> pin & 1 != 0, dir >> pin & 1 != 0);
+                    self.gpio.set_function_output(func, pin, o, d, ns);
+                }
+            }
+        }
+        let inputs = self.gpio.gpio_in();
+        for p in &mut self.pio {
+            p.set_inputs(inputs, now);
+        }
     }
 
     /// The first pin with the SPI function in `role` for controller `n`
@@ -394,6 +430,18 @@ impl SocBus {
                 self.i2c[n].carry_over(old);
             }
         }
+        for (n, bit) in [system::RESET_PIO0, system::RESET_PIO1]
+            .into_iter()
+            .enumerate()
+        {
+            if asserted & bit != 0 {
+                self.pio[n] = Pio::default();
+                for pin in 0..gpio::PINS {
+                    self.gpio
+                        .set_function_output(gpio::FUNC_PIO0 + n, pin, false, false, now);
+                }
+            }
+        }
         if asserted & system::RESET_ADC != 0 {
             let inputs = self.adc.clone();
             self.adc = Adc::new();
@@ -459,6 +507,13 @@ impl SocBus {
                 self.sync_interrupts();
                 v
             }
+            pio::PIO0_BASE | pio::PIO1_BASE => {
+                let n = (base == pio::PIO1_BASE) as usize;
+                self.pio_catch_up();
+                let v = self.pio[n].read(off, self.now);
+                self.sync_interrupts();
+                v
+            }
             _ => self.system.read(base, off, now_ns),
         };
         if let Some(v) = modelled {
@@ -499,6 +554,11 @@ impl SocBus {
                 let done = self.spi[n].write(off, v, now);
                 self.route_spi_edges(n);
                 done
+            }
+            pio::PIO0_BASE | pio::PIO1_BASE => {
+                let n = (base == pio::PIO1_BASE) as usize;
+                self.pio_catch_up();
+                self.pio[n].write(off, v, now)
             }
             _ => match self.system.write(base, off, v, now_ns) {
                 Some(fx) => {
@@ -571,11 +631,19 @@ impl SocBus {
     }
 
     fn sio_read(&mut self, addr: u32) -> Result<u32, BusFault> {
+        if addr & 0xFFF == 0x004 {
+            // GPIO_IN: pins a state machine drives read as it left them.
+            self.pio_catch_up();
+        }
         let gpio_in = self.gpio.gpio_in();
         self.sio.read(0, addr & 0xFFF, gpio_in).ok_or(BusFault)
     }
 
     fn sio_write(&mut self, addr: u32, v: u32) -> Result<(), BusFault> {
+        if (0x010..0x030).contains(&(addr & 0xFFF)) {
+            // The state machines saw the pins as they were until now.
+            self.pio_catch_up();
+        }
         let gpio_changed = self.sio.write(0, addr & 0xFFF, v).ok_or(BusFault)?;
         if gpio_changed {
             let ns = self.nanos();
@@ -875,6 +943,8 @@ impl Rp2040 {
             }
             self.bus.now += u64::from(c);
         }
+        // The state machines' pin changes up to here, for the pin traces.
+        self.bus.pio_catch_up();
     }
 
     /// Run until `ns` nanoseconds of firmware time have passed since power-on
@@ -924,6 +994,8 @@ impl Rp2040 {
 
     /// Present the circuit's logic levels on the pins (bit n is GPIOn).
     pub fn set_pad_levels(&mut self, levels: u32) {
+        // The state machines saw the old levels until now.
+        self.bus.pio_catch_up();
         self.bus.gpio.set_levels(levels);
         self.bus.service();
     }

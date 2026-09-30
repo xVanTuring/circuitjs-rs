@@ -1,0 +1,16 @@
+// tone() (a PIO program in arduino-pico) on GP14: 1 kHz for 100 ms, then
+// 440 Hz until noTone() at 300 ms. Serial1 reports each change.
+void setup() {
+  Serial1.begin(115200);
+  tone(14, 1000);
+  Serial1.println("1000 Hz");
+  delay(100);
+  tone(14, 440);
+  Serial1.println("440 Hz");
+  delay(200);
+  noTone(14);
+  Serial1.println("off");
+}
+
+void loop() {
+}

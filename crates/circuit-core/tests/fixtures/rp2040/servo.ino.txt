@@ -1,0 +1,22 @@
+// arduino-pico's Servo library (a PIO program) on GP15: write(0), then
+// write(90) and write(180) half a second apart, reporting each on Serial1.
+// attach() is given the AVR Servo library's 544-2400 us range, which the
+// simulator's servo element maps to 0-180 degrees (arduino-pico's own
+// default range is 1000-2000 us).
+#include <Servo.h>
+
+Servo servo;
+
+void setup() {
+  Serial1.begin(115200);
+  servo.attach(15, 544, 2400);
+  const int angles[] = {0, 90, 180};
+  for (int a : angles) {
+    servo.write(a);
+    Serial1.printf("write %d\n", a);
+    delay(500);
+  }
+}
+
+void loop() {
+}
