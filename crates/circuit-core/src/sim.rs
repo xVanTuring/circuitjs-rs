@@ -614,6 +614,7 @@ impl Simulator {
         // Traces are keyed by node number, and the numbers are about to be
         // handed out again.
         self.st.pin_traces.clear();
+        self.st.i2c.clear_joins();
         self.post_count_map = HashMap::new();
 
         self.calculate_wire_closure();

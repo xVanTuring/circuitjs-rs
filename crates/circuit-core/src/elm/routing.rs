@@ -438,8 +438,9 @@ impl Elm for LabeledNodeElm {
         st.stamp_voltage_source(n, n0, self.base.volt_source as usize, 0.0);
         // Not in the original: the post and the label are one signal under two
         // node numbers, and a board's pin traces have to cross it
-        // (`crate::pin_trace`).
+        // (`crate::pin_trace`), as does an I²C bus (`crate::i2c`).
         st.pin_traces.join(n0, n);
+        st.i2c.join(n0, n);
     }
 
     fn set_current(&mut self, _x: i32, c: f64) {

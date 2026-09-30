@@ -316,9 +316,36 @@ pub struct I2cBus {
     /// therefore has to outlive a single [`I2cBus::deliver`], or every byte
     /// after the address goes nowhere.
     addressed: Vec<(NodeRef, NodeRef, u64)>,
+    /// Nodes that are one signal under two numbers (a labelled node and its
+    /// post), as a link towards the group's lowest node — the same joins
+    /// [`crate::pin_trace::PinTraces`] keeps, so a bus can run through labels.
+    joined: Vec<(NodeRef, NodeRef)>,
 }
 
 impl I2cBus {
+    /// Record that `a` and `b` are one signal. Called from `stamp`, so the
+    /// joins are rebuilt after every analysis ([`I2cBus::clear_joins`]).
+    pub fn join(&mut self, a: NodeRef, b: NodeRef) {
+        let (ra, rb) = (self.canonical(a), self.canonical(b));
+        if ra != rb {
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            self.joined.push((hi, lo));
+        }
+    }
+
+    /// Forget the joins, before an analysis stamps them again.
+    pub fn clear_joins(&mut self) {
+        self.joined.clear();
+    }
+
+    /// The node a group of joined nodes is known by.
+    fn canonical(&self, node: NodeRef) -> NodeRef {
+        let mut n = node;
+        while let Some(&(_, parent)) = self.joined.iter().find(|(child, _)| *child == n) {
+            n = parent;
+        }
+        n
+    }
     /// Start a timestep: everything on the bus has to attach again to stay.
     ///
     /// Called once per timestep by the simulation loop, before any element's
@@ -343,6 +370,7 @@ impl I2cBus {
     /// case never attaches, which also keeps a pair of unconnected posts from
     /// pretending to be wired together.
     pub fn attach(&mut self, sda: NodeRef, scl: NodeRef, addr: u8) -> Option<I2cSeat> {
+        let (sda, scl) = (self.canonical(sda), self.canonical(scl));
         if sda == scl {
             return None;
         }
@@ -411,6 +439,7 @@ impl I2cBus {
 
     /// What a master wired to `sda`/`scl` can see of the bus right now.
     pub fn snapshot(&self, sda: NodeRef, scl: NodeRef) -> I2cSnapshot {
+        let (sda, scl) = (self.canonical(sda), self.canonical(scl));
         let mut snap = I2cSnapshot::default();
         if sda == scl {
             return snap;
@@ -444,6 +473,7 @@ impl I2cBus {
     /// STOP does — it lets go of the bus either way — so one arrives in its
     /// inbox as [`I2cEvent::Stopped`].
     pub fn deliver(&mut self, sda: NodeRef, scl: NodeRef, traffic: &[I2cEvent]) {
+        let (sda, scl) = (self.canonical(sda), self.canonical(scl));
         if sda == scl || traffic.is_empty() {
             return;
         }
@@ -898,6 +928,26 @@ mod tests {
         snap.note(&I2cEvent::Written(3));
         snap.note(&addressed(0x68, true));
         assert_eq!(snap.take_readable(0x68), 13);
+    }
+
+    #[test]
+    fn a_label_joins_a_slave_to_a_masters_bus() {
+        // A labelled node and its post are one signal under two numbers.
+        let mut bus = I2cBus::default();
+        bus.join(SDA, 9);
+        bus.begin_step();
+        let seat = bus.attach(9, SCL, ADDR).unwrap();
+        assert!(bus.snapshot(SDA, SCL).responds(ADDR));
+        bus.deliver(SDA, SCL, &[addressed(ADDR, false), I2cEvent::Written(7)]);
+        assert_eq!(bus.take_inbox(seat).len(), 2);
+        // A new analysis forgets the joins until the labels stamp again; the
+        // seat taken through the join lapses a step later, as any does.
+        bus.clear_joins();
+        for _ in 0..2 {
+            bus.begin_step();
+            bus.attach(9, SCL, ADDR).unwrap();
+        }
+        assert!(!bus.snapshot(SDA, SCL).responds(ADDR));
     }
 
     #[test]

@@ -95,6 +95,27 @@ fn a_ds3231_with_sda_unwired_answers_nothing() {
     assert!(text.starts_with("20165-25-165 45:165:85\r\n"), "{text:?}");
 }
 
+#[test]
+fn a_ds3231_on_labelled_nets_is_on_the_boards_bus() {
+    // SDA and SCL reach the module through labels instead of wires: a label
+    // and its post are one signal under two node numbers, and the bus has
+    // to treat them as one.
+    let start = 1_790_843_415.0; // 2026-10-01 08:30:15 UTC
+    let body = join(&[
+        uno(DS3231_HEX),
+        format!("246 400 64 528 112 0 {start} 20"),
+        "207 176 96 192 96 0 SDA".to_string(),
+        "207 176 112 192 112 0 SCL".to_string(),
+        "207 400 96 384 96 0 SDA".to_string(),
+        "207 400 112 384 112 0 SCL".to_string(),
+        "R 400 80 360 80 0 0 40 5 0 0 0.5".to_string(),
+        gnd((400, 64)),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 100);
+    assert!(text.starts_with("2026-10-01 08:30:15\r\n"), "{text:?}");
+}
+
 const MPU6050_HEX: &str = include_str!("fixtures/mpu6050_uno.hex");
 
 #[test]
