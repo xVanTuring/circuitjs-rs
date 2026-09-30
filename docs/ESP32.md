@@ -238,8 +238,7 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 ### 候选方向（按对电路仿真的价值排）
 
 1. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
-2. **WS2812 灯带元件**：板子上的解码器（`elm/esp32c3.rs` 的 `Ws2812`）已经按引脚跳变记录工作，挪成独立元件读
-   `pin_trace` 即可，Uno 也能用。
+2. ~~WS2812 灯带元件~~：已完成（`elm/neopixel.rs`，dump type 232），板载 RGB LED 也改用它的解码器 `Ws2812Chain`。
 3. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
 4. **更多开发板**（ESP32-C3 SuperMini、XIAO ESP32C3）：只是排针布局不同，芯片模型复用；控制台已经能跟着 USB CDC 走。
 5. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。

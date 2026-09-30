@@ -146,6 +146,7 @@ const BY_CLASS: Record<string, string> = {
   LEDElm: 'led',
   RgbLedElm: 'led',
   LedBarGraphElm: 'led',
+  Ws2812StripElm: 'led',
   LEDArrayElm: 'led',
   VaractorElm: 'varactor',
   TunnelDiodeElm: 'tunnel-diode',

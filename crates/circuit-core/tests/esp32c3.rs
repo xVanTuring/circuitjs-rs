@@ -267,7 +267,7 @@ const RGB: &[u8] = include_bytes!("fixtures/esp32c3/rgb.bin");
 #[test]
 fn led_builtin_is_the_rgb_led_driven_through_rmt() {
     let mut soc = boot(RGB);
-    let mut led = circuit_core::elm::esp32c3::Ws2812::default();
+    let mut led = circuit_core::elm::neopixel::Ws2812Chain::new(1);
     let mut console = String::new();
     let mut highs = Vec::new();
     let mut rose = None;
@@ -277,7 +277,7 @@ fn led_builtin_is_the_rgb_led_driven_through_rmt() {
         console.push_str(&String::from_utf8(soc.take_console()).unwrap());
         for c in soc.take_pad_changes().into_iter().filter(|c| c.pad == 8) {
             let high = c.drive == PadDrive::High;
-            led.edge(c.tick, high);
+            led.edge(c.tick, high, TICKS_PER_SECOND);
             match (high, rose) {
                 (true, None) => rose = Some(c.tick),
                 (false, Some(r)) => {
@@ -287,9 +287,9 @@ fn led_builtin_is_the_rgb_led_driven_through_rmt() {
                 _ => {}
             }
         }
-        led.settle(soc.bus.now);
-        if seen.last() != Some(&led.rgb) {
-            seen.push(led.rgb);
+        led.settle(soc.bus.now, TICKS_PER_SECOND);
+        if seen.last() != Some(&led.pixel(0)) {
+            seen.push(led.pixel(0));
         }
     }
     assert!(

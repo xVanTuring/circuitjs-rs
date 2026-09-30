@@ -1,0 +1,24 @@
+// Eight WS2812s on IO4, driven by the Adafruit NeoPixel library 1.15.5
+// (on the ESP32-C3 through the RMT peripheral). Every 20 ms, frame k sets
+// LED i to red i*32, green k, blue 255-i*32, shows it, and prints k.
+const int PIN = 4;
+#include <Adafruit_NeoPixel.h>
+
+const int COUNT = 8;
+Adafruit_NeoPixel strip(COUNT, PIN, NEO_GRB + NEO_KHZ800);
+uint8_t frame = 0;
+
+void setup() {
+  Serial.begin(115200);
+  strip.begin();
+}
+
+void loop() {
+  for (int i = 0; i < COUNT; i++) {
+    strip.setPixelColor(i, strip.Color(i * 32, frame, 255 - i * 32));
+  }
+  strip.show();
+  Serial.println(frame);
+  frame++;
+  delay(20);
+}
