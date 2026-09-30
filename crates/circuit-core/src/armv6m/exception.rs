@@ -476,6 +476,9 @@ impl Core {
 
     /// A System Control Space register write.
     pub(super) fn scs_write(&mut self, reg: u32, v: u32, now: u64) {
+        if (SYST_CSR..=SYST_CVR).contains(&reg) {
+            self.systick_changed = true;
+        }
         match reg {
             SYST_CSR => {
                 self.sync_systick(now);

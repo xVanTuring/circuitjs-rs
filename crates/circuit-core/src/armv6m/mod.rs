@@ -121,6 +121,9 @@ pub struct Core {
     pub systick: SysTick,
     /// Set by a write of SYSRESETREQ to AIRCR, for the host to act on.
     pub reset_requested: bool,
+    /// Set whenever software writes a SysTick register, so a host caching
+    /// [`SysTick::next_event`] knows to look again.
+    pub systick_changed: bool,
     /// Instructions retired since reset (for throughput measurements).
     pub retired: u64,
 }
@@ -153,6 +156,7 @@ impl Core {
             exc: exception::Exceptions::default(),
             systick: SysTick::default(),
             reset_requested: false,
+            systick_changed: false,
             retired: 0,
         }
     }
@@ -247,7 +251,9 @@ impl Core {
             | (self.v as u32) << 28
     }
 
-    fn set_apsr(&mut self, v: u32) {
+    /// Set N, Z, C, V from xPSR bits 31..28 (a host function that returns
+    /// its result in the flags, as some ROM routines do, uses this).
+    pub fn set_apsr(&mut self, v: u32) {
         self.n = v & 1 << 31 != 0;
         self.z = v & 1 << 30 != 0;
         self.c = v & 1 << 29 != 0;
