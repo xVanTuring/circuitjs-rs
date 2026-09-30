@@ -67,6 +67,7 @@ pub fn create_ce(
     try_family!(crate::elm::motor_driver::create_ce);
     try_family!(crate::elm::uln2003::create_ce);
     try_family!(crate::elm::sensor_module::create_ce);
+    try_family!(crate::elm::relay_module::create_ce);
     try_family!(crate::elm::hx711::create_ce);
     try_family!(crate::elm::infrared::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
@@ -155,6 +156,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::motor_driver::construct_element);
     try_family!(crate::elm::uln2003::construct_element);
     try_family!(crate::elm::sensor_module::construct_element);
+    try_family!(crate::elm::relay_module::construct_element);
     try_family!(crate::elm::hx711::construct_element);
     try_family!(crate::elm::infrared::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
@@ -239,6 +241,7 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::motor_driver::is_ported(tint)
         || crate::elm::uln2003::is_ported(tint)
         || crate::elm::sensor_module::is_ported(tint)
+        || crate::elm::relay_module::is_ported(tint)
         || crate::elm::hx711::is_ported(tint)
         || crate::elm::infrared::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
@@ -292,6 +295,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::motor_driver::kind_for_type(tint))
         .or_else(|| crate::elm::uln2003::kind_for_type(tint))
         .or_else(|| crate::elm::sensor_module::kind_for_type(tint))
+        .or_else(|| crate::elm::relay_module::kind_for_type(tint))
         .or_else(|| crate::elm::hx711::kind_for_type(tint))
         .or_else(|| crate::elm::infrared::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))

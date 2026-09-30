@@ -1010,6 +1010,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Uln2003Stepper,
     // A sensor module reports its reading to the firmware.
     ElmKind::SensorModule,
+    // A relay module shows which contact is closed, like a switch.
+    ElmKind::RelayModule,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

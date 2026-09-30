@@ -261,6 +261,7 @@ const BY_CLASS: Record<string, string> = {
   JoystickElm: 'chip',
   SensorModuleElm: 'chip',
   L298nElm: 'chip',
+  RelayModuleElm: 'chip',
   Uln2003StepperElm: 'chip',
   Ds3231Elm: 'chip',
   Mpu6050Elm: 'chip',

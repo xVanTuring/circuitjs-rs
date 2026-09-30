@@ -214,6 +214,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'JoystickElm', label: 'Add Joystick' },
       { className: 'SensorModuleElm', label: 'Add Sensor Module (AO/DO)' },
       { className: 'L298nElm', label: 'Add L298N Motor Driver' },
+      { className: 'RelayModuleElm', label: 'Add Relay Module' },
       { className: 'Uln2003StepperElm', label: 'Add 28BYJ-48 Stepper with ULN2003' },
       { className: 'Ds3231Elm', label: 'Add DS3231 Real-Time Clock' },
       { className: 'Mpu6050Elm', label: 'Add MPU-6050 Accelerometer and Gyroscope' },
