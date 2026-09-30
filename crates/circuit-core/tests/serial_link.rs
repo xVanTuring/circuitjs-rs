@@ -181,3 +181,46 @@ fn an_uno_and_an_esp32_talk_over_serial1() {
         "{echo_text:?}"
     );
 }
+
+/// `rp2040/serial1.ino.txt`, compiled for
+/// `rp2040:rp2040:rpipico:usbstack=nousb` (arduino-pico 6.1.0): Serial1
+/// (UART0, TX GP0, RX GP1) at 9600, answering each line as "ack <line>".
+const PICO_SERIAL1: &[u8] = include_bytes!("fixtures/rp2040/serial1.bin");
+
+#[test]
+fn an_uno_and_a_pico_talk_over_serial1() {
+    // The pinging Uno's D1 to the Pico's GP1 (UART0 RX); the Pico's GP0
+    // (UART0 TX) to a second Uno's D0, which echoes what it hears.
+    let mut pico = circuit_core::elm::pico::PicoElm::new(400, 0);
+    pico.ns_per_step = 1_000_000; // 1 ms, real time
+    pico.load_firmware_bin(PICO_SERIAL1).expect("boots");
+    let body = join(&[
+        uno_at(0, PING),
+        pico.dump(),
+        uno_at(1000, ECHO),
+        net((0, 32), "PING"),
+        // Header pin 1 (GP0) is a pitch below the board's corner.
+        net((400, 32), "PING"),
+        net((400, 16), "ACK"),
+        net((1000, 16), "ACK"),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    assert!(c.sim.bad_connection_list.is_empty());
+    let echo = c.elms(ElmKind::ArduinoUno)[1];
+    let mut echo_text = String::new();
+    for _ in 0..250 {
+        c.run(1);
+        echo_text.push_str(&String::from_utf8(c.sim.elms[echo].take_serial().unwrap()).unwrap());
+    }
+    c.assert_clean();
+    // The Pico's console shows its UART output too.
+    let p = c.elm(ElmKind::RaspberryPiPico);
+    let pico_out = String::from_utf8(c.sim.elms[p].take_serial().unwrap()).unwrap();
+    assert!(pico_out.contains("ack ping 2\r\n"), "{pico_out:?}");
+    // The Pico opens Serial1 once it has booted, a few milliseconds in;
+    // from the first whole line on, every ping comes back.
+    assert!(
+        echo_text.contains("got ack ping 1\r\ngot ack ping 2\r\ngot ack ping 3\r\n"),
+        "{echo_text:?}"
+    );
+}

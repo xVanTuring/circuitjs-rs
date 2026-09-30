@@ -236,7 +236,8 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   carries the real frames bit by bit (start bit, data LSB first, stop bit);
   the bytes themselves travel on a byte-level line (`uart.rs`) keyed by the
   node D1 sits on, and a board whose D0 is on that node — another Uno, or an
-  ESP32-C3's `Serial1` RX pad — receives them if its baud rate is within 5%.
+  ESP32-C3's `Serial1` RX pad, or a Pico's UART RX pin — receives them if
+  its baud rate is within 5%.
   Otherwise the receiver counts framing errors in its info panel.
 
 The second addition is the **16×2 I²C character LCD** (`elm/display.rs`), the

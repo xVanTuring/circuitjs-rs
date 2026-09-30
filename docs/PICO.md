@@ -104,7 +104,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | SIO | `sio.rs` | GPIO 输出/方向/输入（含 SET/CLR/XOR 寄存器）、硬件除法器（结果立即可读）、自旋锁、`CPUID`、核间 FIFO（只有 core0） |
 | IO_BANK0 + PADS_BANK0 | `gpio.rs` | 功能选择（SIO、UART、I²C、SPI、PWM、PIO0/1、USB）、输出与输入覆盖、上下拉、输入使能、边沿锁存与电平中断；带纳秒戳的跳变日志；**接在同一节点上的两个引脚互相立即可见**（`set_wired`） |
 | TIMER | `timer.rs` | 64 位微秒计数、4 个 alarm 与中断；`delay` 的 alarm + `WFE` 靠它快进 |
-| UART0/UART1 | `uart.rs` | PL011：32 级 FIFO、按波特率计时的字节、接收超时与各中断；UART0 是控制台（只开了 UART1 时用 UART1） |
+| UART0/UART1 | `uart.rs` | PL011：32 级 FIFO、按波特率计时的字节、接收超时与各中断；UART0 是控制台（只开了 UART1 时用 UART1）；两个 UART 都经 `crate::uart` 与接在同一节点上的其他板子互发 |
 | ADC | `adc.rs` | 12 位、5 个输入（GP26–GP29、温度传感器）、每次转换 96 个 `clk_adc` 周期、4 级 FIFO、轮转与中断 |
 | PWM | `pwm.rs` | 8 个 slice × A/B；`CC`/`TOP` 双缓冲、相位校正、分频（含小数），边沿精确到周期 |
 | I²C0/I²C1 | `i2c.rs` | DesignWare 主模式，走电路的事务级总线；按 SCL 周期计时；地址无应答时按芯片的方式中止 |
@@ -212,8 +212,11 @@ USB 串口的草图轮询 `Serial`，外设服务更频繁，约每秒 5000 万�
 
 ### 候选方向（按对电路仿真的价值排）
 
-1. **板间串口**：`main` 上已有 `State::uart`（`UartBus`），Uno 与 ESP32-C3 已接入；Pico 的 UART0/UART1 要在功能选择路由到的引脚上接进去（等合并 `main` 之后做）。
-2. **I²C 主机把每个事件登记到总线**（`bus.note(&ev)`，AVR 的 TWI 与 ESP32 的 I²C 已这样做；同样等合并）。
+1. ~~板间串口~~（已完成）：UART0/UART1 接进 `State::uart`（`crate::uart`）：发完的字节贴到 TX 引脚所在节点，RX 引脚所在节点上收到的字节送进接收 FIFO；
+   引脚取 UART 功能里编号最小的 TX / RX 脚（UART0 的 TX 在 GP0/12/16/28、RX 在 GP1/13/17/29，UART1 的 TX 在 GP4/8/20/24、RX 在 GP5/9/21/25）。
+   测试 `tests/serial_link.rs`：Uno ping → Pico `Serial1` → 另一块 Uno。
+2. ~~I²C 主机把每个事件登记到总线~~（已完成）：`I2c::record` 先 `bus.note(&ev)` 再记下，寄存器型器件在同一次运行里就跟着寄存器指针走；
+   测试 `tests/pico_parts.rs` 用重复起始读 MPU-6050 的两个寄存器（去掉 `note` 时第二个读成 0）。
 3. **core1**（M6）：SIO 核间 FIFO 两侧、`multicore_launch_core1` 的 ROM 等待循环、`multicore_lockout`（`EEPROM.commit` 会暂停另一个核）。
 4. **DMA**：先做 PIO/SPI 用到的通道与 DREQ。
 5. **Pico 2（RP2350）**：RISC-V 模式可以复用 `rv32`（要补 Zba/Zbb/Zbs/Zbkb/Zcb/Zcmp），bootrom 与镜像格式另做。

@@ -102,6 +102,10 @@ pub const IRQ_I2C0: u32 = 23;
 /// The UART TX pins (function 2): UART0 on GP0/12/16/28, UART1 on
 /// GP4/8/20/24 (datasheet §2.19.2).
 const UART_TX_PINS: [[usize; 4]; 2] = [[0, 12, 16, 28], [4, 8, 20, 24]];
+/// And the RX pins, each one above its TX pin.
+const UART_RX_PINS: [[usize; 4]; 2] = [[1, 13, 17, 29], [5, 9, 21, 25]];
+/// How many bytes a UART's line output keeps for a host not collecting it.
+const LINE_OUT_CAPACITY: usize = 16 * 1024;
 
 /// Why the chip stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +176,9 @@ pub struct SocBus {
     /// What the UARTs and the USB serial port have sent, until the host
     /// collects it.
     console: Vec<u8>,
+    /// Bytes each UART has finished sending, for the board to put on the
+    /// line its TX pin is wired to ([`crate::uart`]).
+    line_out: [Vec<u8>; 2],
     /// `clk_sys` cycles since power-on.
     pub now: u64,
     /// The earliest cycle a peripheral has something to do.
@@ -220,6 +227,7 @@ impl SocBus {
             usb: Usb::default(),
             clock,
             console: Vec::new(),
+            line_out: [Vec::new(), Vec::new()],
             now: 0,
             next_event: 0,
             lines: 0,
@@ -258,8 +266,13 @@ impl SocBus {
         for u in &mut self.uart {
             u.update(now);
         }
-        for u in &mut self.uart {
-            self.console.extend(u.take_sent());
+        for (u, line) in self.uart.iter_mut().zip(&mut self.line_out) {
+            let sent = u.take_sent();
+            if line.len() + sent.len() > LINE_OUT_CAPACITY {
+                line.clear();
+            }
+            line.extend_from_slice(&sent);
+            self.console.extend(sent);
         }
         self.adc.update(now);
         self.pwm.update(now);
@@ -871,6 +884,7 @@ impl Rp2040 {
             bus.i2c[n].carry_over(old);
         }
         bus.console = std::mem::take(&mut self.bus.console);
+        bus.line_out = std::mem::take(&mut self.bus.line_out);
         for u in &mut self.bus.uart {
             bus.console.extend(u.drain());
         }
@@ -1068,6 +1082,32 @@ impl Rp2040 {
             return;
         }
         let n = self.bus.console_uart();
+        let now = self.bus.now;
+        self.bus.uart[n].receive(bytes, now);
+        self.bus.service();
+    }
+
+    /// UART `n`'s TX and RX pins: the lowest of each that the firmware has
+    /// given the UART function.
+    pub fn uart_pads(&self, n: usize) -> (Option<usize>, Option<usize>) {
+        let pins = self.bus.gpio.pins_with_function(gpio::FUNC_UART);
+        let first = |set: &[usize; 4]| set.iter().copied().find(|&p| pins >> p & 1 != 0);
+        (first(&UART_TX_PINS[n]), first(&UART_RX_PINS[n]))
+    }
+
+    /// UART `n`'s baud rate.
+    pub fn uart_baud(&self, n: usize) -> f64 {
+        self.bus.uart[n].baud()
+    }
+
+    /// The bytes UART `n` has finished sending since the last call.
+    pub fn take_line_out(&mut self, n: usize) -> Vec<u8> {
+        self.bus.service();
+        std::mem::take(&mut self.bus.line_out[n])
+    }
+
+    /// Bytes arriving on UART `n`'s RX line, one frame apart from now.
+    pub fn line_in(&mut self, n: usize, bytes: &[u8]) {
         let now = self.bus.now;
         self.bus.uart[n].receive(bytes, now);
         self.bus.service();

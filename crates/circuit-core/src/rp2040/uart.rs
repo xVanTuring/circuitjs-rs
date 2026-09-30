@@ -127,6 +127,16 @@ impl Uart {
         (div64 * self.sys_hz / (4 * self.peri_hz)).max(1)
     }
 
+    /// Bits a second: `clk_peri` / (16 × (IBRD + FBRD/64)); 0 before the
+    /// divider is set.
+    pub fn baud(&self) -> f64 {
+        let div64 = u64::from(self.ibrd) * 64 + u64::from(self.fbrd);
+        if div64 == 0 {
+            return 0.0;
+        }
+        self.peri_hz as f64 * 4.0 / div64 as f64
+    }
+
     fn frame_cycles(&self) -> u64 {
         self.bit_cycles() * self.frame_bits()
     }

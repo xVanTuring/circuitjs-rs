@@ -151,6 +151,13 @@ impl I2c {
         std::mem::take(&mut self.traffic)
     }
 
+    /// Log what the controller did on the wire, and let the bus snapshot
+    /// follow it so a register-file slave's pointer moves as it would.
+    fn record(&mut self, ev: I2cEvent) {
+        self.bus.note(&ev);
+        self.traffic.push(ev);
+    }
+
     /// Carry what the circuit side knows across a reset of the block.
     pub fn carry_over(&mut self, old: I2c) {
         self.bus = old.bus;
@@ -186,7 +193,7 @@ impl I2c {
         let mut rx = None;
         if needs_address {
             let ack = self.bus.responds(addr);
-            self.traffic.push(I2cEvent::Addressed {
+            self.record(I2cEvent::Addressed {
                 addr,
                 read: cmd.read,
                 ack,
@@ -204,18 +211,18 @@ impl I2c {
         if abort == 0 {
             if cmd.read {
                 let byte = self.bus.take_readable(addr);
-                self.traffic.push(I2cEvent::Read {
+                self.record(I2cEvent::Read {
                     byte,
                     ack: !cmd.stop,
                 });
                 rx = Some(byte);
             } else {
-                self.traffic.push(I2cEvent::Written(cmd.data));
+                self.record(I2cEvent::Written(cmd.data));
             }
             cycles += 9 * bit;
         }
         if stop {
-            self.traffic.push(I2cEvent::Stopped);
+            self.record(I2cEvent::Stopped);
             cycles += bit;
             self.open = None;
         }

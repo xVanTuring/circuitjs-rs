@@ -1,0 +1,21 @@
+// Serial1 (UART0, TX GP0, RX GP1) at 9600 baud: every line that arrives is
+// answered on Serial1 as "ack <line>".
+String line;
+
+void setup() {
+  Serial1.begin(9600);
+}
+
+void loop() {
+  while (Serial1.available()) {
+    char c = Serial1.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      Serial1.print("ack ");
+      Serial1.println(line);
+      line = "";
+    } else {
+      line += c;
+    }
+  }
+}

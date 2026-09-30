@@ -1,0 +1,23 @@
+// Reads two MPU-6050 registers over Wire (I2C0, SDA GP4, SCL GP5) with a
+// repeated start, and prints them on Serial1: WHO_AM_I (0x75) and
+// PWR_MGMT_1 (0x6B, 0x40 out of reset).
+#include <Wire.h>
+
+byte readReg(byte reg) {
+  Wire.beginTransmission(0x68);
+  Wire.write(reg);
+  Wire.endTransmission(false);
+  Wire.requestFrom(0x68, 1);
+  return Wire.read();
+}
+
+void setup() {
+  Serial1.begin(115200);
+  Wire.begin();
+  Serial1.print("who ");
+  Serial1.println(readReg(0x75), HEX);
+  Serial1.print("pwr ");
+  Serial1.println(readReg(0x6B), HEX);
+}
+
+void loop() {}

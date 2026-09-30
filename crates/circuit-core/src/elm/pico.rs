@@ -154,6 +154,10 @@ pub struct PicoElm {
     levels: u32,
     /// What each header GPIO was doing when its trace last ended.
     pin_drive: [PinDrive; GPIO_POSTS.len()],
+    /// Where each UART has read its RX line up to ([`crate::uart`]), and
+    /// the frames that came at a baud rate it does not understand.
+    uart_cursor: [u64; 2],
+    framing_errors: u32,
 }
 
 impl PicoElm {
@@ -180,6 +184,8 @@ impl PicoElm {
             in_reset: false,
             levels: 0,
             pin_drive: [PinDrive::Released; GPIO_POSTS.len()],
+            uart_cursor: [0; 2],
+            framing_errors: 0,
         };
         e.base.no_diagonal = true;
         e.sync_pin_drive();
@@ -576,6 +582,21 @@ impl Elm for PicoElm {
                 self.chip.set_i2c_bus(n, st.i2c.snapshot(sda, scl));
             }
         }
+        // Serial lines ([`crate::uart`]): each UART hears the line its RX pin
+        // is wired to, and puts what it sent on the line its TX pin is on.
+        for n in 0..2 {
+            let (_, rx) = self.chip.uart_pads(n);
+            let Some(node) = rx.and_then(|p| self.pad_node(p)) else {
+                continue;
+            };
+            let node = st.pin_traces.canonical(node);
+            let baud = self.chip.uart_baud(n);
+            let got = st.uart.receive(node, baud, &mut self.uart_cursor[n]);
+            self.framing_errors += got.framing_errors;
+            if !got.bytes.is_empty() {
+                self.chip.line_in(n, &got.bytes);
+            }
+        }
         if self.firmware_loaded() && !held && self.ns_per_step > 0 {
             self.run_chip(st, devices);
         } else {
@@ -587,6 +608,18 @@ impl Elm for PicoElm {
             let traffic = self.chip.take_i2c_traffic(n);
             if let Some((sda, scl)) = bus {
                 st.i2c.deliver(sda, scl, &traffic);
+            }
+        }
+        for n in 0..2 {
+            let sent = self.chip.take_line_out(n);
+            let (tx, _) = self.chip.uart_pads(n);
+            let Some(node) = tx.and_then(|p| self.pad_node(p)) else {
+                continue;
+            };
+            let node = st.pin_traces.canonical(node);
+            let baud = self.chip.uart_baud(n);
+            for byte in sent {
+                st.uart.send(node, byte, baud);
             }
         }
         let to = self.chip.bus.nanos();
@@ -746,6 +779,12 @@ impl Elm for PicoElm {
             self.chip.clk_sys_hz() / 1_000_000,
             if self.led_on() { "on" } else { "off" }
         );
+        if self.framing_errors > 0 && arr.len() > 5 {
+            arr[5] = format!(
+                "serial: {} bytes at the wrong baud rate",
+                self.framing_errors
+            );
+        }
     }
 }
 
