@@ -252,6 +252,12 @@ impl PicoElm {
         self.base.volts.get(p).copied().unwrap_or(0.0)
     }
 
+    /// The circuit node behind GPIO `pad`, when a header post carries it.
+    fn pad_node(&self, pad: usize) -> Option<NodeRef> {
+        let &(_, post) = GPIO_POSTS.iter().find(|&&(gpio, _)| gpio == pad)?;
+        self.base.nodes.get(post).copied()
+    }
+
     /// Firmware seconds since power-on.
     fn seconds(&self) -> f64 {
         self.chip.bus.nanos() as f64 * 1e-9
@@ -521,6 +527,20 @@ impl Elm for PicoElm {
             self.levels = levels;
             self.chip.set_pad_levels(levels);
         }
+        // Header pins wired to each other: an input reads a driving partner
+        // inside the run (a jumper from MOSI to MISO, from one GPIO to
+        // another), not a timestep later.
+        let mut wired = [0u32; 30];
+        for &(a, pa) in &GPIO_POSTS {
+            for &(b, pb) in &GPIO_POSTS {
+                let na = st.pin_traces.canonical(self.base.nodes[pa]);
+                let nb = st.pin_traces.canonical(self.base.nodes[pb]);
+                if a != b && na == nb {
+                    wired[a] |= 1 << b;
+                }
+            }
+        }
+        self.chip.set_wired(wired);
         // GP26..GP28 are ADC0..2 on the header; ADC3 (GP29) reads VSYS/3.
         let adc = |p: usize| self.post_volts(p);
         self.chip
@@ -529,9 +549,32 @@ impl Elm for PicoElm {
         if held {
             self.in_reset = true;
         } else if self.in_reset {
+            // Letting go of RUN restarts the chip; the flash keeps what the
+            // firmware wrote to it (EEPROM, LittleFS), as on the board.
             self.in_reset = false;
-            self.power_on();
+            if self.firmware_loaded() {
+                if let Err(e) = self.chip.power_on() {
+                    self.boot_error = Some(e.to_string());
+                }
+                self.target_ns = self.chip.bus.nanos();
+                self.chip.take_pad_changes();
+                self.sync_pin_drive();
+            }
             self.chip.set_pad_levels(self.levels);
+        }
+        // The two-wire buses, as the other boards do it: a picture of what is
+        // wired to each controller's pins before the chip runs, its traffic
+        // to those same devices afterwards. Until the sketch gives I2C0 its
+        // pins, arduino-pico's Wire defaults (SDA GP4, SCL GP5) are assumed,
+        // and Wire1's (GP26, GP27) for I2C1, so a Wire.begin() and a first
+        // transfer inside one step still find the bus.
+        let mut buses = [None, None];
+        for (n, default) in [(4, 5), (26, 27)].into_iter().enumerate() {
+            let (sda, scl) = self.chip.i2c_pads(n).unwrap_or(default);
+            buses[n] = self.pad_node(sda).zip(self.pad_node(scl));
+            if let Some((sda, scl)) = buses[n] {
+                self.chip.set_i2c_bus(n, st.i2c.snapshot(sda, scl));
+            }
         }
         if self.firmware_loaded() && !held && self.ns_per_step > 0 {
             self.run_chip(st, devices);
@@ -539,6 +582,12 @@ impl Elm for PicoElm {
             // Held or empty: firmware time does not pass, and the next run
             // starts from where the chip stands.
             self.target_ns = self.chip.bus.nanos();
+        }
+        for (n, bus) in buses.into_iter().enumerate() {
+            let traffic = self.chip.take_i2c_traffic(n);
+            if let Some((sda, scl)) = bus {
+                st.i2c.deliver(sda, scl, &traffic);
+            }
         }
         let to = self.chip.bus.nanos();
         self.publish_pin_traces(st, from, to);

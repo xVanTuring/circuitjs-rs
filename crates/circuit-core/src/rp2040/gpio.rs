@@ -94,6 +94,8 @@ pub struct Gpio {
     foe: [u32; N_FUNC],
     /// What the circuit presents, one bit per pin.
     levels: u32,
+    /// Pins wired to each pin outside the chip (see [`Gpio::set_wired`]).
+    wired: [u32; PINS],
     /// The input each pin sees now (after the pad, before INOVER).
     input: u32,
     drive: [PadDrive; PINS],
@@ -116,6 +118,7 @@ impl Default for Gpio {
             fout: [0; N_FUNC],
             foe: [0; N_FUNC],
             levels: 0,
+            wired: [0; PINS],
             input: 0,
             drive: [PadDrive::Released; PINS],
             changes: Vec::new(),
@@ -204,10 +207,35 @@ impl Gpio {
     /// the circuit presents otherwise; zero where the input is disabled.
     fn compute_input(&self) -> u32 {
         (0..PINS).fold(0, |m, n| {
-            let level = self.drive[n].level().unwrap_or(self.levels >> n & 1 != 0);
+            // A pin wired to another pin that drives reads that pin's level
+            // at once, rather than at the next timestep boundary.
+            let partner = || {
+                let peers = self.wired[n];
+                (0..PINS)
+                    .filter(|&p| peers >> p & 1 != 0)
+                    .find_map(|p| self.drive[p].level())
+            };
+            let level = self.drive[n]
+                .level()
+                .or_else(partner)
+                .unwrap_or(self.levels >> n & 1 != 0);
             let on = level && self.pads[n] & PAD_IE != 0;
             m | (on as u32) << n
         })
+    }
+
+    /// Which pins are wired together outside the chip: bit p of
+    /// `groups[n]` says pin p shares pin n's node.
+    pub fn set_wired(&mut self, groups: [u32; PINS]) {
+        if groups != self.wired {
+            self.wired = groups;
+            self.update_input();
+        }
+    }
+
+    /// Whether pins `a` and `b` are wired together.
+    pub fn wired_together(&self, a: usize, b: usize) -> bool {
+        self.wired[a] >> b & 1 != 0
     }
 
     /// Recompute inputs, latching edges for the interrupt logic.

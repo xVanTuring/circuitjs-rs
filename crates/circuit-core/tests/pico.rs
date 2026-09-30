@@ -157,6 +157,189 @@ fn the_board_hands_uart0_to_the_host_console() {
     assert_eq!(text, "echo=z\r\n");
 }
 
+/// `fixtures/rp2040/lcd_i2c.ino.txt`: LiquidCrystal_I2C 2.0.0 on Wire's
+/// default pins, a 16x2 module at 0x27.
+const LCD_I2C: &[u8] = include_bytes!("fixtures/rp2040/lcd_i2c.bin");
+
+/// The board at (0, 0) and an LCD1602 I²C module anchored at (-400, 48),
+/// whose GND, VCC, SDA and SCL posts sit at x = -400 on rows 64, 80, 96 and
+/// 112. GP4 (pin 6) is (0, 96) and GP5 (pin 7) is (0, 112): straight across.
+/// The module has its own 5 V rail.
+fn board_and_lcd(bus: bool) -> String {
+    let mut parts = vec![
+        board_line(LCD_I2C),
+        "218 -400 48 -138 134 0 39".to_string(),
+        wire((-400, 80), (-480, 80)),
+        "R -480 80 -480 48 0 0 40 5 0 0 0.5".to_string(),
+        wire((-400, 64), (-440, 64)),
+        gnd((-440, 64)),
+    ];
+    if bus {
+        parts.extend([wire((0, 96), (-400, 96)), wire((0, 112), (-400, 112))]);
+    }
+    join(&parts)
+}
+
+#[test]
+fn liquidcrystal_i2c_drives_the_display_from_the_pico() {
+    let mut c = Circuit::new(&board_and_lcd(true));
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+    // 1.2 s of firmware: lcd.init() waits about a second, then the two
+    // lines, then the first uptime.
+    c.run(2_400);
+    c.assert_clean();
+    let b = c.elm(ElmKind::RaspberryPiPico);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert!(out.starts_with("lcd ready\r\n"), "{out:?}");
+    assert_eq!(panel(&c, lcd)[0], "Hello, Pico!    ");
+    let second = panel(&c, lcd)[1].clone();
+    assert!(
+        second == "I2C LCD 1602    " || second.starts_with("up "),
+        "{second:?}"
+    );
+    // Another second: the uptime line.
+    c.run(2_000);
+    assert!(panel(&c, lcd)[1].starts_with("up "), "{:?}", panel(&c, lcd));
+}
+
+#[test]
+fn with_the_bus_unwired_the_display_stays_blank() {
+    let mut c = Circuit::new(&board_and_lcd(false));
+    let lcd = c.elm(ElmKind::Lcd1602I2c);
+    c.run(2_400);
+    c.assert_clean();
+    assert_eq!(panel(&c, lcd), vec!["                ", "                "]);
+}
+
+/// `fixtures/rp2040/spi.ino.txt`: three SPI0 transfers at 1 MHz, GP17 a
+/// latch around each.
+const SPI: &[u8] = include_bytes!("fixtures/rp2040/spi.bin");
+
+/// Right-column posts: pin 40 − k is at (160, 16 + 16k). GP16 is pin 21,
+/// GP17 pin 22, GP18 pin 24, GP19 pin 25.
+const GP16: (i32, i32) = (160, 320);
+const GP17: (i32, i32) = (160, 304);
+const GP18: (i32, i32) = (160, 272);
+const GP19: (i32, i32) = (160, 256);
+
+#[test]
+fn spi_transfers_read_back_through_a_jumper() {
+    // MOSI (GP19) to MISO (GP16), routed clear of the posts between them.
+    let body = join(&[
+        board_line(SPI),
+        wire(GP19, (208, 256)),
+        wire((208, 256), (208, 320)),
+        wire((208, 320), GP16),
+    ]);
+    let mut c = Circuit::new(&body);
+    c.run(120);
+    let b = c.elm(ElmKind::RaspberryPiPico);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert_eq!(out, "01>01\nA5>A5\n3C>3C\n");
+    // Without the jumper MISO keeps its pull-down: zeros.
+    let mut c = Circuit::new(&board_line(SPI));
+    c.run(120);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert_eq!(out, "01>00\nA5>00\n3C>00\n");
+}
+
+#[test]
+fn hardware_spi_fills_a_74hc595() {
+    // The 74HC595 at (400, 0): DS, SHCP, STCP, MR, OE, VCC, GND down x =
+    // 400; Q0..Q7 down x = 496. MOSI, SCK and the latch over labelled nets.
+    let net =
+        |p: (i32, i32), name: &str| format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 + 16, p.1);
+    let mut parts = vec![
+        board_line(SPI),
+        "222 400 0 496 128 0".to_string(),
+        net(GP19, "DATA"),
+        net(GP18, "CLOCK"),
+        net(GP17, "LATCH"),
+        "207 400 0 384 0 0 DATA".to_string(),
+        "207 400 16 384 16 0 CLOCK".to_string(),
+        "207 400 32 384 32 0 LATCH".to_string(),
+        "207 400 48 384 48 0 VCC".to_string(),
+        "207 400 64 384 64 0 GND".to_string(),
+        "207 400 80 384 80 0 VCC".to_string(),
+        "207 400 96 384 96 0 GND".to_string(),
+        "R 600 0 640 0 0 0 40 3.3 0 0 0.5".to_string(),
+        "207 600 0 600 16 0 VCC".to_string(),
+        gnd((600, 64)),
+        "207 600 64 600 80 0 GND".to_string(),
+    ];
+    for i in 0..8 {
+        parts.push(res((496, 16 * i), (544, 16 * i), 10_000.0));
+        parts.push(format!("207 544 {} 560 {} 0 GND", 16 * i, 16 * i));
+    }
+    let mut c = Circuit::new(&join(&parts));
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "{:?}",
+        c.sim.bad_connection_list
+    );
+    c.run(120);
+    c.assert_clean();
+    // Each byte is latched as it completes; the last one, 0x3C, stays.
+    let byte = (0..8).fold(0u8, |acc, i| acc | (u8::from(c.v(496, 16 * i) > 1.65) << i));
+    assert_eq!(byte, 0x3C);
+}
+
+/// `fixtures/rp2040/eeprom.ino.txt`: a boot counter in EEPROM.
+const EEPROM: &[u8] = include_bytes!("fixtures/rp2040/eeprom.bin");
+
+#[test]
+fn eeprom_commit_writes_flash_that_a_reset_reads_back() {
+    let mut c = chip(EEPROM);
+    // A fresh image: the EEPROM sector is erased, so the count starts at 1.
+    assert_eq!(console_until(&mut c, 50), "boots=1 commit=1\n");
+    // arduino-pico keeps the EEPROM in the last 4 KiB of the 2 MiB flash.
+    assert_eq!(c.bus.flash[0x1F_F000], 1);
+    c.power_on().unwrap();
+    let t = c.bus.micros() / 1000;
+    assert_eq!(console_until(&mut c, t + 50), "boots=2 commit=1\n");
+}
+
+#[test]
+fn pulsing_run_restarts_the_board_with_its_flash_kept() {
+    // RUN (pin 30) at (160, 176) through 1 Ω to a ±5 V, 500 Hz square wave:
+    // high for the first millisecond of circuit time (200 steps, 100 ms of
+    // firmware), low for the next, and so on. Each high half boots the
+    // sketch once, and each boot finds the count the previous one wrote.
+    let body = join(&[
+        board_line(EEPROM),
+        res((160, 176), (224, 176), 1.0),
+        sqsrc((224, 240), (224, 176), 500.0, 5.0),
+        gnd((224, 240)),
+    ]);
+    let mut c = Circuit::new(&body);
+    c.run(1_000);
+    let b = c.elm(ElmKind::RaspberryPiPico);
+    let out = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert_eq!(
+        out,
+        "boots=1 commit=1\nboots=2 commit=1\nboots=3 commit=1\n"
+    );
+}
+
+#[test]
+fn a_simulation_reset_starts_from_the_uploaded_image() {
+    // The circuit file keeps what was uploaded, not what the firmware
+    // wrote, so a reset of the simulation forgets the EEPROM too.
+    let mut e = PicoElm::new(0, 0);
+    e.load_firmware_bin(EEPROM).unwrap();
+    let boot = |e: &mut PicoElm| {
+        let mut out = String::new();
+        while !out.contains("commit=") {
+            e.chip.run(1_000_000);
+            out.push_str(&String::from_utf8(e.chip.take_console()).unwrap());
+        }
+        out
+    };
+    assert_eq!(boot(&mut e), "boots=1 commit=1\n");
+    e.reset();
+    assert_eq!(boot(&mut e), "boots=1 commit=1\n");
+}
+
 #[test]
 fn the_board_reads_a_divider_on_gp26() {
     // GP26 is pin 31, the right column's tenth post: (160, 16 + 9 × 16).

@@ -43,10 +43,12 @@ pub mod adc;
 pub mod clock;
 pub mod fpmath;
 pub mod gpio;
+pub mod i2c;
 pub mod pwm;
 mod rom;
 mod rom_float;
 pub mod sio;
+pub mod spi;
 pub mod ssi;
 pub mod system;
 pub mod timer;
@@ -60,8 +62,10 @@ use crate::armv6m::{Bus, BusFault, Core, Stop, Wait, Width};
 use adc::Adc;
 use clock::Clock;
 use gpio::Gpio;
+use i2c::I2c;
 use pwm::Pwm;
 use sio::Sio;
+use spi::Spi;
 use ssi::Ssi;
 use std::collections::BTreeMap;
 use system::System;
@@ -84,8 +88,10 @@ pub const IRQ_TIMER_0: u32 = 0;
 pub const IRQ_PWM_WRAP: u32 = 4;
 pub const IRQ_IO_BANK0: u32 = 13;
 pub const IRQ_SIO_PROC0: u32 = 15;
+pub const IRQ_SPI0: u32 = 18;
 pub const IRQ_UART0: u32 = 20;
 pub const IRQ_ADC_FIFO: u32 = 22;
+pub const IRQ_I2C0: u32 = 23;
 
 /// The UART TX pins (function 2): UART0 on GP0/12/16/28, UART1 on
 /// GP4/8/20/24 (datasheet §2.19.2).
@@ -152,6 +158,8 @@ pub struct SocBus {
     pub uart: [Uart; 2],
     pub adc: Adc,
     pub pwm: Pwm,
+    pub i2c: [I2c; 2],
+    pub spi: [Spi; 2],
     pub clock: Clock,
     /// What the UARTs have sent, until the host collects it.
     console: Vec<u8>,
@@ -197,6 +205,8 @@ impl SocBus {
             uart: [Uart::default(), Uart::default()],
             adc: Adc::new(),
             pwm: Pwm::default(),
+            i2c: [I2c::default(), I2c::default()],
+            spi: [Spi::default(), Spi::default()],
             clock,
             console: Vec::new(),
             now: 0,
@@ -241,6 +251,14 @@ impl SocBus {
         }
         self.adc.update(now);
         self.pwm.update(now);
+        for i in &mut self.i2c {
+            i.update(now);
+        }
+        for n in 0..2 {
+            self.spi[n].rx_source = self.spi_rx_source(n);
+            self.spi[n].update(now);
+            self.route_spi_edges(n);
+        }
         for (tick, pin, level) in self.pwm.take_edges() {
             let ns = self.clock.ns_at(tick);
             self.gpio
@@ -256,7 +274,9 @@ impl SocBus {
             .iter()
             .filter_map(|u| u.next_event())
             .chain(self.adc.next_event())
-            .chain(self.pwm.next_event());
+            .chain(self.pwm.next_event())
+            .chain(self.i2c.iter().filter_map(|i| i.next_event()))
+            .chain(self.spi.iter().filter_map(|s| s.next_event()));
         self.next_event = from_us
             .into_iter()
             .chain(cycles)
@@ -275,7 +295,45 @@ impl SocBus {
         lines |= (self.uart[0].irq() as u32) << IRQ_UART0;
         lines |= (self.uart[1].irq() as u32) << (IRQ_UART0 + 1);
         lines |= (self.adc.irq() as u32) << IRQ_ADC_FIFO;
+        lines |= (self.i2c[0].irq() as u32) << IRQ_I2C0;
+        lines |= (self.i2c[1].irq() as u32) << (IRQ_I2C0 + 1);
+        lines |= (self.spi[0].irq() as u32) << IRQ_SPI0;
+        lines |= (self.spi[1].irq() as u32) << (IRQ_SPI0 + 1);
         self.lines = lines;
+    }
+
+    /// The first pin with the SPI function in `role` for controller `n`
+    /// (GPIOs 0-7 and 16-23 are SPI0's, 8-15 and 24-29 SPI1's).
+    fn spi_pin(&self, n: usize, role: usize) -> Option<usize> {
+        let pins = self.gpio.pins_with_function(gpio::FUNC_SPI);
+        (0..gpio::PINS).find(|&p| pins >> p & 1 != 0 && (p >> 3) & 1 == n && p & 3 == role)
+    }
+
+    /// What SPI controller `n`'s receive line will read: its MISO pin wired
+    /// to its MOSI pin reads back what goes out; otherwise the pin's level.
+    fn spi_rx_source(&self, n: usize) -> spi::RxSource {
+        let Some(rx) = self.spi_pin(n, spi::ROLE_RX) else {
+            return spi::RxSource::Level(false);
+        };
+        let looped = self
+            .spi_pin(n, spi::ROLE_TX)
+            .is_some_and(|tx| self.gpio.wired_together(rx, tx));
+        if looped {
+            spi::RxSource::Loop
+        } else {
+            spi::RxSource::Level(self.gpio.gpio_in() >> rx & 1 != 0)
+        }
+    }
+
+    /// Hand SPI controller `n`'s output edges to the pins that carry them.
+    fn route_spi_edges(&mut self, n: usize) {
+        for (tick, role, level) in self.spi[n].take_edges() {
+            let ns = self.clock.ns_at(tick);
+            for p in (0..gpio::PINS).filter(|&p| (p >> 3) & 1 == n && p & 3 == role) {
+                self.gpio
+                    .set_function_output(gpio::FUNC_SPI, p, level, true, ns);
+            }
+        }
     }
 
     /// `clk_sys` may have changed: follow it from now on, and tell the
@@ -289,6 +347,9 @@ impl SocBus {
         let peri = self.system.clk_peri_hz();
         for u in &mut self.uart {
             u.set_clocks(peri, sys);
+        }
+        for s in &mut self.spi {
+            s.set_clocks(peri, sys);
         }
         self.adc.set_clocks(sys, self.system.clk_adc_hz());
     }
@@ -314,6 +375,23 @@ impl SocBus {
                 self.console.extend(sent);
                 self.uart[n] = Uart::default();
                 self.update_uart_pins(n);
+            }
+        }
+        for (n, bit) in [system::RESET_SPI0, system::RESET_SPI1]
+            .into_iter()
+            .enumerate()
+        {
+            if asserted & bit != 0 {
+                self.spi[n] = Spi::default();
+            }
+        }
+        for (n, bit) in [system::RESET_I2C0, system::RESET_I2C1]
+            .into_iter()
+            .enumerate()
+        {
+            if asserted & bit != 0 {
+                let old = std::mem::take(&mut self.i2c[n]);
+                self.i2c[n].carry_over(old);
             }
         }
         if asserted & system::RESET_ADC != 0 {
@@ -369,6 +447,18 @@ impl SocBus {
             }
             adc::BASE => self.adc.read(off),
             pwm::BASE => self.pwm.read(off, self.now),
+            i2c::I2C0_BASE | i2c::I2C1_BASE => {
+                let n = (base == i2c::I2C1_BASE) as usize;
+                let v = self.i2c[n].read(off);
+                self.sync_interrupts();
+                v
+            }
+            spi::SPI0_BASE | spi::SPI1_BASE => {
+                let n = (base == spi::SPI1_BASE) as usize;
+                let v = self.spi[n].read(off);
+                self.sync_interrupts();
+                v
+            }
             _ => self.system.read(base, off, now_ns),
         };
         if let Some(v) = modelled {
@@ -399,6 +489,17 @@ impl SocBus {
             }
             adc::BASE => self.adc.write(off, v, now),
             pwm::BASE => self.pwm.write(off, v, now),
+            i2c::I2C0_BASE | i2c::I2C1_BASE => {
+                let n = (base == i2c::I2C1_BASE) as usize;
+                self.i2c[n].write(off, v, now)
+            }
+            spi::SPI0_BASE | spi::SPI1_BASE => {
+                let n = (base == spi::SPI1_BASE) as usize;
+                self.spi[n].rx_source = self.spi_rx_source(n);
+                let done = self.spi[n].write(off, v, now);
+                self.route_spi_edges(n);
+                done
+            }
             _ => match self.system.write(base, off, v, now_ns) {
                 Some(fx) => {
                     if fx.clocks {
@@ -660,6 +761,10 @@ impl Rp2040 {
         // last line short) and what the host was still typing.
         bus.gpio.set_levels(self.bus.gpio.levels());
         bus.adc.take_inputs_from(&self.bus.adc);
+        for n in 0..2 {
+            let old = std::mem::take(&mut self.bus.i2c[n]);
+            bus.i2c[n].carry_over(old);
+        }
         bus.console = std::mem::take(&mut self.bus.console);
         for u in &mut self.bus.uart {
             bus.console.extend(u.drain());
@@ -853,9 +958,38 @@ impl Rp2040 {
         self.bus.service();
     }
 
+    /// Which pins share a node in the circuit: bit p of `groups[n]` is set
+    /// when pin p is wired to pin n. A pin reads a driving partner at once.
+    pub fn set_wired(&mut self, groups: [u32; gpio::PINS]) {
+        self.bus.gpio.set_wired(groups);
+    }
+
     /// Present the voltages on GP26..GP29 to the ADC.
     pub fn set_adc_volts(&mut self, volts: [f64; 4]) {
         self.bus.adc.set_volts(volts);
+    }
+
+    /// What the circuit has wired to I²C controller `n`'s pins, for the
+    /// coming run.
+    pub fn set_i2c_bus(&mut self, n: usize, bus: crate::i2c::I2cSnapshot) {
+        self.bus.i2c[n].set_bus(bus);
+    }
+
+    /// What I²C controller `n` put on the bus since the last call.
+    pub fn take_i2c_traffic(&mut self, n: usize) -> Vec<crate::i2c::I2cEvent> {
+        self.bus.i2c[n].take_traffic()
+    }
+
+    /// The pins I²C controller `n` has for SDA and SCL, when the firmware
+    /// has given it both: the lowest GPIO of each role with the I²C function
+    /// (GPIO 4k and 4k+1 are I2C0's, 4k+2 and 4k+3 I2C1's; SDA is the even
+    /// one).
+    pub fn i2c_pads(&self, n: usize) -> Option<(usize, usize)> {
+        let pins = self.bus.gpio.pins_with_function(gpio::FUNC_I2C);
+        let find = |odd: usize| {
+            (0..gpio::PINS).find(|&p| pins >> p & 1 != 0 && p & 1 == odd && (p >> 1) & 1 == n)
+        };
+        find(0).zip(find(1))
     }
 }
 
