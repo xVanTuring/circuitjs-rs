@@ -1,0 +1,15 @@
+// Reads a joystick every 20 ms: VRx on A0, VRy on A1, SW on D2 (the module
+// has no pull-up, so the pin's own is on). Prints "x y sw".
+void setup() {
+  pinMode(2, INPUT_PULLUP);
+  Serial.begin(115200);
+}
+
+void loop() {
+  Serial.print(analogRead(A0));
+  Serial.print(' ');
+  Serial.print(analogRead(A1));
+  Serial.print(' ');
+  Serial.println(digitalRead(2));
+  delay(20);
+}

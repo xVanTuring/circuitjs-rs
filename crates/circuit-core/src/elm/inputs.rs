@@ -24,6 +24,7 @@ use crate::parse::Tokens;
 use crate::pin_device::PinDevice;
 use crate::pin_trace::PinDrive;
 use crate::sim::State;
+use crate::units::{get_unit_text, get_voltage_text, OHM_STRING};
 
 /// Next free after the ranges given to the Arduino parts (234–239) and the
 /// Pico (240–242).
@@ -1010,11 +1011,321 @@ impl Elm for PirElm {
 }
 
 // ---------------------------------------------------------------------------
+// Two-axis joystick
+// ---------------------------------------------------------------------------
+
+/// Next free after the PIR sensor.
+pub const JOYSTICK_DUMP_TYPE: i32 = 254;
+
+const JOY_POSTS: usize = 5;
+const JOY_GND: usize = 0;
+const JOY_VCC: usize = 1;
+const JOY_VRX: usize = 2;
+const JOY_VRY: usize = 3;
+const JOY_SW: usize = 4;
+/// The KY-023's header, top to bottom.
+const JOY_LABELS: [&str; JOY_POSTS] = ["GND", "+5V", "VRx", "VRy", "SW"];
+const JOY_BODY_X: i32 = 16;
+const JOY_W: i32 = 96;
+const JOY_TOP: i32 = -16;
+const JOY_H: i32 = 96;
+/// How far the stick's cap travels on the canvas, and the middle it
+/// presses in from.
+const STICK_TRAVEL: i32 = 28;
+const STICK_CENTRE: i32 = 7;
+/// Neither end of a potentiometer track is a dead short.
+const POT_END_R: f64 = 1.0;
+
+/// A KY-023 style joystick module: two 10 kΩ potentiometers across +5V–GND
+/// whose wipers are VRx and VRy, and a push switch from SW to GND (the
+/// module has no pull-up, so a sketch uses `INPUT_PULLUP`). Pressing on the
+/// stick holds it deflected towards that point — right raises VRx, up
+/// raises VRy — and letting go springs it back to the middle; pressing its
+/// middle pushes the stick in, closing SW.
+pub struct JoystickElm {
+    base: Base,
+    /// Each potentiometer's whole track.
+    resistance: f64,
+    /// Where each wiper is along its track, 0 at the GND end, ½ at rest.
+    x: f64,
+    y: f64,
+    pushed: bool,
+}
+
+impl JoystickElm {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with(x, y, 10_000.0)
+    }
+
+    fn with(x: i32, y: i32, resistance: f64) -> Self {
+        let mut e = JoystickElm {
+            base: Base::at(x, y),
+            resistance,
+            x: 0.5,
+            y: 0.5,
+            pushed: false,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let resistance = toks.next_f64().unwrap_or(10_000.0);
+        let resistance = if resistance.is_finite() && resistance > 0.0 {
+            resistance
+        } else {
+            10_000.0
+        };
+        let mut e = JoystickElm::with(x1, y1, resistance);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        Point {
+            x: self.base.x,
+            y: self.base.y + n as i32 * PITCH,
+        }
+    }
+
+    fn centre(&self) -> Point {
+        Point {
+            x: self.base.x + JOY_BODY_X + JOY_W / 2 + 8,
+            y: self.base.y + JOY_TOP + JOY_H / 2,
+        }
+    }
+
+    /// The wipers, 0..1 from the GND end.
+    pub fn position(&self) -> (f64, f64) {
+        (self.x, self.y)
+    }
+
+    pub fn pushed(&self) -> bool {
+        self.pushed
+    }
+
+    /// The two halves of a track with its wiper at `f`: (to +5V, to GND).
+    fn halves(&self, f: f64) -> (f64, f64) {
+        (
+            (self.resistance * (1.0 - f)).max(POT_END_R),
+            (self.resistance * f).max(POT_END_R),
+        )
+    }
+}
+
+impl Elm for JoystickElm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Joystick
+    }
+    fn dump_type(&self) -> i32 {
+        JOYSTICK_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!("{} {}", self.dump_base(), self.resistance)
+    }
+    fn post_count(&self) -> usize {
+        JOY_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(JOY_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(JOY_POSTS - 1);
+        self.base.x2 = x + JOY_BODY_X + JOY_W;
+        self.base.y2 = y + (JOY_POSTS as i32 - 1) * PITCH;
+        self.set_bbox(x, y + JOY_TOP, x + JOY_BODY_X + JOY_W, y + JOY_TOP + JOY_H);
+    }
+
+    fn connection(&self, n1: usize, n2: usize) -> bool {
+        let pot = [JOY_GND, JOY_VCC, JOY_VRX, JOY_VRY];
+        pot.contains(&n1) && pot.contains(&n2)
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        // The stick moves between steps, so every resistance goes in each
+        // step instead of once here.
+        for n in 0..JOY_POSTS {
+            st.stamp_non_linear(self.base.nodes[n]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        let n = &self.base.nodes;
+        for (wiper, f) in [(JOY_VRX, self.x), (JOY_VRY, self.y)] {
+            let (up, down) = self.halves(f);
+            st.stamp_resistor(n[JOY_VCC], n[wiper], up);
+            st.stamp_resistor(n[wiper], n[JOY_GND], down);
+        }
+        let sw = if self.pushed { R_ON } else { R_OFF };
+        st.stamp_resistor(n[JOY_SW], n[JOY_GND], sw);
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        let v = &self.base.volts;
+        let through = |a: usize, b: usize, r: f64| (v[a] - v[b]) / r;
+        let (xu, xd) = self.halves(self.x);
+        let (yu, yd) = self.halves(self.y);
+        let sw = if self.pushed { R_ON } else { R_OFF };
+        // Current flowing out of the element into each post's node.
+        match n {
+            JOY_VCC => -(through(JOY_VCC, JOY_VRX, xu) + through(JOY_VCC, JOY_VRY, yu)),
+            JOY_VRX => through(JOY_VCC, JOY_VRX, xu) - through(JOY_VRX, JOY_GND, xd),
+            JOY_VRY => through(JOY_VCC, JOY_VRY, yu) - through(JOY_VRY, JOY_GND, yd),
+            JOY_SW => -through(JOY_SW, JOY_GND, sw),
+            _ => {
+                through(JOY_VRX, JOY_GND, xd)
+                    + through(JOY_VRY, JOY_GND, yd)
+                    + through(JOY_SW, JOY_GND, sw)
+            }
+        }
+    }
+
+    fn press_at(&mut self, x: i32, y: i32) -> bool {
+        let c = self.centre();
+        let (dx, dy) = (x - c.x, y - c.y);
+        let reach = STICK_TRAVEL + 8;
+        if dx.abs() > reach || dy.abs() > reach {
+            return false;
+        }
+        if dx.abs() <= STICK_CENTRE && dy.abs() <= STICK_CENTRE {
+            self.pushed = true;
+            return true;
+        }
+        let along = |d: i32| (0.5 + d as f64 / (2.0 * STICK_TRAVEL as f64)).clamp(0.0, 1.0);
+        self.x = along(dx);
+        self.y = along(-dy); // the canvas counts down, the stick up
+        true
+    }
+
+    fn release_press(&mut self) {
+        self.x = 0.5;
+        self.y = 0.5;
+        self.pushed = false;
+    }
+
+    fn reset(&mut self) {
+        self.release_press();
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "joystick".to_string();
+        let v = &self.base.volts;
+        arr[1] = format!("VRx = {}", get_voltage_text(v[JOY_VRX] - v[JOY_GND]));
+        arr[2] = format!("VRy = {}", get_voltage_text(v[JOY_VRY] - v[JOY_GND]));
+        arr[3] = if self.pushed {
+            "SW pressed".to_string()
+        } else {
+            "SW open".to_string()
+        };
+        arr[4] = format!("R = {}", get_unit_text(self.resistance, OHM_STRING));
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        match n {
+            0 => Some(EditInfo::text(
+                "Potentiometer resistance (Ω)",
+                self.resistance,
+            )),
+            _ => None,
+        }
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 && ei.value.is_finite() && ei.value > 0.0 {
+            self.resistance = ei.value;
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        for n in 0..JOY_POSTS {
+            let p = self.post_point(n);
+            let c = ctx.voltage_color(self.base.volts[n], hl);
+            d.set_color(&c);
+            crate::elm::draw_thick_line(
+                d,
+                p,
+                Point {
+                    x: x + JOY_BODY_X,
+                    y: p.y,
+                },
+            );
+        }
+        d.set_color(&Color::rgb(20, 20, 20));
+        d.fill_rect(x + JOY_BODY_X, y + JOY_TOP, JOY_W, JOY_H);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x + JOY_BODY_X, y + JOY_TOP, JOY_W, JOY_H);
+        // The base ring, and the cap where the stick points.
+        let c = self.centre();
+        d.set_color(&Color::rgb(90, 90, 90));
+        let ring = STICK_TRAVEL + 6;
+        d.fill_oval(c.x - ring, c.y - ring, 2 * ring, 2 * ring);
+        let cap = Point {
+            x: c.x + ((self.x - 0.5) * 2.0 * STICK_TRAVEL as f64).round() as i32,
+            y: c.y - ((self.y - 0.5) * 2.0 * STICK_TRAVEL as f64).round() as i32,
+        };
+        let cap_colour = if self.pushed {
+            Color::rgb(120, 120, 120)
+        } else {
+            Color::rgb(40, 40, 40)
+        };
+        d.set_color(&cap_colour);
+        let r = 14;
+        d.fill_oval(cap.x - r, cap.y - r, 2 * r, 2 * r);
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.arc(
+            f64::from(cap.x),
+            f64::from(cap.y),
+            f64::from(r),
+            0.0,
+            std::f64::consts::TAU,
+        );
+        d.set_font(8.0, false);
+        for (n, label) in JOY_LABELS.iter().enumerate() {
+            let p = self.post_point(n);
+            d.draw_string(label, x + JOY_BODY_X + 3, p.y + 3);
+            crate::elm::draw_post(d, p, &white);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
-pub const OWNED_TYPES: &[i32] = &[KEYPAD_DUMP_TYPE, ENCODER_DUMP_TYPE, PIR_DUMP_TYPE];
-pub const OWNED_CLASSES: &[&str] = &["KeypadElm", "RotaryEncoderElm", "PirElm"];
+pub const OWNED_TYPES: &[i32] = &[
+    KEYPAD_DUMP_TYPE,
+    ENCODER_DUMP_TYPE,
+    PIR_DUMP_TYPE,
+    JOYSTICK_DUMP_TYPE,
+];
+pub const OWNED_CLASSES: &[&str] = &["KeypadElm", "RotaryEncoderElm", "PirElm", "JoystickElm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -1025,6 +1336,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         KEYPAD_DUMP_TYPE => Some(ElmKind::Keypad),
         ENCODER_DUMP_TYPE => Some(ElmKind::RotaryEncoder),
         PIR_DUMP_TYPE => Some(ElmKind::Pir),
+        JOYSTICK_DUMP_TYPE => Some(ElmKind::Joystick),
         _ => None,
     }
 }
@@ -1039,6 +1351,7 @@ pub fn construct_element(
         "KeypadElm" => Some(Box::new(KeypadElm::new(x1, y1))),
         "RotaryEncoderElm" => Some(Box::new(EncoderElm::new(x1, y1))),
         "PirElm" => Some(Box::new(PirElm::new(x1, y1))),
+        "JoystickElm" => Some(Box::new(JoystickElm::new(x1, y1))),
         _ => None,
     }
 }
@@ -1061,6 +1374,7 @@ pub fn create_ce(
         KEYPAD_DUMP_TYPE => Some(Box::new(KeypadElm::undump(x1, y1, x2, y2, f, toks)?)),
         ENCODER_DUMP_TYPE => Some(Box::new(EncoderElm::undump(x1, y1, x2, y2, f, toks)?)),
         PIR_DUMP_TYPE => Some(Box::new(PirElm::undump(x1, y1, x2, y2, f, toks)?)),
+        JOYSTICK_DUMP_TYPE => Some(Box::new(JoystickElm::undump(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }

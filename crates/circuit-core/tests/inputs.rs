@@ -2,7 +2,8 @@
 //! Parts worked by hand, pressed through the editor the way a click on the
 //! canvas presses them, and read by sketches on the Uno.
 //!
-//! `keypad_uno.hex` and `encoder_uno.hex` are the `.ino.txt` sketches next
+//! `keypad_uno.hex`, `encoder_uno.hex`, `pir_uno.hex` and
+//! `joystick_uno.hex` are the `.ino.txt` sketches next
 //! to them, compiled by arduino-cli (`arduino:avr:uno` 1.8.8, avr-gcc
 //! 7.3.0-atmel3.6.1-arduino7).
 
@@ -301,4 +302,126 @@ fn a_sketch_sees_the_pir_on_a_digital_pin() {
     assert!(ed.press_part(&mut c.sim, -300 + 72, 16));
     let text = run_printing(&mut c, 100);
     assert_eq!(text, "motion\r\nclear\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// Joystick
+// ---------------------------------------------------------------------------
+
+/// A joystick at (0, 0) — GND, +5V, VRx, VRy, SW down its left edge — on a
+/// 5 V rail, with SW pulled up through 10 kΩ from a second rail.
+fn joystick_bench(extra: &str) -> String {
+    join(&[
+        format!("254 0 0 112 64 0 10000{extra}"),
+        gnd((0, 0)),
+        "R 0 16 -40 16 0 0 40 5 0 0 0.5".to_string(),
+        res((0, 64), (-48, 64), 10_000.0),
+        "R -48 64 -88 64 0 0 40 5 0 0 0.5".to_string(),
+    ])
+}
+
+/// The middle of the stick, where a press pushes it in; a full deflection
+/// is 28 pixels away.
+const STICK: (i32, i32) = (72, 32);
+const VRX: (i32, i32) = (0, 32);
+const VRY: (i32, i32) = (0, 48);
+const SW: (i32, i32) = (0, 64);
+
+#[test]
+fn the_joystick_rests_in_the_middle_and_follows_a_press() {
+    let mut c = Circuit::new(&joystick_bench(""));
+    c.run(2);
+    assert_close(c.v(VRX.0, VRX.1), 2.5, 1e-6, "VRx at rest");
+    assert_close(c.v(VRY.0, VRY.1), 2.5, 1e-6, "VRy at rest");
+    // 1 GΩ open against the 10 kΩ pull-up.
+    assert_close(c.v(SW.0, SW.1), 5.0, 1e-4, "SW open");
+    let mut ed = Editor::new();
+    // Hard right: the wiper at the +5V end, VRx a 1 Ω / 10 kΩ divider.
+    assert!(ed.press_part(&mut c.sim, STICK.0 + 28, STICK.1));
+    c.run(2);
+    assert_close(
+        c.v(VRX.0, VRX.1),
+        5.0 * 10_000.0 / 10_001.0,
+        1e-9,
+        "VRx full right",
+    );
+    assert_close(c.v(VRY.0, VRY.1), 2.5, 1e-6, "VRy untouched");
+    ed.release_part(&mut c.sim);
+    c.run(2);
+    assert_close(c.v(VRX.0, VRX.1), 2.5, 1e-6, "sprung back");
+    // Half way up and half way left.
+    assert!(ed.press_part(&mut c.sim, STICK.0 - 14, STICK.1 - 14));
+    c.run(2);
+    assert_close(c.v(VRX.0, VRX.1), 1.25, 1e-6, "VRx half left");
+    assert_close(c.v(VRY.0, VRY.1), 3.75, 1e-6, "VRy half up");
+    // The currents it reports balance at every node.
+    assert!(max_kcl_residual(&c) < 1e-9, "{:?}", kcl_residual(&c));
+    ed.release_part(&mut c.sim);
+    c.assert_clean();
+    assert!(!ed.can_undo(), "moving the stick is not an edit");
+}
+
+#[test]
+fn pushing_the_stick_in_closes_sw_to_ground() {
+    let mut c = Circuit::new(&joystick_bench(""));
+    let mut ed = Editor::new();
+    assert!(ed.press_part(&mut c.sim, STICK.0 + 3, STICK.1 - 2));
+    c.run(2);
+    // 10 Ω against the 10 kΩ pull-up.
+    assert_close(c.v(SW.0, SW.1), 5.0 * 10.0 / 10_010.0, 1e-6, "SW closed");
+    assert_close(c.v(VRX.0, VRX.1), 2.5, 1e-6, "pushing in does not tilt it");
+    ed.release_part(&mut c.sim);
+    c.run(2);
+    assert_close(c.v(SW.0, SW.1), 5.0, 1e-4, "SW open again");
+    assert!(!ed.press_part(&mut c.sim, 0, 0), "a post is not the stick");
+}
+
+#[test]
+fn the_joystick_keeps_its_resistance_through_a_save() {
+    let c = Circuit::new(&joystick_bench("").replace(" 10000\n", " 4700\n"));
+    let i = c.elm(ElmKind::Joystick);
+    assert_eq!(c.sim.elms[i].dump(), "254 0 0 112 64 0 4700");
+    assert!(
+        panel(&c, i).iter().any(|l| l.contains("4.7 k")),
+        "{:?}",
+        panel(&c, i)
+    );
+}
+
+const JOYSTICK_HEX: &str = include_str!("fixtures/joystick_uno.hex");
+
+#[test]
+fn a_sketch_reads_the_joystick_on_a0_a1_and_d2() {
+    // On a 5 V rail (the Uno's 5V and GND posts are labels only, like the
+    // other boards'); VRx, VRy and SW on A0, A1 and D2 through labels.
+    let at = |y: i32| (400, y);
+    let right = |y: i32, name: &str| format!("207 176 {y} 192 {y} 0 {name}");
+    let body = join(&[
+        uno(JOYSTICK_HEX, 16_000),
+        "254 400 0 512 64 0 10000".to_string(),
+        gnd(at(0)),
+        "R 400 16 360 16 0 0 40 5 0 0 0.5".to_string(),
+        net(at(32), "X"),
+        net(at(48), "Y"),
+        net(at(64), "SW"),
+        right(32, "X"),
+        right(48, "Y"),
+        net(d(2), "SW"),
+    ]);
+    let mut c = Circuit::with_options("$ 1 0.001 10.20027730826997 50 5 50 0.00000000005", &body);
+    assert!(c.sim.bad_connection_list.is_empty());
+    let stick = (400 + 72, 32);
+    let mut ed = Editor::new();
+    let last_line = |text: &str| text.lines().last().unwrap_or("").to_string();
+    let rest = last_line(&run_printing(&mut c, 50));
+    assert!(rest == "511 511 1" || rest == "512 512 1", "{rest}");
+    assert!(ed.press_part(&mut c.sim, stick.0 + 28, stick.1 + 28));
+    let pushed = last_line(&run_printing(&mut c, 50));
+    assert_eq!(pushed, "1023 0 1", "right and down");
+    ed.release_part(&mut c.sim);
+    assert!(ed.press_part(&mut c.sim, stick.0, stick.1));
+    let clicked = last_line(&run_printing(&mut c, 50));
+    assert!(clicked.ends_with(" 0"), "SW pressed reads low: {clicked}");
+    ed.release_part(&mut c.sim);
+    c.assert_clean();
 }

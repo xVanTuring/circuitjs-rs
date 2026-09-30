@@ -260,6 +260,7 @@ pub enum ElmKind {
     Keypad,
     RotaryEncoder,
     Pir,
+    Joystick,
     // I²C devices with a register file
     Ds3231,
     Mpu6050,
@@ -373,7 +374,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         RgbLed | LedBarGraph | SevenSeg4 => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip | Keypad
-        | RotaryEncoder | Pir | Ds3231 | Mpu6050 | Ds18b20 => CircuitElm,
+        | RotaryEncoder | Pir | Joystick | Ds3231 | Mpu6050 | Ds18b20 => CircuitElm,
         // Display modules drawn as a whole, not as a chip's pin array.
         Tm1637 | Max7219 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
@@ -549,6 +550,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Keypad,
     ElmKind::RotaryEncoder,
     ElmKind::Pir,
+    ElmKind::Joystick,
     ElmKind::Ds3231,
     ElmKind::Mpu6050,
 ];
