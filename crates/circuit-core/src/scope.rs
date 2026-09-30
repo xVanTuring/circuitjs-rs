@@ -237,7 +237,11 @@ impl ScopePlot {
     pub fn reset(&mut self, spc: usize, sp: i32, t: f64, full: bool) {
         let old_spc = self.scope_point_count;
         self.scope_point_count = spc;
-        let old_spc = if self.scope_plot_speed != sp { 0 } else { old_spc };
+        let old_spc = if self.scope_plot_speed != sp {
+            0
+        } else {
+            old_spc
+        };
         self.scope_plot_speed = sp;
         self.ac_alpha = 1.0 - 1.0 / (1.15 * sp as f64 * spc as f64);
 
@@ -326,9 +330,7 @@ impl ScopePlot {
         }
         match self.units {
             UNITS_V => self.color = crate::color::Color::GREEN.hex_value(),
-            UNITS_A => {
-                self.color = if printable { "#A0A000" } else { "#FFFF00" }.to_string()
-            }
+            UNITS_A => self.color = if printable { "#A0A000" } else { "#FFFF00" }.to_string(),
             _ => self.color = if printable { "#000000" } else { "#FFFFFF" }.to_string(),
         }
     }
@@ -915,7 +917,8 @@ impl Scope {
     /// the crosshair at the right edge this is `now`; at the left edge it is one
     /// full window (a timebase per column) earlier.
     pub fn time_at(&self, x_px: f64, now: f64, max_time_step: f64) -> f64 {
-        now - self.sample_interval(max_time_step) * (self.rect.x as f64 + self.rect.width as f64 - x_px)
+        now - self.sample_interval(max_time_step)
+            * (self.rect.x as f64 + self.rect.width as f64 - x_px)
     }
 
     /// The vertical geometry of the first visible plot, or a zeroed
@@ -948,7 +951,11 @@ impl Scope {
             let grid_max = (MAN_DIVISIONS as f64 / 2.0 + 0.05) * p.man_scale;
             let position_offset =
                 grid_max * 2.0 * p.man_v_position as f64 / V_POSITION_STEPS as f64;
-            let mult = if grid_max != 0.0 { maxy / grid_max } else { 0.0 };
+            let mult = if grid_max != 0.0 {
+                maxy / grid_max
+            } else {
+                0.0
+            };
             return Some(GridGeometry {
                 mid: 0.0,
                 max: grid_max,
@@ -976,7 +983,11 @@ impl Scope {
                 grid_max = (mx - mn) * 0.55; // leave space at top and bottom
             }
         }
-        let mult = if grid_max != 0.0 { maxy / grid_max } else { 0.0 };
+        let mult = if grid_max != 0.0 {
+            maxy / grid_max
+        } else {
+            0.0
+        };
         Some(GridGeometry {
             mid: grid_mid,
             max: grid_max,
@@ -1040,7 +1051,11 @@ impl Scope {
         let Some(p) = self.plots.get(first) else {
             return;
         };
-        let grid_max = self.scale.get(p.units.max(0) as usize).copied().unwrap_or(0.0);
+        let grid_max = self
+            .scale
+            .get(p.units.max(0) as usize)
+            .copied()
+            .unwrap_or(0.0);
         if self.show_negative || min_value < grid_max * 0.5 - grid_max * 0.55 {
             self.show_negative = true;
         }
@@ -1277,7 +1292,11 @@ impl Scope {
     /// [`Scope::xy_push`] has grown to cover the samples.
     pub fn xy_scales(&self) -> (f64, f64) {
         if self.manual_scale() {
-            let x = self.plots.first().map(|p| p.man_scale).unwrap_or(self.scale_x);
+            let x = self
+                .plots
+                .first()
+                .map(|p| p.man_scale)
+                .unwrap_or(self.scale_x);
             let y = self
                 .plots
                 .get(1)
@@ -1364,7 +1383,11 @@ impl Scope {
     /// Port of `Scope.setManualScale`'s companion, `getManScaleFromMaxScale`:
     /// the per-division value the auto range implies.
     pub fn man_scale_from_max_scale(&self, units: i32, roundup: bool) -> f64 {
-        let mut s = self.scale.get(units.max(0) as usize).copied().unwrap_or(1.0);
+        let mut s = self
+            .scale
+            .get(units.max(0) as usize)
+            .copied()
+            .unwrap_or(1.0);
         if units > UNITS_A {
             // "I think all units other than V and A can only be positive"; the
             // panel shows half as much of them per division.
@@ -1606,7 +1629,8 @@ impl Scope {
                 if u > UNITS_A {
                     self.scale[u as usize] = toks.next_f64().unwrap_or(0.5);
                 }
-                self.plots.push(ScopePlot::with_value(Some(ne), u, val, 1.0));
+                self.plots
+                    .push(ScopePlot::with_value(Some(ne), u, val, 1.0));
             }
             if let Some(p) = self.plots.get_mut(i) {
                 p.ac_coupled = plot_flags & PLOT_FLAG_AC != 0;
@@ -2058,7 +2082,10 @@ mod tests {
         // Below the threshold the value stays decimal; at or above it the
         // original prefixes the hex form with 'x' (see importDecOrHex).
         assert_eq!(export_as_dec_or_hex(255, FLAG_PERPLOTFLAGS), "255");
-        assert_eq!(export_as_dec_or_hex(FLAG_PERPLOTFLAGS, FLAG_PERPLOTFLAGS), "x40000");
+        assert_eq!(
+            export_as_dec_or_hex(FLAG_PERPLOTFLAGS, FLAG_PERPLOTFLAGS),
+            "x40000"
+        );
     }
 
     use crate::elm::sources::{RailElm, WF_AC};
@@ -2137,8 +2164,7 @@ mod tests {
             let nominal = 4 * (k + 1);
             let matched = (-1..=1).any(|d| {
                 let j = (nominal as i64 + d).max(0) as f64;
-                let want =
-                    (2.0 * std::f64::consts::PI * FREQ * j * MAX_TS).sin();
+                let want = (2.0 * std::f64::consts::PI * FREQ * j * MAX_TS).sin();
                 (got - want).abs() < 1e-12
             });
             assert!(
@@ -2184,7 +2210,10 @@ mod tests {
         for i in 0..40 {
             s.time_step(elms, i as f64 * MAX_TS, MAX_TS);
         }
-        assert_eq!(s.plots[0].ptr, 0, "a plain clear leaves the clock in the future");
+        assert_eq!(
+            s.plots[0].ptr, 0,
+            "a plain clear leaves the clock in the future"
+        );
 
         // The Reset button's full clear re-bases the clock onto the new time:
         // rolling again. The interval is `maxTimeStep * speed` = 20 µs, so the
@@ -2359,23 +2388,51 @@ mod tests {
     fn auto_scale_grows_in_powers_of_two_to_cover_the_peak() {
         // A window spanning -1..3 has a peak of 3, so 0.5 reaches 4:
         // 0.5 -> 1 -> 2 -> 4, and 4 >= 3.
-        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
+        let stats = PlotStats {
+            max: 3.0,
+            min: -1.0,
+            average: 0.0,
+            rms: 0.0,
+            duty_cycle: 0.0,
+            frequency: 0.0,
+        };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 4.0);
         // The peak is the largest absolute value, not the peak-to-peak range:
         // a window from -5 to 0.1 needs 8, not 0.64*4.
-        let stats = PlotStats { max: 0.1, min: -5.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
+        let stats = PlotStats {
+            max: 0.1,
+            min: -5.0,
+            average: 0.0,
+            rms: 0.0,
+            duty_cycle: 0.0,
+            frequency: 0.0,
+        };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 8.0);
         // "Max scale" pins the scale to the peak instead of doubling past it.
-        let stats = PlotStats { max: 3.0, min: -1.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
+        let stats = PlotStats {
+            max: 3.0,
+            min: -1.0,
+            average: 0.0,
+            rms: 0.0,
+            duty_cycle: 0.0,
+            frequency: 0.0,
+        };
         let mut scale = 0.5;
         calc_plot_scale(&stats, &mut scale, true);
         assert_eq!(scale, 3.0);
         // A flat window leaves the scale alone (and never divides by zero).
-        let stats = PlotStats { max: 0.0, min: 0.0, average: 0.0, rms: 0.0, duty_cycle: 0.0, frequency: 0.0 };
+        let stats = PlotStats {
+            max: 0.0,
+            min: 0.0,
+            average: 0.0,
+            rms: 0.0,
+            duty_cycle: 0.0,
+            frequency: 0.0,
+        };
         let mut scale = 5.0;
         calc_plot_scale(&stats, &mut scale, false);
         assert_eq!(scale, 5.0);
@@ -2390,7 +2447,10 @@ mod tests {
         let mut s = scope_with_plot();
         s.set_rect(0, 0, 64, 40, 0.0);
         fill_window(&mut s, -0.01, 0.01);
-        assert_eq!(s.scale[UNITS_V as usize], 0.5, "the fixture starts at the default");
+        assert_eq!(
+            s.scale[UNITS_V as usize], 0.5,
+            "the fixture starts at the default"
+        );
         s.scale[UNITS_V as usize] = 5.0; // as `capac.txt`'s o line asks for
         for _ in 0..8 {
             s.advance_auto_scale();
@@ -2515,7 +2575,12 @@ mod tests {
         // both over the last complete cycle (60 columns here).
         assert_close(st.rms, 1.0 / 2.0f64.sqrt(), 1e-3, "sine RMS");
         assert!(st.average.abs() < 1e-9, "sine average {}", st.average);
-        assert_close(st.frequency, 1.0 / (PERIOD as f64 * MAX_TS * 4.0), 0.02, "sine frequency");
+        assert_close(
+            st.frequency,
+            1.0 / (PERIOD as f64 * MAX_TS * 4.0),
+            0.02,
+            "sine frequency",
+        );
     }
 
     #[test]
@@ -2537,7 +2602,12 @@ mod tests {
         assert_close(st.average, -0.5, 1e-9, "average of a 25% square wave");
         assert_close(st.rms, 1.0, 1e-9, "rms of a ±1 square wave");
         // 80 columns of 20 µs is 1.6 ms, i.e. 625 Hz.
-        assert_close(st.frequency, 1.0 / (PERIOD as f64 * MAX_TS * 4.0), 1e-9, "frequency");
+        assert_close(
+            st.frequency,
+            1.0 / (PERIOD as f64 * MAX_TS * 4.0),
+            1e-9,
+            "frequency",
+        );
     }
 
     #[test]
@@ -2565,7 +2635,12 @@ mod tests {
         let st = s.stats(0, MAX_TS).expect("statistics");
         assert_close(st.max, 1.0, 1e-9, "max ignores the stale ring");
         assert_close(st.min, -1.0, 1e-9, "min ignores the stale ring");
-        assert_close(st.rms, 1.0 / 2.0f64.sqrt(), 1e-3, "rms ignores the stale ring");
+        assert_close(
+            st.rms,
+            1.0 / 2.0f64.sqrt(),
+            1e-3,
+            "rms ignores the stale ring",
+        );
     }
 
     #[test]
@@ -2992,7 +3067,10 @@ mod tests {
     fn a_spectrum_needs_a_ring_a_timebase_and_a_timestep() {
         let mut s = windowed_scope(4);
         assert!(s.spectrum(1, 5e-6).is_none(), "there is only one plot");
-        assert!(s.spectrum(0, 0.0).is_none(), "no timestep, no frequency axis");
+        assert!(
+            s.spectrum(0, 0.0).is_none(),
+            "no timestep, no frequency axis"
+        );
         assert!(s.spectrum(0, -1.0).is_none());
         s.set_speed(64, 0.0);
         s.speed = 0; // a scope that has never been given a timebase
@@ -3037,7 +3115,10 @@ mod tests {
         let last = 2.0 * std::f64::consts::PI * 179.0 / 180.0;
         assert_close(pts[358], last.cos(), 1e-12, "last x");
         assert_close(pts[359], last.sin(), 1e-12, "last y");
-        assert!(pts[358] < 1.0, "the trace stops one step short of a full turn");
+        assert!(
+            pts[358] < 1.0,
+            "the trace stops one step short of a full turn"
+        );
         // The volts range started at the constructor's 0.5 and had to double
         // once to cover a unit circle; the amps range already covered it.
         assert_eq!(s.xy_scales(), (1.0, 1.0));
@@ -3069,7 +3150,11 @@ mod tests {
         assert_eq!(s.xy_pair_count(), 5, "a height change keeps the samples");
 
         s.set_manual_scale(true, true);
-        assert_eq!(s.xy_pair_count(), 0, "entering manual scale clears the trace");
+        assert_eq!(
+            s.xy_pair_count(),
+            0,
+            "entering manual scale clears the trace"
+        );
 
         push(&mut s);
         s.set_plot_2d(false);
@@ -3162,7 +3247,10 @@ mod tests {
         // Visible plot 1 is now raw plot 2.
         s.set_plot_position(1, 25.0);
         assert_eq!(s.plots[2].man_v_position, 25);
-        assert_eq!(s.plots[1].man_v_position, V_POSITION_STEPS, "raw 1 keeps its own value");
+        assert_eq!(
+            s.plots[1].man_v_position, V_POSITION_STEPS,
+            "raw 1 keeps its own value"
+        );
     }
 
     #[test]
@@ -3253,7 +3341,10 @@ mod tests {
         s.plots[0].max_values.iter_mut().for_each(|v| *v = 0.5);
         s.scale[UNITS_V as usize] = 1.0;
         s.advance_auto_scale();
-        assert!(!s.show_negative, "a positive-only signal keeps zero at the bottom");
+        assert!(
+            !s.show_negative,
+            "a positive-only signal keeps zero at the bottom"
+        );
 
         s.plots[0].min_values.iter_mut().for_each(|v| *v = -0.5);
         s.advance_auto_scale();
@@ -3272,10 +3363,25 @@ mod tests {
     fn next_highest_scale_walks_the_one_two_five_ladder() {
         // The ladder is MIN_MAN_SCALE times the repeating 2, 2.5, 2 — i.e. a
         // decade per three rungs, with a 2 and a 5 inside each decade.
-        assert_close(next_highest_scale(1e-12), MIN_MAN_SCALE, 1e-9, "below the floor");
-        assert_close(next_highest_scale(1e-9), 2e-9, 1e-9, "the 0.1% nudge steps up");
+        assert_close(
+            next_highest_scale(1e-12),
+            MIN_MAN_SCALE,
+            1e-9,
+            "below the floor",
+        );
+        assert_close(
+            next_highest_scale(1e-9),
+            2e-9,
+            1e-9,
+            "the 0.1% nudge steps up",
+        );
         assert_close(next_highest_scale(0.11), 0.2, 1e-9, "between rungs");
-        assert_close(next_highest_scale(0.2), 0.5, 1e-9, "on a rung, also steps up");
+        assert_close(
+            next_highest_scale(0.2),
+            0.5,
+            1e-9,
+            "on a rung, also steps up",
+        );
         assert_close(next_highest_scale(0.0), MIN_MAN_SCALE, 1e-9, "no target");
         assert_close(next_highest_scale(-1.0), MIN_MAN_SCALE, 1e-9, "negative");
     }

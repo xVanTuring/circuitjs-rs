@@ -1,0 +1,19 @@
+// The on-board RGB LED of the ESP32-C3-DevKitM-1 (a WS2812 on GPIO8): the
+// Arduino core's LED_BUILTIN is that LED, so digitalWrite drives it through
+// RMT, and rgbLedWrite sets a colour.
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(LED_BUILTIN, HIGH);
+  Serial.println("on");
+  delay(200);
+  rgbLedWrite(RGB_BUILTIN, 10, 20, 30);
+  Serial.println("colour");
+  delay(200);
+  digitalWrite(LED_BUILTIN, LOW);
+  Serial.println("off");
+  delay(200);
+}

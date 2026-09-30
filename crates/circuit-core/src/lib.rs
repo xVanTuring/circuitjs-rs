@@ -21,6 +21,8 @@
 //! | [`matrix`] | dense MNA matrix with the original Crout LU factorisation |
 //! | [`elm`] | the [`elm::Elm`] trait and every element implementation |
 //! | [`i2c`] | the transaction-level I²C bus two wired elements talk over |
+//! | [`rv32`] | a 32-bit RISC-V hart (RV32IMC + Zicsr, machine mode) for the ESP32-C3 |
+//! | [`esp32c3`] | the ESP32-C3 chip: memory map, flash and MMU, ROM functions, peripherals |
 //! | [`sim`] | node analysis, matrix stamping, the time-stepping loop |
 //! | [`parse`] | the CircuitJS1 text format (`.txt` save files, `cct=` URLs) |
 //! | [`models`] | named diode/transistor/logic/subcircuit model registries |
@@ -37,20 +39,23 @@ pub mod color;
 pub mod draw;
 pub mod editor;
 pub mod elm;
+pub mod esp32c3;
 pub mod expr;
 pub mod geom;
 pub mod i2c;
 pub mod matrix;
 pub mod models;
 pub mod parse;
+pub mod pin_device;
 pub mod pin_trace;
 pub mod rng;
+pub mod rv32;
 pub mod scope;
 pub mod sim;
 pub mod units;
 
 pub use color::Color;
-pub use elm::{Elm, ElmKind, EditInfo};
+pub use elm::{EditInfo, Elm, ElmKind};
 pub use geom::{Point, Rect};
 pub use rng::Rng;
 pub use sim::{Simulator, State, RC_NO_CENTER, RC_RETAIN, RC_SUBCIRCUITS};

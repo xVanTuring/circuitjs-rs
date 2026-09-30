@@ -1,0 +1,30 @@
+// An A4988 driving a bipolar stepper motor, STEP on D2 and DIR on D3, with
+// MS1..MS3 left to the board's pull-downs (full steps).
+//
+// Everything happens in setup(): 200 steps with DIR high at 2000 steps a
+// second (one turn clockwise), a pause, then 50 steps back. Each STEP pulse
+// is 250 us high, so at the example boards' cycle counts several whole
+// pulses fit inside one timestep.
+const int STEP = 2;
+const int DIR = 3;
+
+void pulses(int n) {
+  for (int i = 0; i < n; i++) {
+    digitalWrite(STEP, HIGH);
+    delayMicroseconds(250);
+    digitalWrite(STEP, LOW);
+    delayMicroseconds(250);
+  }
+}
+
+void setup() {
+  pinMode(STEP, OUTPUT);
+  pinMode(DIR, OUTPUT);
+  digitalWrite(DIR, HIGH);
+  pulses(200);
+  delay(100);
+  digitalWrite(DIR, LOW);
+  pulses(50);
+}
+
+void loop() {}

@@ -10,9 +10,7 @@ use crate::elm::logic::{GateElm, GateKind, InverterElm};
 use crate::elm::measure::ProbeElm;
 use crate::elm::passive::{CapacitorElm, InductorElm, PolarCapacitorElm, ResistorElm};
 use crate::elm::routing::{BoxElm, GroundElm, LabeledNodeElm, TextElm, WireElm};
-use crate::elm::semiconductor::{
-    DiodeElm, LedElm, MosfetElm, TransistorElm, ZenerElm,
-};
+use crate::elm::semiconductor::{DiodeElm, LedElm, MosfetElm, TransistorElm, ZenerElm};
 use crate::elm::sources::{
     ClockElm, CurrentElm, RailElm, VarRailElm, VoltageElm, WF_AC, WF_DC, WF_NOISE, WF_SQUARE,
 };
@@ -52,10 +50,13 @@ pub fn create_ce(
     try_family!(crate::elm::analog::create_ce);
     try_family!(crate::elm::digital::create_ce);
     try_family!(crate::elm::arduino::create_ce);
+    try_family!(crate::elm::esp32c3::create_ce);
     try_family!(crate::elm::display::create_ce);
     try_family!(crate::elm::leds::create_ce);
     try_family!(crate::elm::shift::create_ce);
     try_family!(crate::elm::servo::create_ce);
+    try_family!(crate::elm::stepper::create_ce);
+    try_family!(crate::elm::sensors::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -79,21 +80,11 @@ pub fn create_ce(
         207 => Box::new(LabeledNodeElm::undump(x1, y1, x2, y2, f, toks)?),
         172 => Box::new(VarRailElm::undump(x1, y1, x2, y2, f, toks)?),
         x if x == 'd' as i32 => Box::new(DiodeElm::undump(
-            x1,
-            y1,
-            x2,
-            y2,
-            f,
-            toks,
-            models,
-            "default",
-            false,
+            x1, y1, x2, y2, f, toks, models, "default", false,
         )?),
         x if x == 'z' as i32 => Box::new(ZenerElm::undump(x1, y1, x2, y2, f, toks, models)?),
         162 => Box::new(LedElm::undump(x1, y1, x2, y2, f, toks, models)?),
-        x if x == 't' as i32 => Box::new(TransistorElm::undump(
-            x1, y1, x2, y2, f, toks, models,
-        )?),
+        x if x == 't' as i32 => Box::new(TransistorElm::undump(x1, y1, x2, y2, f, toks, models)?),
         x if x == 'f' as i32 => {
             let dm = models.get_default_diode();
             Box::new(MosfetElm::undump(x1, y1, x2, y2, f, toks, &dm))
@@ -135,10 +126,13 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::analog::construct_element);
     try_family!(crate::elm::digital::construct_element);
     try_family!(crate::elm::arduino::construct_element);
+    try_family!(crate::elm::esp32c3::construct_element);
     try_family!(crate::elm::display::construct_element);
     try_family!(crate::elm::leds::construct_element);
     try_family!(crate::elm::shift::construct_element);
     try_family!(crate::elm::servo::construct_element);
+    try_family!(crate::elm::stepper::construct_element);
+    try_family!(crate::elm::sensors::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -204,16 +198,22 @@ pub fn is_ported(tint: i32) -> bool {
     if crate::elm::analog::is_ported(tint)
         || crate::elm::digital::is_ported(tint)
         || crate::elm::arduino::is_ported(tint)
+        || crate::elm::esp32c3::is_ported(tint)
         || crate::elm::display::is_ported(tint)
         || crate::elm::leds::is_ported(tint)
         || crate::elm::shift::is_ported(tint)
         || crate::elm::servo::is_ported(tint)
+        || crate::elm::stepper::is_ported(tint)
+        || crate::elm::sensors::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
         return true;
     }
-    if matches!(tint, 209 | 207 | 172 | 162 | 150 | 151 | 152 | 153 | 154 | 416) {
+    if matches!(
+        tint,
+        209 | 207 | 172 | 162 | 150 | 151 | 152 | 153 | 154 | 416
+    ) {
         return true;
     }
     matches!(tint,
@@ -239,10 +239,13 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     if let Some(k) = crate::elm::analog::kind_for_type(tint)
         .or_else(|| crate::elm::digital::kind_for_type(tint))
         .or_else(|| crate::elm::arduino::kind_for_type(tint))
+        .or_else(|| crate::elm::esp32c3::kind_for_type(tint))
         .or_else(|| crate::elm::display::kind_for_type(tint))
         .or_else(|| crate::elm::leds::kind_for_type(tint))
         .or_else(|| crate::elm::shift::kind_for_type(tint))
         .or_else(|| crate::elm::servo::kind_for_type(tint))
+        .or_else(|| crate::elm::stepper::kind_for_type(tint))
+        .or_else(|| crate::elm::sensors::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {

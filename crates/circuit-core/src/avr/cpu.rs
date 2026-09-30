@@ -61,7 +61,9 @@ impl Avr {
     }
 
     /// SUB/SBC/SUBI/SBCI (store, `dst = Some`), CP/CPI/CPSE-style compare and
-    /// CPC (`dst = None`); `z_chain` selects CPC's "Z only ever clears" rule.
+    /// CPC (`dst = None`); `z_chain` selects the "Z only ever clears" rule of
+    /// the three that carry a borrow in — SBC, SBCI and CPC — so a multi-byte
+    /// subtraction or compare ends with Z set only if every byte was zero.
     fn alu_sub(&mut self, dst: Option<usize>, a: u8, b: u8, c_in: u8, z_chain: bool) {
         let sub = b as u16 + c_in as u16;
         let res = (a as u16).wrapping_sub(sub) as u8;
@@ -76,11 +78,7 @@ impl Avr {
         } else {
             res == 0
         };
-        let c = if z_chain && b as u16 + c_in as u16 == a as u16 && c_in == 0 {
-            prev & F_C != 0 // equal operands leave the borrow chain alone
-        } else {
-            sub > a as u16
-        };
+        let c = sub > a as u16;
         self.data[SREG] = (prev & (F_T | F_I))
             | if z { F_Z } else { 0 }
             | if res & 0x80 != 0 { F_N } else { 0 }
@@ -103,11 +101,12 @@ impl Avr {
     }
 
     /// Shared flag write for the shifts and rotates: C/Z/N/V/S from the
-    /// result and the outgoing bit.
+    /// result and the outgoing bit. H is left alone (DOC0856 for LSR, ROR
+    /// and ASR: "- - - ⇔ ⇔ ⇔ ⇔ ⇔").
     fn flags_shift(&mut self, res: u8, c_out: u8) {
         let n = res >> 7;
         let v = (c_out ^ n) & 1;
-        self.data[SREG] = (self.data[SREG] & (F_T | F_I))
+        self.data[SREG] = (self.data[SREG] & (F_T | F_I | F_H))
             | if res == 0 { F_Z } else { 0 }
             | if res & 0x80 != 0 { F_N } else { 0 }
             | (v << 3)
@@ -250,9 +249,9 @@ impl Avr {
             1
         } else if (op & 0xfe0f) == 0x940f {
             /* ROL  1001 010d dddd 1111 — must be matched before CALL: its
-               low bits are a subset of CALL's `...111k` shape, and avr-gcc
-               never emits a CALL whose k15/k16 bits would mimic ROL (the
-               addresses do not exist on a 328P). */
+            low bits are a subset of CALL's `...111k` shape, and avr-gcc
+            never emits a CALL whose k15/k16 bits would mimic ROL (the
+            addresses do not exist on a 328P). */
             let a = self.reg(d);
             let c_in = u8::from(self.flag(F_C));
             let res = (a << 1) | c_in;
@@ -307,7 +306,7 @@ impl Avr {
             let res = a.wrapping_sub(1);
             self.set_reg(d, res);
             let s = self.data[SREG];
-            self.data[SREG] = (s & (F_C | F_T | F_I))
+            self.data[SREG] = (s & (F_C | F_T | F_I | F_H))
                 | if res == 0 { F_Z } else { 0 }
                 | if res & 0x80 != 0 { F_N } else { 0 }
                 | if a == 0x80 { F_V } else { 0 };
@@ -394,12 +393,12 @@ impl Avr {
             self.set_reg(d, v);
             1
         } else if (op & 0xfe0f) == 0x9403 {
-            /* INC  1001 010d dddd 0011 (carry untouched) */
+            /* INC  1001 010d dddd 0011 (carry and half carry untouched) */
             let a = self.reg(d);
             let res = a.wrapping_add(1);
             self.set_reg(d, res);
             let s = self.data[SREG];
-            self.data[SREG] = (s & (F_C | F_T | F_I))
+            self.data[SREG] = (s & (F_C | F_T | F_I | F_H))
                 | if res == 0 { F_Z } else { 0 }
                 | if res & 0x80 != 0 { F_N } else { 0 }
                 | if a == 0x7F { F_V } else { 0 };
@@ -413,15 +412,15 @@ impl Avr {
             3
         } else if matches!(op & 0xfe0f, 0x9204..=0x9207) {
             /* XCH / LAS / LAC / LAT (atomic read-modify-write at Z; a single
-               core cannot interleave, so plain RMW implements them exactly) */
+            core cannot interleave, so plain RMW implements them exactly) */
             let z = self.reg16(30) as usize;
             let v = self.load(z);
             let rr = self.reg(d);
             let wrote = match op & 0xfe0f {
-                0x9204 => rr,          // XCH
-                0x9205 => v | rr,      // LAS
-                0x9206 => v & !rr,     // LAC
-                _ => v ^ rr,           // LAT
+                0x9204 => rr,      // XCH
+                0x9205 => v | rr,  // LAS
+                0x9206 => v & !rr, // LAC
+                _ => v ^ rr,       // LAT
             };
             self.write_data(z, wrote);
             self.set_reg(d, v);
@@ -567,7 +566,11 @@ impl Avr {
                 | if res & 0x80 != 0 { F_N } else { 0 }
                 | if res == 0x80 { F_V } else { 0 }
                 | if res != 0 { F_C } else { 0 }
-                | if ((res >> 3) | (a >> 3)) & 1 != 0 { F_H } else { 0 };
+                | if ((res >> 3) | (a >> 3)) & 1 != 0 {
+                    F_H
+                } else {
+                    0
+                };
             self.fix_s();
             2
         } else if op == 0x0000 {
@@ -634,13 +637,13 @@ impl Avr {
             /* SBC  0000 10rd dddd rrrr */
             let (a, b) = (self.reg(d), self.reg(r));
             let c = u8::from(self.flag(F_C));
-            self.alu_sub(Some(d), a, b, c, false);
+            self.alu_sub(Some(d), a, b, c, true);
             1
         } else if (op & 0xf000) == 0x4000 {
             /* SBCI 0100 KKKK dddd KKKK */
             let (a, b) = (self.reg(dd), k8);
             let c = u8::from(self.flag(F_C));
-            self.alu_sub(Some(dd), a, b, c, false);
+            self.alu_sub(Some(dd), a, b, c, true);
             1
         } else if (op & 0xff00) == 0x9a00 {
             /* SBI  1001 1010 AAAA Abbb */
@@ -777,7 +780,7 @@ impl Avr {
             1
         } else {
             /* Undefined on the ATmega328P (including erased flash 0xFFFF):
-               the hardware executes it as a nop. */
+            the hardware executes it as a nop. */
             1
         };
 
@@ -848,14 +851,79 @@ mod tests {
     }
 
     #[test]
+    fn sbc_and_sbci_only_ever_clear_z_like_cpc() {
+        // DOC0856 for SBC and SBCI: "Z: Previous value remains unchanged when
+        // the result is zero; cleared otherwise", so a multi-byte subtraction
+        // ends with Z set only if every byte came out zero. The first version
+        // set Z from the last byte alone, and avr-gcc's float multiply tests
+        // the exponent that way (`subi r25, 0x7f` / `sbci r21, 0` / `breq`):
+        // 4.0 * 1.0 skipped normalisation and came out 6.0.
+        const SUB: u16 = 0x1800;
+        const SBC: u16 = 0x0800;
+        let sbci =
+            |rd: u16, k: u16| 0x4000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
+        // 0x0100 - 0x0001 = 0x00FF: the high byte is zero, the result is not.
+        let cases: [(&str, [u16; 6]); 2] = [
+            (
+                "SUB/SBC",
+                [
+                    ldi(16, 0x00),
+                    ldi(17, 0x01),
+                    ldi(18, 0x01),
+                    ldi(19, 0x00),
+                    rr(SUB, 16, 18),
+                    rr(SBC, 17, 19),
+                ],
+            ),
+            (
+                "SUBI/SBCI",
+                [ldi(16, 0x00), ldi(17, 0x01), subi(16, 1), sbci(17, 0), 0, 0],
+            ),
+        ];
+        for (name, words) in cases {
+            let mut avr = prog(&words);
+            avr.run(words.len() as u64);
+            assert_eq!(avr.reg16(16), 0x00FF, "{name}");
+            assert!(!avr.flag(F_Z), "{name}: 0x00FF is not zero");
+            assert!(!avr.flag(F_C), "{name}: no borrow out of the high byte");
+        }
+        // 0x0101 - 0x0101: both bytes zero, and Z stays set.
+        let mut avr = prog(&[ldi(16, 0x01), ldi(17, 0x01), subi(16, 1), sbci(17, 1)]);
+        avr.run(4);
+        assert_eq!(avr.reg16(16), 0);
+        assert!(avr.flag(F_Z));
+    }
+
+    #[test]
+    fn shifts_inc_and_dec_leave_h_alone() {
+        // DOC0856: LSR, ROR and ASR are "- - - ⇔ ⇔ ⇔ ⇔ ⇔", INC and DEC
+        // "- - - ⇔ ⇔ ⇔ ⇔ -": none of them touches H. The first version cleared
+        // it.
+        for (name, op) in [
+            ("LSR", LSR),
+            ("ROR", ROR),
+            ("ASR", ASR),
+            ("INC", INC),
+            ("DEC", DEC),
+        ] {
+            let mut avr = prog(&[ldi(16, 0x42), rd(op, 16)]);
+            avr.data[SREG] = F_H;
+            avr.run(2);
+            assert!(avr.flag(F_H), "{name}");
+        }
+    }
+
+    #[test]
     fn logic_ops_clear_v_and_leave_c_and_h_alone() {
         // DOC0856 for AND, ANDI, OR, ORI and EOR: "I T H S V N Z C" is
         // "- - - ⇔ 0 ⇔ ⇔ -" — V is cleared, S = N, and C and H are untouched.
         // Every result below has an odd number of bits set, which the first
         // version wrongly put into V; and it cleared C.
         const AND: u16 = 0x2000;
-        let andi = |rd: u16, k: u16| 0x7000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
-        let ori = |rd: u16, k: u16| 0x6000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
+        let andi =
+            |rd: u16, k: u16| 0x7000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
+        let ori =
+            |rd: u16, k: u16| 0x6000 | ((k & 0xF0) << 4) | (((rd - 16) & 0xF) << 4) | (k & 0x0F);
         let cases: [(&str, [u16; 3], u8); 5] = [
             ("AND", [ldi(16, 0xF1), ldi(17, 0x8F), rr(AND, 16, 17)], 0x81),
             ("ANDI", [ldi(16, 0xF1), andi(16, 0x8F), 0], 0x81),
@@ -1113,12 +1181,7 @@ mod tests {
 
     #[test]
     fn push_pop_round_trip() {
-        let mut avr = prog(&[
-            ldi(16, 0x5A),
-            rd(PUSH, 16),
-            ldi(16, 0),
-            rd(POP, 17),
-        ]);
+        let mut avr = prog(&[ldi(16, 0x5A), rd(PUSH, 16), ldi(16, 0), rd(POP, 17)]);
         avr.run(1 + 2 + 1 + 2);
         assert_eq!(avr.reg(17), 0x5A);
         assert_eq!(avr.reg(16), 0);
@@ -1137,7 +1200,13 @@ mod tests {
     #[test]
     fn branches_take_and_fall_through() {
         // OR r16, r16 with r16 = 0 sets Z; BREQ +1 skips one word.
-        let mut avr = prog(&[ldi(16, 0), rr(OR, 16, 16), brbs(Z_FLAG, 1), ldi(17, 9), ldi(17, 5)]);
+        let mut avr = prog(&[
+            ldi(16, 0),
+            rr(OR, 16, 16),
+            brbs(Z_FLAG, 1),
+            ldi(17, 9),
+            ldi(17, 5),
+        ]);
         avr.run(1 + 1); // ldi, or
         assert!(avr.flag(F_Z));
         let c = avr.run(2);
@@ -1157,9 +1226,14 @@ mod tests {
     #[test]
     fn branch_offsets_sign_extend() {
         // BREQ -1 at word 1 spins forever once Z is set.
-        let mut avr = prog(&[0x2C00 /* mov r0,r0 doesn't set flags */, ldi(16, 0), rr(OR, 16, 16), brbs(Z_FLAG, -1)]);
+        let mut avr = prog(&[
+            0x2C00, /* mov r0,r0 doesn't set flags */
+            ldi(16, 0),
+            rr(OR, 16, 16),
+            brbs(Z_FLAG, -1),
+        ]);
         avr.run(3); // ldi16? wait word0 is mov; run to word 2
-        // word0 mov(1), word1 ldi(1), word2 or(1) -> Z set, pc = 3.
+                    // word0 mov(1), word1 ldi(1), word2 or(1) -> Z set, pc = 3.
         assert_eq!(avr.pc, 3);
         avr.run(2); // taken
         assert_eq!(avr.pc, 3, "breq -1 loops onto itself");

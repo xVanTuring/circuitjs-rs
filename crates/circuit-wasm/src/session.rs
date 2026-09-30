@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use circuit_core::draw::{DisplayList, TextMetrics};
-use circuit_core::editor::{self, Editor, MouseMode, View};
+use circuit_core::editor::{self, Editor, Handles, MouseMode, View};
 use circuit_core::elm::registry;
 use circuit_core::elm::EditWidget;
 use circuit_core::geom::Rect;
@@ -34,8 +34,16 @@ pub enum Gesture {
     AddElm(usize),
     /// Moving the selection.
     DragSelected,
-    /// Moving one post of one element.
-    DragPost(usize, usize),
+    /// Resizing one element by one of its two handles (0 = `(x, y)`, 1 =
+    /// `(x2, y2)`). `press` is the grid point the press snapped to and `start`
+    /// where the handle was then: the handle goes to `start` plus the
+    /// pointer's snapped travel since `press`.
+    DragHandle {
+        elm: usize,
+        handle: usize,
+        press: (i32, i32),
+        start: (i32, i32),
+    },
     /// Rubber-band selecting from a fixed origin, in circuit coordinates.
     Select { origin: (i32, i32) },
     /// Moving every post on one grid row, identified by its y.
@@ -76,9 +84,7 @@ pub struct ScrollTable {
 const PIXELS_PER_ROW: f64 = 100.0;
 
 /// `ScrollValuePopup.e12`, kept in the order the original listed it.
-const E12: [f64; 12] = [
-    1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2,
-];
+const E12: [f64; 12] = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
 
 impl ScrollTable {
     /// Decades of the ladder for a part, as `ScrollValuePopup.setupValues`
@@ -97,7 +103,12 @@ impl ScrollTable {
     }
 
     /// Build the ladder and place `current_value` in it.
-    pub fn new(minpow: i32, maxpow: i32, current_value: f64, matches: impl Fn(f64, f64) -> bool) -> ScrollTable {
+    pub fn new(
+        minpow: i32,
+        maxpow: i32,
+        current_value: f64,
+        matches: impl Fn(f64, f64) -> bool,
+    ) -> ScrollTable {
         let mut values = Vec::new();
         for i in minpow..=maxpow {
             // Every decade runs the full E12 series except the last, which is
@@ -178,6 +189,17 @@ impl ScrollTable {
         self.current
     }
 }
+
+/// How long one animation frame may spend simulating, in milliseconds.
+///
+/// The steps `iteration_budget` asks for are computed up front; on a machine
+/// that cannot keep up (a high speed setting, a board running firmware) they
+/// take longer than the frame they stand for, the next frame asks for even
+/// more, and the page stops responding. Past this limit the frame drops the
+/// rest of its steps and the simulation runs slower than asked instead. The
+/// original's limit was 500 ms (`runCircuit`); 100 ms keeps the page redrawing
+/// about ten times a second while overloaded — see `docs/DEVIATIONS.md`.
+pub const FRAME_TIME_LIMIT_MS: f64 = 100.0;
 
 /// Number of outer iterations a frame that took `elapsed_ms` should run.
 ///
@@ -286,6 +308,7 @@ impl Session {
         self.editor.redo_stack.clear();
         self.editor.mouse_elm = None;
         self.editor.mouse_post = None;
+        self.editor.mouse_handle = None;
         self.editor.drag_elm = None;
         self.editor.drag_from = None;
         self.editor.selected_area = None;
@@ -351,6 +374,12 @@ impl Session {
     /// or not: they say how fast a frame's worth of current should be animated,
     /// and the original updated both in `paint`, outside its `simRunning` test.
     pub fn run(&mut self, elapsed_ms: f64) {
+        self.run_frame(elapsed_ms, &mut || 0.0);
+    }
+
+    /// `run` for the animation loop: `now` is a millisecond clock, and the
+    /// frame stops early once it has spent `FRAME_TIME_LIMIT_MS` simulating.
+    pub fn run_frame(&mut self, elapsed_ms: f64, now: &mut dyn FnMut() -> f64) {
         self.advance_analysis();
         let running = self.sim.sim_running;
         self.sim.st.update_display_multipliers(running, elapsed_ms);
@@ -358,7 +387,9 @@ impl Session {
             return;
         }
         let iters = iteration_budget(elapsed_ms, self.sim.st.iter_count());
-        self.sim.run_circuit(iters);
+        let start = now();
+        self.sim
+            .run_circuit_until(iters, &mut || now() - start >= FRAME_TIME_LIMIT_MS);
     }
 
     pub fn set_running(&mut self, r: bool) {
@@ -441,15 +472,47 @@ impl Session {
             Gesture::AddElm(i) => Some(i),
             _ => None,
         };
+        let handles = self.handles();
         self.dl = editor::render(
             &mut self.sim,
             &settings,
             mouse,
             rubber_band,
             pending,
+            handles,
             metrics,
         );
         self.dl.ops().to_vec()
+    }
+
+    /// Which endpoint markers the frame shows. `CirSim.paint` chose them by
+    /// `tempMouseMode`: the gesture in progress, or the configured mode when
+    /// the button is up.
+    fn handles(&self) -> Handles {
+        let hovered = self
+            .editor
+            .mouse_elm
+            .map(|elm| (elm, self.editor.mouse_handle));
+        match self.gesture {
+            Gesture::DragHandle { elm, handle, .. } => Handles::Endpoints {
+                active: Some((elm, Some(handle))),
+            },
+            Gesture::DragSelected | Gesture::DragRow(_) | Gesture::DragColumn(_) => {
+                Handles::Endpoints { active: None }
+            }
+            Gesture::AddElm(_) | Gesture::Pan => Handles::None,
+            Gesture::Select { .. } | Gesture::None => match self.editor.mode {
+                MouseMode::Select => match hovered {
+                    Some((elm, grabbed)) => Handles::Hover { elm, grabbed },
+                    None => Handles::None,
+                },
+                MouseMode::DragPost => Handles::Endpoints { active: hovered },
+                MouseMode::DragSelected | MouseMode::DragRow | MouseMode::DragColumn => {
+                    Handles::Endpoints { active: None }
+                }
+                _ => Handles::None,
+            },
+        }
     }
 
     /// The string table of the last frame, unit-separator joined.
@@ -643,6 +706,7 @@ impl Session {
     fn after_history_change(&mut self) {
         self.editor.mouse_elm = None;
         self.editor.mouse_post = None;
+        self.editor.mouse_handle = None;
         self.editor.drag_elm = None;
         self.editor.drag_from = None;
         self.editor.selected_area = None;
@@ -691,6 +755,15 @@ impl Session {
     pub fn upload_firmware_hex(&mut self, i: usize, hex: &str) -> Result<(), String> {
         match self.sim.get_elm_mut(i) {
             Some(e) => e.load_firmware_hex(hex),
+            None => Err("no such element".to_string()),
+        }
+    }
+
+    /// Load a binary firmware image (an ESP32-C3 `.bin`: the merged flash or
+    /// the application alone) into the element at `i`.
+    pub fn upload_firmware_bin(&mut self, i: usize, bytes: &[u8]) -> Result<(), String> {
+        match self.sim.get_elm_mut(i) {
+            Some(e) => e.load_firmware_bin(bytes),
             None => Err("no such element".to_string()),
         }
     }
@@ -1030,9 +1103,7 @@ impl Session {
     /// transform, and changing in or out of X-Y mode resets the graph — which is
     /// what empties the X-Y ring.
     pub fn set_scope_display(&mut self, i: usize, mode: &str) {
-        use circuit_core::scope::{
-            FLAG_LOG_SPECTRUM, FLAG_PLOT2D, FLAG_PLOT_XY, FLAG_SHOW_FFT,
-        };
+        use circuit_core::scope::{FLAG_LOG_SPECTRUM, FLAG_PLOT2D, FLAG_PLOT_XY, FLAG_SHOW_FFT};
         let Some(s) = self.sim.scopes.get_mut(i) else {
             return;
         };
@@ -1249,6 +1320,37 @@ r 32 32 0 32 0 1000
     }
 
     #[test]
+    fn a_frame_that_runs_out_of_time_drops_the_rest_of_its_steps() {
+        let mut s = session(DIVIDER);
+        s.set_running(true);
+        // A 100 ms frame at full speed asks for thousands of steps. A clock
+        // that moves 1 ms per look runs out after FRAME_TIME_LIMIT_MS looks.
+        let mut now = 0.0;
+        s.run_frame(100.0, &mut || {
+            now += 1.0;
+            now
+        });
+        let limit = FRAME_TIME_LIMIT_MS as u64;
+        assert!(
+            (limit - 1..=limit + 1).contains(&s.steps()),
+            "stopped after about {limit} steps, took {}",
+            s.steps()
+        );
+    }
+
+    #[test]
+    fn a_frame_with_time_to_spare_takes_every_step_it_asked_for() {
+        let mut limited = session(DIVIDER);
+        let mut free = session(DIVIDER);
+        limited.set_running(true);
+        free.set_running(true);
+        limited.run_frame(16.0, &mut || 0.0);
+        free.run(16.0);
+        assert!(free.steps() > 1);
+        assert_eq!(limited.steps(), free.steps());
+    }
+
+    #[test]
     fn the_dots_advance_at_a_visible_rate_each_frame() {
         // Regression: the current multiplier used to sit at 1 for ever, so the
         // dots advanced by `current` units per frame. At the divider's few
@@ -1283,7 +1385,10 @@ r 32 32 0 32 0 1000
             s.render(&mut metrics);
         }
         let total = phase(&s) - first;
-        assert!(total > 2.5, "twenty frames must move the dots visibly, got {total}");
+        assert!(
+            total > 2.5,
+            "twenty frames must move the dots visibly, got {total}"
+        );
     }
 
     #[test]
@@ -1352,11 +1457,23 @@ r 32 32 0 32 0 1000
         assert_eq!(values[11], 8.2);
         assert_eq!(values[12], 10.0);
         assert_eq!(*values.last().unwrap(), 1e6);
-        assert_eq!(table.current(), 36, "1 kΩ is the first row of the kΩ decade");
+        assert_eq!(
+            table.current(),
+            36,
+            "1 kΩ is the first row of the kΩ decade"
+        );
 
         // Capacitors are in picofarads, inductors in microhenries.
-        assert_eq!(ScrollTable::new(-11, -3, 1e-6, |a, b| a == b).values().len(), 8 * 12 + 1);
-        assert_eq!(ScrollTable::new(-6, 0, 1e-3, |a, b| a == b).values().len(), 6 * 12 + 1);
+        assert_eq!(
+            ScrollTable::new(-11, -3, 1e-6, |a, b| a == b)
+                .values()
+                .len(),
+            8 * 12 + 1
+        );
+        assert_eq!(
+            ScrollTable::new(-6, 0, 1e-3, |a, b| a == b).values().len(),
+            6 * 12 + 1
+        );
 
         // 4.7 kΩ is the ninth row of the kΩ decade, so it is found, not
         // inserted.
@@ -1408,12 +1525,10 @@ r 32 32 0 32 0 1000
         // A narrower strip shrinks the ring to match.
         s.set_scope_layout(0, 10, 20, 100, 120);
         assert_eq!(s.sim.scopes[0].scope_point_count, 128);
-        assert!(
-            s.sim.scopes[0]
-                .plots
-                .iter()
-                .all(|p| p.min_values.len() == 128 && p.max_values.len() == 128)
-        );
+        assert!(s.sim.scopes[0]
+            .plots
+            .iter()
+            .all(|p| p.min_values.len() == 128 && p.max_values.len() == 128));
         // Out-of-range indices are ignored, not panics.
         s.set_scope_layout(3, 0, 0, 10, 10);
     }
@@ -1527,7 +1642,10 @@ r 32 32 0 32 0 1000
         s.set_scope_plot_scale(0, 1, 0.25);
         assert_eq!(s.sim.scopes[0].plots[1].man_scale, 0.25);
         assert!(s.sim.scopes[0].plots[1].man_scale_set);
-        assert_eq!(s.sim.scopes[0].plots[0].man_scale, 1.0, "plot 0 is untouched");
+        assert_eq!(
+            s.sim.scopes[0].plots[0].man_scale, 1.0,
+            "plot 0 is untouched"
+        );
 
         s.set_scope_plot_position(0, 0, -30.0);
         assert_eq!(s.sim.scopes[0].plots[0].man_v_position, -30);
@@ -1590,12 +1708,17 @@ r 32 32 0 32 0 1000
         // are compared numerically because the divisions do not land on words.
         assert_eq!(json_field(&info, "count"), 32.0);
         assert!((json_field(&info, "binHz") - 781.25).abs() < 1e-9, "{info}");
-        assert!((json_field(&info, "nyquistHz") - 25000.0).abs() < 1e-6, "{info}");
+        assert!(
+            (json_field(&info, "nyquistHz") - 25000.0).abs() < 1e-6,
+            "{info}"
+        );
         assert_eq!(json_field(&info, "units"), 0.0);
         assert_eq!(json_field(&info, "scale"), 0.5);
         let bins = s.scope_spectrum(0, 0);
         assert_eq!(bins.len(), 32);
-        let peak = (0..bins.len()).max_by(|a, b| bins[*a].partial_cmp(&bins[*b]).unwrap()).unwrap();
+        let peak = (0..bins.len())
+            .max_by(|a, b| bins[*a].partial_cmp(&bins[*b]).unwrap())
+            .unwrap();
         assert_eq!(peak, 4, "the 3125 Hz tone is bin 4");
         assert!((peak as f64 * 781.25 - 3125.0).abs() < 1e-9);
         assert!((bins[peak] - 0.5).abs() < 1e-9, "half the amplitude at +f");
@@ -1620,7 +1743,14 @@ r 32 32 0 32 0 1000
         assert!((s.scope_time_at(0, 0.0) - -64.0 * 2e-5).abs() < 1e-15);
 
         let grid = s.scope_grid_info(0);
-        for key in ["\"mid\"", "\"max\"", "\"mult\"", "\"offset\"", "\"width\":64", "\"height\":41"] {
+        for key in [
+            "\"mid\"",
+            "\"max\"",
+            "\"mult\"",
+            "\"offset\"",
+            "\"width\":64",
+            "\"height\":41",
+        ] {
             assert!(grid.contains(key), "missing {key} in {grid}");
         }
 
@@ -1676,7 +1806,10 @@ o 0 4 0 4096 0.5 1 0 2 0 3
             json_field(&s.scope_xy_info(0), "scaleY"),
         );
         for p in s.scope_xy_data(0).chunks(2) {
-            assert!(p[0].abs() <= scale_x && p[1].abs() <= scale_y, "point {p:?}");
+            assert!(
+                p[0].abs() <= scale_x && p[1].abs() <= scale_y,
+                "point {p:?}"
+            );
         }
 
         // Leaving 2D mode clears it and stops the feed.
@@ -1799,6 +1932,39 @@ p 48 32 48 48 1 0 0
         let mut plain = session(DIVIDER);
         assert_eq!(plain.take_arduino_serial(0), None);
         assert_eq!(plain.eeprom_hex(0), None);
+    }
+
+    /// `blink_serial.ino` built for the ESP32-C3 (see circuit-core's
+    /// `tests/esp32c3.rs` for how): prints a greeting, then blinks GPIO8.
+    const ESP32C3_BLINK: &[u8] =
+        include_bytes!("../../circuit-core/tests/fixtures/esp32c3/blink_serial.bin");
+
+    #[test]
+    fn an_esp32c3_takes_a_bin_upload_and_prints_to_the_host() {
+        // An empty board at half a millisecond of firmware per step.
+        let mut s = session("231 0 0 144 256 0 80000 -\n");
+        s.set_running(true);
+        let i = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::Esp32c3DevKit)
+            .expect("the board");
+        assert_eq!(s.firmware_info(i), None, "nothing loaded yet");
+
+        assert!(s.upload_firmware_bin(i, b"not an image").is_err());
+        assert_eq!(s.upload_firmware_bin(i, ESP32C3_BLINK), Ok(()));
+        assert!(s.firmware_info(i).is_some());
+        // The Uno's upload path refuses a board that takes binaries.
+        assert!(s.upload_firmware_hex(i, ":00000001FF\n").is_err());
+
+        let mut text = String::new();
+        for _ in 0..400 {
+            s.run(20.0);
+            text.push_str(&s.take_arduino_serial(i).expect("a console"));
+            if text.contains('\n') {
+                break;
+            }
+        }
+        assert!(text.starts_with("hello from esp32-c3\r\n"), "{text:?}");
+        assert!(s.upload_firmware_bin(9999, ESP32C3_BLINK).is_err());
     }
 
     #[test]

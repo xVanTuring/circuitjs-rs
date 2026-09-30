@@ -235,3 +235,172 @@ fn a_sketch_fills_a_chain_of_two_whatever_order_the_parts_are_in() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 74HC165
+// ---------------------------------------------------------------------------
+
+/// A labelled net on a post at `p`, drawn out to the left or the right.
+fn net_left(p: (i32, i32), name: &str) -> String {
+    format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 - 16, p.1)
+}
+fn net_right(p: (i32, i32), name: &str) -> String {
+    format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 + 16, p.1)
+}
+
+/// The nets that give a chip at `(x, top)` the parallel inputs of `byte`
+/// (D0..D7 down its left edge) from nets HI and LO.
+fn parallel_inputs(x: i32, top: i32, byte: u8) -> Vec<String> {
+    (0..8)
+        .map(|i| {
+            let level = if byte & (1 << i) != 0 { "HI" } else { "LO" };
+            net_left((x, top + 16 * i), level)
+        })
+        .collect()
+}
+
+/// A 5 V rail on net HI and ground on net LO, out of everyone's way.
+fn hi_and_lo() -> Vec<String> {
+    vec![
+        "R 400 400 440 400 0 0 40 5 0 0 0.5".to_string(),
+        net_left((400, 400), "HI"),
+        gnd((400, 440)),
+        net_left((400, 440), "LO"),
+    ]
+}
+
+/// A 74HC165 at (0, 0) — D0..D7 down the left edge; PL, CP, CE, DS, Q7, Q7N,
+/// VCC, GND down the right at x = 96 — with 0xA5 on its inputs, logic inputs
+/// on PL (high), CP and DS (low), CE on LO, 10 kΩ loads on Q7 and Q7N, and a
+/// 5 V supply.
+fn hc165_bench() -> String {
+    let mut parts = vec![
+        "229 0 0 96 112 0".to_string(),
+        "L 96 0 144 0 0 1 false 5 0".to_string(),
+        "L 96 16 144 16 0 0 false 5 0".to_string(),
+        net_right((96, 32), "LO"),
+        "L 96 48 144 48 0 0 false 5 0".to_string(),
+        res((96, 64), (144, 64), 10_000.0),
+        gnd((144, 64)),
+        res((96, 80), (144, 80), 10_000.0),
+        gnd((144, 80)),
+        "R 96 96 144 96 0 0 40 5 0 0 0.5".to_string(),
+        gnd((96, 112)),
+    ];
+    parts.extend(parallel_inputs(0, 0, 0xA5));
+    parts.extend(hi_and_lo());
+    join(&parts)
+}
+const PL_IN: usize = 0;
+const CP_IN: usize = 1;
+
+#[test]
+fn a_165_clocked_by_hand_loads_its_inputs_and_shifts_them_out() {
+    let mut c = Circuit::new(&hc165_bench());
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "{:?}",
+        c.sim.bad_connection_list
+    );
+    c.run(5);
+    let q7 = |c: &Circuit| c.v(96, 64) > 2.5;
+    assert!(!q7(&c), "nothing loaded yet");
+
+    // PL low loads D0..D7: Q7 shows D7 at once.
+    flip(&mut c, PL_IN);
+    assert!(q7(&c));
+    assert!(c.v(96, 80) < 2.5, "Q7N is the inverse");
+    flip(&mut c, PL_IN);
+
+    // Read Q7, pulse CP, seven more times: D7 down to D0.
+    let mut byte = u8::from(q7(&c));
+    for _ in 0..7 {
+        pulse(&mut c, CP_IN);
+        byte = (byte << 1) | u8::from(q7(&c));
+    }
+    assert_eq!(byte, 0xA5);
+    c.assert_clean();
+
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Hc165)].get_info(&mut info);
+    assert_eq!(info[0], "74HC165 shift register");
+}
+
+#[test]
+fn a_165_without_a_supply_loads_nothing() {
+    let body = hc165_bench().replace("R 96 96 144 96 0 0 40 5 0 0 0.5", "g 96 96 144 96 0");
+    let mut c = Circuit::new(&body);
+    c.run(5);
+    flip(&mut c, PL_IN);
+    assert!(c.v(96, 64) < 0.1 && c.v(96, 80) < 0.1);
+}
+
+/// `hc165_uno.ino.txt`, compiled by arduino-cli (`arduino:avr:uno` 1.8.8,
+/// avr-gcc 7.3.0-atmel3.6.1-arduino7): load on D8, read Q7 on D11 and pulse
+/// the clock on D12 sixteen times, printing the result in hex every 50 ms.
+const HC165_HEX: &str = include_str!("fixtures/hc165_uno.hex");
+
+/// A board and two 74HC165s in a chain on labelled nets: the near chip's Q7
+/// to D11, the far chip's Q7 into the near chip's DS, PL and CP shared, CE
+/// and the far chip's DS on LO. The near chip reads 0xA5, the far one 0x3C.
+fn hc165_chain(order: [usize; 3]) -> String {
+    let img = avr::parse_hex(HC165_HEX).expect("the fixture parses");
+    let uno = format!(
+        "217 0 0 176 240 0 65536 {} {}",
+        img.start,
+        avr::b64_encode(&img.bytes)
+    );
+    let lines = [
+        uno,
+        "229 -400 0 -304 112 0".to_string(),
+        "229 -400 200 -304 312 0".to_string(),
+    ];
+    let mut parts: Vec<String> = order.iter().map(|&i| lines[i].clone()).collect();
+    parts.extend([
+        net_left((0, 144), "LOAD"),
+        net_left((0, 192), "DATA"),
+        net_left((0, 208), "CLOCK"),
+    ]);
+    for (top, ds, q7, byte) in [(0, "CHAIN", "DATA", 0xA5), (200, "LO", "CHAIN", 0x3C)] {
+        parts.extend(parallel_inputs(-400, top, byte));
+        parts.extend([
+            net_right((-304, top), "LOAD"),
+            net_right((-304, top + 16), "CLOCK"),
+            net_right((-304, top + 32), "LO"),
+            net_right((-304, top + 48), ds),
+            net_right((-304, top + 64), q7),
+            net_right((-304, top + 96), "HI"),
+            net_right((-304, top + 112), "LO"),
+        ]);
+    }
+    parts.extend(hi_and_lo());
+    join(&parts)
+}
+
+#[test]
+fn a_sketch_reads_a_chain_of_two_165s_whatever_order_the_parts_are_in() {
+    // Every read and clock pulse of the sixteen is a few dozen cycles, all
+    // inside one 65536-cycle step: each digitalRead has to see the bit the
+    // clock just moved into Q7, and the near chip has to take the far chip's
+    // old Q7 on the clock they share. Stepped once, every order printed A53C
+    // five times in 60 steps.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2], [2, 0, 1]] {
+        let mut c = Circuit::new(&hc165_chain(order));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{order:?}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let uno = c.elm(ElmKind::ArduinoUno);
+        let mut text = String::new();
+        for _ in 0..60 {
+            c.run(1);
+            let out = c.sim.elms[uno].take_serial().expect("a console");
+            text.push_str(&String::from_utf8(out).unwrap());
+        }
+        c.assert_clean();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() >= 3, "{order:?}: {text:?}");
+        assert!(lines.iter().all(|l| *l == "A53C"), "{order:?}: {text:?}");
+    }
+}

@@ -427,6 +427,17 @@ const PART9: Record<string, CircuitZh> = {
   },
 };
 
+// ---- ESP32 单片机 ----
+// 本项目自己的示例：`scripts/build-esp32-examples.mjs` 把 `assets/esp32/*.ino` 编译后拼进电路板模板，
+// `sync-assets.mjs` 以 `esp32-` 前缀放进 `public/circuits/` 并追加为一个菜单分组。
+const PART10: Record<string, CircuitZh> = {
+  'esp32-button-lcd.txt': {
+    en: 'ESP32-C3 Button and LCD',
+    name: 'ESP32-C3 按钮与液晶屏',
+    desc: 'ESP32-C3-DevKitM-1：IO4 上的按钮（接地、片内上拉）每按一次，IO2 上的 LED 亮灭切换一次，按下次数显示在 IO7/IO6 上的 LCD1602 I2C 屏上；板载 RGB LED 每秒换一种颜色。液晶屏库初始化要先等约 1 秒。',
+  },
+};
+
 /** 分组标题的中文译名（键为 `setuplist.txt` 里的 `+` 行原文）。 */
 export const GROUPS_ZH: Record<string, string> = {
   Basics: '基础',
@@ -480,6 +491,7 @@ export const GROUPS_ZH: Record<string, string> = {
   'Light Bulb': '白炽灯泡',
   Varactor: '变容二极管',
   Arduino: 'Arduino 单片机',
+  ESP32: 'ESP32 单片机',
 };
 
 /** 全部电路条目。分段只为让文件可读，合并后按文件键入。 */
@@ -493,4 +505,5 @@ export const CIRCUITS_ZH: Record<string, CircuitZh> = {
   ...PART7,
   ...PART8,
   ...PART9,
+  ...PART10,
 };

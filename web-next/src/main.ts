@@ -29,6 +29,9 @@ const session = new Session();
 session.editable = urlConfig.editable;
 mount(App, { target, props: { session } });
 
+/** Set once the startup circuit has loaded (or failed to): `ready` comes earlier. */
+let started = false;
+
 const debug = {
   get kind() {
     return session.backend?.kind ?? 'loading';
@@ -44,6 +47,7 @@ const debug = {
   },
   options: () => session.optionNames(),
   isReady: () => session.ready,
+  isStarted: () => started,
   loadCircuit: (file: string) => session.loadCircuitFile(file),
   loadText: (text: string, name = 'inline') => session.loadCircuitText(text, name),
   step: (ms: number) => session.step(ms),
@@ -70,6 +74,14 @@ document.body.dataset.backend = session.backend?.kind ?? 'loading';
 void boot();
 
 async function boot(): Promise<void> {
+  try {
+    await bootSession();
+  } finally {
+    started = true;
+  }
+}
+
+async function bootSession(): Promise<void> {
   const backend = await session.boot();
   document.body.dataset.backend = backend.kind;
   if (backend.sim === null) return;

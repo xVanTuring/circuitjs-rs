@@ -16,7 +16,8 @@
 //! * Logic thresholds are the simulator's existing 2.5 V, matching gates and
 //!   chips, not the datasheet's VIH/VIL.
 //! * The core advances exactly once per accepted timestep in
-//!   [`Elm::step_finished`] — `do_step` runs many times per timestep when the
+//!   [`Elm::run_firmware`], which the simulation calls after every element's
+//!   `step_finished` — `do_step` runs many times per timestep when the
 //!   solver iterates, and the CPU must not. [`Elm::do_step`] only re-reads
 //!   the (stable) PORT/DDRx bytes, so it stays idempotent per iteration.
 //! * Simulation time is the time base: `cycles_per_step` cycles run per
@@ -31,11 +32,12 @@
 //! load, deep links, undo and clipboard all carry the sketch's machine code
 //! through the one existing file-format path.
 
-use crate::avr::{self, Avr, DATA_DDR, HexImage};
+use crate::avr::{self, Avr, HexImage, DATA_DDR};
 use crate::draw::{DisplayList, DrawCtx};
-use crate::elm::{Base, Elm, ElmKind, Point};
+use crate::elm::{Base, Elm, ElmKind, NodeRef, Point};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
+use crate::pin_device::{PinDevice, Wiring};
 use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
 use crate::sim::State;
 
@@ -105,6 +107,16 @@ const DRIVE_POST: [usize; N_DRIVE] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22,
 ];
 
+/// What I/O pin `p` (an index into [`DRIVE_IO`]) does, as the core's
+/// registers have it.
+fn board_drive(avr: &Avr, p: usize) -> PinDrive {
+    let (port, bit) = DRIVE_IO[p];
+    PinDrive::from_bits(
+        avr.read_data(DATA_DDR[port]) & (1 << bit) != 0,
+        avr.pin_level(port, bit),
+    )
+}
+
 /// The two-wire bus: A4 is PC4/SDA and A5 is PC5/SCL, as they are on the
 /// board. The posts are what the bus is keyed by — a display has to be wired
 /// to these two to hear anything. See [`crate::i2c`].
@@ -113,8 +125,8 @@ const SCL_POST: usize = 20;
 
 /// Post order: 14 digital pins, then the right-hand headers.
 const PIN_LABELS: [&str; POST_COUNT] = [
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "AREF", "A0", "A1",
-    "A2", "A3", "A4", "A5", "IOREF", "RST", "3V3", "5V", "GND", "GND", "VIN",
+    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "AREF",
+    "A0", "A1", "A2", "A3", "A4", "A5", "IOREF", "RST", "3V3", "5V", "GND", "GND", "VIN",
 ];
 
 /// One header pin's drawn geometry, recomputed by [`ArduinoElm::set_points`].
@@ -158,7 +170,14 @@ impl ArduinoElm {
             image: Vec::new(),
             image_start: 0,
             cycles_per_step: DEFAULT_CYCLES_PER_STEP,
-            pins: vec![PinGeom { post: Point { x: 0, y: 0 }, stub: Point { x: 0, y: 0 }, label: Point { x: 0, y: 0 } }; POST_COUNT],
+            pins: vec![
+                PinGeom {
+                    post: Point { x: 0, y: 0 },
+                    stub: Point { x: 0, y: 0 },
+                    label: Point { x: 0, y: 0 }
+                };
+                POST_COUNT
+            ],
             drive_vs: [-1; N_DRIVE],
             drive_current: [0.0; N_DRIVE],
             drive_curcount: [0.0; N_DRIVE],
@@ -180,7 +199,14 @@ impl ArduinoElm {
             image: Vec::new(),
             image_start: 0,
             cycles_per_step: DEFAULT_CYCLES_PER_STEP,
-            pins: vec![PinGeom { post: Point { x: 0, y: 0 }, stub: Point { x: 0, y: 0 }, label: Point { x: 0, y: 0 } }; POST_COUNT],
+            pins: vec![
+                PinGeom {
+                    post: Point { x: 0, y: 0 },
+                    stub: Point { x: 0, y: 0 },
+                    label: Point { x: 0, y: 0 }
+                };
+                POST_COUNT
+            ],
             drive_vs: [-1; N_DRIVE],
             drive_current: [0.0; N_DRIVE],
             drive_curcount: [0.0; N_DRIVE],
@@ -263,6 +289,73 @@ impl ArduinoElm {
     /// The solver voltage currently applied to header post `p` (for tests).
     fn post_volts(&self, p: usize) -> f64 {
         self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+
+    /// One step's worth of cycles. With no part answering on the board's
+    /// pins that is a plain run; otherwise the core runs attended
+    /// ([`crate::pin_device`]): every change to a pin a part is on goes to
+    /// the parts on it, the core stops when a part has an output change of
+    /// its own coming, and after either the input bits are set from what is
+    /// on the wire.
+    fn run_core(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
+        let budget = self.cycles_per_step as u64;
+        let board_nodes: Vec<NodeRef> = DRIVE_POST[..N_DRIVE - 1]
+            .iter()
+            .map(|&p| self.base.nodes[p])
+            .collect();
+        let Some(mut wiring) = Wiring::new(&board_nodes, devices, |n| st.pin_traces.canonical(n))
+        else {
+            self.avr.run(budget);
+            return;
+        };
+
+        let pins = wiring.board_pins();
+        let mut watch = [0u8; 3];
+        for &p in &pins {
+            let (port, bit) = DRIVE_IO[p];
+            watch[port] |= 1 << bit;
+        }
+        let settled: Vec<bool> = (0..N_DRIVE - 1)
+            .map(|i| self.post_volts(DRIVE_POST[i]) > THRESHOLD)
+            .collect();
+        let mut first = true;
+
+        self.avr.run_attended(budget, watch, |avr, changes| {
+            let now = avr.cycle_stamp();
+            // What the firmware did to the pins parts are on, in order; when
+            // the run begins, where each of them stands.
+            if std::mem::take(&mut first) {
+                for &p in &pins {
+                    wiring.board_drove(devices, p, board_drive(avr, p), now, F_CPU);
+                }
+            }
+            for change in changes {
+                for &p in &pins {
+                    let (port, bit) = DRIVE_IO[p];
+                    if port == change.port {
+                        let drive = PinDrive::from_bits(
+                            change.ddr & (1 << bit) != 0,
+                            change.level & (1 << bit) != 0,
+                        );
+                        wiring.board_drove(devices, p, drive, change.cycle, F_CPU);
+                    }
+                }
+            }
+            wiring.settle(devices, now, F_CPU);
+            // What is on the wire now.
+            for &p in &pins {
+                let high = wiring.level(devices, p, settled[p]);
+                let (port, bit) = DRIVE_IO[p];
+                let cur = avr.read_data(crate::avr::DATA_PIN[port]);
+                let next = if high {
+                    cur | (1 << bit)
+                } else {
+                    cur & !(1 << bit)
+                };
+                avr.sync_pins(port, next);
+            }
+            wiring.next_change(devices)
+        });
     }
 
     /// Replay the core's pin log from `from` to `to` (cycle stamps) and hand
@@ -352,6 +445,10 @@ impl Elm for ArduinoElm {
         POST_COUNT
     }
 
+    fn resizable(&self) -> bool {
+        false
+    }
+
     fn internal_node_count(&self) -> usize {
         N_DRIVE
     }
@@ -375,8 +472,14 @@ impl Elm for ArduinoElm {
             let into = if side == 0 { 1 } else { -1 };
             self.pins[i] = PinGeom {
                 post: Point { x: px, y: py },
-                stub: Point { x: px + into * (PITCH - 4), y: py },
-                label: Point { x: px + into * (PITCH + 6), y: py },
+                stub: Point {
+                    x: px + into * (PITCH - 4),
+                    y: py,
+                },
+                label: Point {
+                    x: px + into * (PITCH + 6),
+                    y: py,
+                },
             };
         }
         self.base.point1 = self.pins[0].post;
@@ -473,7 +576,14 @@ impl Elm for ArduinoElm {
         }
     }
 
-    fn step_finished(&mut self, st: &mut State) {
+    fn runs_firmware(&self) -> bool {
+        true
+    }
+
+    /// The core runs here rather than in `step_finished`: after every element
+    /// has taken the step in, and with the parts that answer pins within
+    /// reach.
+    fn run_firmware(&mut self, st: &mut State, devices: &mut [&mut dyn PinDevice]) {
         // Where this step's pin traces start: before a reset below, so the
         // pins it releases are part of the span.
         let from = self.avr.cycle_stamp();
@@ -516,7 +626,7 @@ impl Elm for ArduinoElm {
         self.avr.set_twi_bus(st.i2c.snapshot(sda, scl));
 
         if self.firmware_loaded() && !held && self.cycles_per_step > 0 {
-            self.avr.run(self.cycles_per_step as u64);
+            self.run_core(st, devices);
         }
 
         let traffic = self.avr.take_twi_traffic();
@@ -761,7 +871,10 @@ mod tests {
         // build the image the way a loaded HEX file would leave it
         e.image = vec![0x0C, 0x94, 0x34, 0x00];
         e.image_start = 0;
-        e.avr.load_program(&HexImage { start: 0, bytes: e.image.clone() });
+        e.avr.load_program(&HexImage {
+            start: 0,
+            bytes: e.image.clone(),
+        });
         let line = e.dump();
         assert!(line.ends_with(&format!(" {hex}")), "{line}");
         // undump path: split the line like the file parser would.

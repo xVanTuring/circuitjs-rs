@@ -1,0 +1,27 @@
+// Serial on the chip's own USB port (USB Serial/JTAG): built with "USB CDC
+// On Boot" enabled (arduino-cli -b esp32:esp32:esp32c3:CDCOnBoot=cdc), as
+// XIAO_ESP32C3 and ESP32C3 Super Mini builds are by default. The sketch
+// waits for the host, greets it, writes a line longer than a USB packet and
+// than HWCDC's 256-byte buffer, writes a line to UART0 through Serial0, and
+// echoes what the host sends.
+void setup() {
+  Serial.begin(115200);
+  Serial0.begin(115200);
+  while (!Serial) {
+    delay(10);
+  }
+  Serial.println("usb hello");
+  for (int i = 0; i < 30; i++) {
+    Serial.print("0123456789");
+  }
+  Serial.println();
+  Serial0.println("uart0 hello");
+}
+
+void loop() {
+  while (Serial.available()) {
+    int c = Serial.read();
+    Serial.printf("echo=%c\n", c);
+  }
+  delay(10);
+}

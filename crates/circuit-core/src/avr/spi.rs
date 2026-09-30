@@ -79,9 +79,7 @@ impl Avr {
     /// The SPI's completion line is a plain flag plus its enable bit; the
     /// sketch clears `SPIF` by reading the status and data registers.
     pub(super) fn spi_irq(&self, v: u32) -> bool {
-        v == VEC_SPI_STC
-            && self.read_data(SPSR) & SPIF != 0
-            && self.read_data(SPCR) & SPIE != 0
+        v == VEC_SPI_STC && self.read_data(SPSR) & SPIF != 0 && self.read_data(SPCR) & SPIE != 0
     }
 
     /// A reset drops a transfer in flight; the shift register stops where the
@@ -126,7 +124,11 @@ mod tests {
         begin_spi(&mut avr);
         avr.write_data(SPDR, 0xA5);
         avr.run(127);
-        assert_eq!(avr.read_data(SPSR) & SPIF, 0, "still shifting at 127 cycles");
+        assert_eq!(
+            avr.read_data(SPSR) & SPIF,
+            0,
+            "still shifting at 127 cycles"
+        );
         avr.run(1);
         assert_eq!(avr.read_data(SPSR) & SPIF, SPIF, "done at 128");
         // The model's shift register is looped back to itself, so the byte
@@ -168,7 +170,11 @@ mod tests {
             let mut avr = nops();
             avr.write_data(SPCR, spcr);
             avr.write_data(SPDR, 0x3C);
-            assert_eq!(avr.read_data(SPDR), 0x3C, "the byte still lands in the register");
+            assert_eq!(
+                avr.read_data(SPDR),
+                0x3C,
+                "the byte still lands in the register"
+            );
             avr.run(4096);
             assert_eq!(avr.read_data(SPSR) & SPIF, 0, "SPCR {spcr:#04x}");
         }
@@ -181,7 +187,11 @@ mod tests {
         avr.write_data(SPDR, 0x11);
         avr.run(10);
         avr.write_data(SPDR, 0x22);
-        assert_eq!(avr.read_data(SPSR) & WCOL, WCOL, "the second write collided");
+        assert_eq!(
+            avr.read_data(SPSR) & WCOL,
+            WCOL,
+            "the second write collided"
+        );
         assert_eq!(avr.read_data(SPDR), 0x11, "and was thrown away");
         avr.run(118);
         assert_eq!(avr.read_data(SPSR) & SPIF, SPIF);
@@ -235,7 +245,11 @@ mod tests {
         avr.run(4);
         // _VECTOR(17) is SPI_STC: word 2 * 17 = 34.
         assert_eq!(avr.pc, 34, "the SPI vector was taken");
-        assert_eq!(avr.read_data(SPSR) & SPIF, 0, "entering the vector cleared the flag");
+        assert_eq!(
+            avr.read_data(SPSR) & SPIF,
+            0,
+            "entering the vector cleared the flag"
+        );
     }
 
     #[test]
@@ -246,7 +260,11 @@ mod tests {
         avr.run(64);
         avr.reset_cpu();
         avr.run(4096);
-        assert_eq!(avr.read_data(SPSR) & SPIF, 0, "the transfer did not survive");
+        assert_eq!(
+            avr.read_data(SPSR) & SPIF,
+            0,
+            "the transfer did not survive"
+        );
         assert_eq!(avr.read_data(SPCR), 0, "nor did the enable");
     }
 }

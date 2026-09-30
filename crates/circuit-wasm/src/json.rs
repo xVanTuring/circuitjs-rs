@@ -106,7 +106,10 @@ pub fn element_info(sim: &Simulator, i: usize) -> String {
         ("y2", num(b.y2 as f64)),
         ("bbox", rect_json(&e.bounding_box())),
         ("posts", array(posts)),
-        ("selected", (if e.is_selected() { "true" } else { "false" }).to_string()),
+        (
+            "selected",
+            (if e.is_selected() { "true" } else { "false" }).to_string(),
+        ),
         (
             "isSwitch",
             (if is_a(e.kind(), ElmKind::Switch) {
@@ -342,11 +345,7 @@ pub fn spectrum_info(
         ("units", num(units as f64)),
         (
             "scale",
-            num(s
-                .scale
-                .get(units.max(0) as usize)
-                .copied()
-                .unwrap_or(0.0)),
+            num(s.scale.get(units.max(0) as usize).copied().unwrap_or(0.0)),
         ),
     ])
 }
@@ -480,7 +479,11 @@ p 48 32 48 48 1 0 0
     fn measurement_info_is_null_for_anything_that_does_not_measure() {
         let mut sim = Simulator::new();
         circuit_core::parse::read_circuit(&mut sim, "r 0 0 64 0 0 1000\n", 0);
-        assert_eq!(measurement_info(&sim, 0), "null", "a resistor measures nothing");
+        assert_eq!(
+            measurement_info(&sim, 0),
+            "null",
+            "a resistor measures nothing"
+        );
         assert_eq!(measurement_info(&sim, 9), "null", "no such element");
     }
 
@@ -703,6 +706,9 @@ w 64 0 0 0 0
         }
         // The plot index is honoured: there is no second plot.
         assert!(sim.scopes[0].stats(1, sim.st.max_time_step).is_none());
-        assert_eq!(plot_stats(sim.scopes[0].stats(1, sim.st.max_time_step)), "null");
+        assert_eq!(
+            plot_stats(sim.scopes[0].stats(1, sim.st.max_time_step)),
+            "null"
+        );
     }
 }

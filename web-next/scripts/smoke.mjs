@@ -58,6 +58,11 @@ function ensureBuild() {
 function serve(root) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    // Full Chrome asks for this on its own; a 404 would show up as a console error.
+    if (url.pathname === '/favicon.ico') {
+      res.writeHead(204).end();
+      return;
+    }
     let file = path.join(root, decodeURIComponent(url.pathname));
     if (!file.startsWith(root)) {
       res.writeHead(403).end('forbidden');
@@ -80,7 +85,8 @@ async function main() {
   ensureBuild();
   const { chromium } = await import('playwright');
   const { server, port } = await serve(dist);
-  const browser = await chromium.launch();
+  // The installed Google Chrome, so `npx playwright install` is not needed.
+  const browser = await chromium.launch({ channel: 'chrome' });
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   // A thrown selector timeout must still close these: the point of the harness is
   // to report a failure, and a live server plus a live browser keep node running
@@ -102,6 +108,9 @@ async function main() {
     process.stdout.write(`opening ${url}\n`);
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForFunction(() => window.__sim && window.__sim.isReady(), null, { timeout: 20000 });
+    // `ready` is the back-end; the startup circuit is fetched after it, and
+    // arriving late it replaces whatever a check has loaded in the meantime.
+    await page.waitForFunction(() => window.__sim.isStarted(), null, { timeout: 20000 });
     await page.waitForTimeout(300);
   };
 
@@ -509,6 +518,19 @@ async function main() {
   // appear with one chart carrying two plots and a real waveform.
   await page.evaluate(() => window.__sim.loadCircuit('capac.txt'));
   await page.waitForSelector('.dock .chart', { timeout: 10000 });
+  // The chart's first frame can be drawn before the dock has its final width
+  // (414 px against a settled 1262 here), and the next frame's layout resizes —
+  // and so clears — the ring. Filling it before then leaves a trace only as wide
+  // as whatever the frames after the resize managed to add.
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector('.dock .chart canvas');
+      const info = JSON.parse(window.__sim.sim.scopeInfo(0));
+      return canvas !== null && info !== null && info.rect[2] === Math.floor(canvas.clientWidth);
+    },
+    null,
+    { timeout: 10000 },
+  );
   // Run long enough that the ring is full: with only a fraction of a window of
   // simulation the left of the plot is the unwritten part of the buffer, which
   // reads as zero — and a crosshair there would be measuring nothing. The core is
@@ -947,7 +969,19 @@ async function main() {
   // port used the SPST rectangle, which stopped at the first pole, so the lower
   // half of the lever's travel did nothing when clicked.
   await page.evaluate(() => window.__sim.loadCircuit('3way.txt'));
-  await page.waitForFunction(() => window.__sim.elementCount() > 0, null, { timeout: 10000 });
+  // Wait for the new circuit itself, not for "some elements": the previous one
+  // has elements too, and a click placed against its view misses the switch.
+  await page.waitForFunction(
+    () => {
+      const sim = window.__sim.sim;
+      for (let i = 0; i < sim.elementCount(); i++) {
+        if (JSON.parse(sim.elementInfo(i)).kind === 'Switch2') return true;
+      }
+      return false;
+    },
+    null,
+    { timeout: 10000 },
+  );
   await page.evaluate(() => window.__sim.step(120));
   const spdt = await page.evaluate(() => {
     const sim = window.__sim.sim;
@@ -1063,6 +1097,62 @@ async function main() {
   await page.evaluate(() => window.__sim.step(0));
   const echoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
   check('the sketch echoes a line typed into the console', echoed.includes('ping'), JSON.stringify(echoed.slice(-40)));
+
+  // ---- ESP32-C3 board: .bin upload and its console ----------------------------
+  // The same panel, the other board: a bare ESP32-C3-DevKitM-1, the application
+  // image of the core's `io` end-to-end sketch (real arduino-cli output), and a
+  // run long enough to boot. 80_000 ticks a timestep is half a millisecond of
+  // firmware, so the sketch's "boots=1" (printed about 200 ms in, after NVS) needs
+  // ~400 timesteps; run 600.
+  const espCircuit =
+    '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' +
+    '231 0 0 144 256 0 80000 -\n';
+  await page.evaluate((text) => window.__sim.loadText(text, 'esp32-serial'), espCircuit);
+  // The Uno's panel is still up from the section above, in the same slot (one
+  // element each), so wait for the panel to name the new board rather than for
+  // a panel to exist.
+  const espPanel = await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('[data-testid="serial-out"]').length === 1 &&
+        (document.querySelector('.console .title')?.textContent ?? '').includes('ESP32-C3'),
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true, () => false);
+  const espTitle = await page.evaluate(() => document.querySelector('.console .title')?.textContent ?? '');
+  const espLog = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    "an ESP32-C3 board gets its own console panel, without the Uno's log",
+    espPanel && espLog === '',
+    `${JSON.stringify(espTitle)}, log ${JSON.stringify(espLog.slice(0, 40))}`,
+  );
+  await page.setInputFiles(
+    '[data-testid="serial-upload"]',
+    path.join(webRoot, '..', 'crates', 'circuit-core', 'tests', 'fixtures', 'esp32c3', 'io.bin'),
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('.console .firmware')?.textContent ?? '').includes('KiB'),
+    null,
+    { timeout: 10000 },
+  );
+  await page.evaluate(() => window.__sim.sim.run(600));
+  await page.evaluate(() => window.__sim.step(0));
+  const espBooted = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check('the ESP32-C3 console shows what the uploaded .bin printed', espBooted.includes('boots=1'), JSON.stringify(espBooted.slice(0, 60)));
+
+  // The sketch echoes each byte it reads as "echo=<byte>"; 50 ms covers the
+  // 10 ms loop and the frames at 115200 baud many times over.
+  await page.fill('[data-testid="serial-input"]', 'hi');
+  await page.press('[data-testid="serial-input"]', 'Enter');
+  await page.evaluate(() => window.__sim.sim.run(100));
+  await page.evaluate(() => window.__sim.step(0));
+  const espEchoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    'the ESP32-C3 sketch reads what is typed into the console',
+    espEchoed.includes('echo=h\necho=i'),
+    JSON.stringify(espEchoed.slice(-40)),
+  );
 
   // Opening a circuit without a board removes the panel. Its log element goes with
   // it, and the per-frame autoscroll once read `scrollHeight` off the null that

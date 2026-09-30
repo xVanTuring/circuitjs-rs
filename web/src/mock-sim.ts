@@ -368,6 +368,10 @@ export class MockSim {
 
   // ---- clock ------------------------------------------------------------
 
+  runFrame(elapsedMs: number): void {
+    this.run(elapsedMs);
+  }
+
   run(elapsedMs: number): void {
     if (!this.runningFlag) return;
     // The mock has no reactive elements, so "time stepping" only advances the

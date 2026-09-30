@@ -545,7 +545,11 @@ mod tests {
         avr.write_data(TIMER0.timsk, TIFR_TOV);
         avr.write_data(SREG, F_I);
         avr.run(16_383);
-        assert_eq!(avr.read_data(TIMER0.tcnt), 255, "one tick short of the wrap");
+        assert_eq!(
+            avr.read_data(TIMER0.tcnt),
+            255,
+            "one tick short of the wrap"
+        );
         assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, 0, "no overflow yet");
         avr.run(1);
         assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, TIFR_TOV, "TOV0 set");
@@ -554,7 +558,11 @@ mod tests {
         avr.run(4);
         assert_eq!(avr.pc, 32, "TIMER0_OVF (_VECTOR(16)) -> word 2*16");
         assert!(!avr.flag(F_I), "the vector clears the global enable");
-        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_TOV, 0, "flag cleared on entry");
+        assert_eq!(
+            avr.read_data(TIMER0.tifr) & TIFR_TOV,
+            0,
+            "flag cleared on entry"
+        );
     }
 
     #[test]
@@ -567,9 +575,17 @@ mod tests {
         avr.write_data(TIMER0.timsk, TIFR_OCF_A);
         avr.write_data(SREG, F_I);
         avr.run(99);
-        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_OCF_A, 0, "not yet at 99 ticks");
+        assert_eq!(
+            avr.read_data(TIMER0.tifr) & TIFR_OCF_A,
+            0,
+            "not yet at 99 ticks"
+        );
         avr.run(1);
-        assert_eq!(avr.read_data(TIMER0.tifr) & TIFR_OCF_A, TIFR_OCF_A, "match at 100");
+        assert_eq!(
+            avr.read_data(TIMER0.tifr) & TIFR_OCF_A,
+            TIFR_OCF_A,
+            "match at 100"
+        );
         avr.run(4);
         // TIMER0_COMPA is _VECTOR(14), so word 2*14 = 28.
         assert_eq!(avr.pc, 28, "TIMER0_COMPA (_VECTOR(14)) -> word 28");
@@ -621,7 +637,11 @@ mod tests {
         assert_eq!(avr.read_data(TIMER1.tcnt_h), 0, "the high byte waits");
         avr.write_data(TIMER1.tcnt_l, 0x34);
         assert_eq!(avr.read_data(TIMER1.tcnt_l), 0x34);
-        assert_eq!(avr.read_data(TIMER1.tcnt_h), 0x12, "committed with the low byte");
+        assert_eq!(
+            avr.read_data(TIMER1.tcnt_h),
+            0x12,
+            "committed with the low byte"
+        );
         avr.write_data(TIMER1.ocr_a_h, 0x0F);
         avr.write_data(TIMER1.ocr_a_l, 0xFF);
         assert_eq!(rd16(&avr.data, TIMER1.ocr_a_l), 0x0FFF);
@@ -672,7 +692,11 @@ mod tests {
         avr.write_data(TIMER1.tccr_b, ICES1 | 1); // ICES1 (rising), CS = 1
         avr.run(1000);
         avr.sync_pins(0, 0b1); // PB0 goes high: the selected edge
-        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, TIFR_ICF, "ICF1 is raised");
+        assert_eq!(
+            avr.read_data(TIMER1.tifr) & TIFR_ICF,
+            TIFR_ICF,
+            "ICF1 is raised"
+        );
         assert_eq!(icr1(&avr), 1000, "ICR1 holds the counter at that moment");
     }
 
@@ -681,7 +705,11 @@ mod tests {
         let mut avr = nops();
         avr.write_data(TIMER1.tccr_b, 1); // ICES1 clear: falling edge
         avr.sync_pins(0, 0b1); // a rising edge is not the one selected
-        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, 0, "nothing captured yet");
+        assert_eq!(
+            avr.read_data(TIMER1.tifr) & TIFR_ICF,
+            0,
+            "nothing captured yet"
+        );
         avr.run(250);
         avr.sync_pins(0, 0b0); // falling, at cycle 250
         assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, TIFR_ICF);
@@ -713,7 +741,11 @@ mod tests {
         avr.run(4);
         // _VECTOR(10) is TIMER1_CAPT: word 2 * 10 = 20.
         assert_eq!(avr.pc, 20, "the capture vector was taken");
-        assert_eq!(avr.read_data(TIMER1.tifr) & TIFR_ICF, 0, "entering it cleared ICF1");
+        assert_eq!(
+            avr.read_data(TIMER1.tifr) & TIFR_ICF,
+            0,
+            "entering it cleared ICF1"
+        );
         assert_eq!(icr1(&avr), 100, "the capture itself survives");
     }
 }

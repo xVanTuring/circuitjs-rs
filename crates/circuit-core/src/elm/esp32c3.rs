@@ -1,0 +1,940 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! The ESP32-C3-DevKitM-1: an ESP32-C3 behind the board's two 15-pin headers.
+//!
+//! CircuitJS1 has no microcontroller element; this file and
+//! [`crate::esp32c3`] are original to this port. The pin-out is Espressif's
+//! (the "ESP32-C3-DevKitM-1 User Guide", header blocks J1 and J3), and the
+//! element follows the Arduino Uno's design (`elm/arduino.rs`):
+//!
+//! * Every GPIO on a header, and RST, is a voltage source driving an internal
+//!   node through a series resistor whose value follows what the pad does:
+//!   1 Ω driven, 45 kΩ for the chip's weak pull-up or pull-down (the
+//!   datasheet's typical internal pull), 1e8 Ω released. RST sits on the
+//!   board's 10 kΩ pull-up.
+//! * Logic is 3.3 V; a pad reads high above half of it. IO0–IO5 also hand
+//!   their voltage to the ADC at the end of every step.
+//! * `analogWrite`/`ledcWrite` PWM reaches a pad edge by edge, but the
+//!   circuit sees a pad's level only where a step ends (and elements that
+//!   read pin traces see every edge).
+//! * The chip advances once per accepted timestep in
+//!   [`Elm::step_finished`], `ticks_per_step` 160 MHz clock periods at a
+//!   time: 800 is real time against the default 5 µs step.
+//! * RST below the threshold holds the chip; letting go restarts it from
+//!   power-on, as CHIP_PU does.
+//! * The power pins (3V3, 5V, GND) are passive, as on the Uno: the board
+//!   does not power anything.
+//! * UART0 (the TX/RX pins) is the serial console, at the byte level: its
+//!   bytes go to the host, not onto the TX pin as a waveform. A sketch built
+//!   with "USB CDC On Boot" opens `Serial` on the chip's own USB Serial/JTAG
+//!   port instead, and from then on the console is that port, as on boards
+//!   whose USB connector is the chip's (the DevKitM-1's is the USB-to-UART
+//!   bridge's).
+//! * The I²C controller talks to the devices wired to its SDA and SCL pads
+//!   through the circuit's transaction-level bus ([`crate::i2c`]), as the
+//!   Uno's TWI does; the two pads themselves stay at their pull-ups.
+//! * The board's WS2812 RGB LED on GPIO8 (the Arduino core's `LED_BUILTIN`
+//!   and `RGB_BUILTIN`) decodes the pad's own pulses, whatever drives them,
+//!   and is drawn in the colour it latched, lifted so that the dim values
+//!   sketches use still show; it is not in the circuit and draws no current.
+//!
+//! The firmware travels in the circuit file as one base64 token holding the
+//! packed flash image ([`crate::esp32c3::firmware::pack`]).
+
+use crate::avr::{b64_decode, b64_encode};
+use crate::draw::{DisplayList, DrawCtx};
+use crate::elm::{Base, EditInfo, Elm, ElmKind, NodeRef, Point};
+use crate::esp32c3::{firmware, Esp32c3, PadDrive, DEFAULT_FLASH_SIZE, TICKS_PER_SECOND};
+use crate::models::ModelStore;
+use crate::parse::Tokens;
+use crate::pin_device::{PinDevice, Wiring};
+use crate::pin_trace::{PinDrive, PinEdge, PinTrace};
+use crate::sim::State;
+
+/// The first type code after the Uno's family (217–225).
+pub const ESP32C3_DEVKIT_DUMP_TYPE: i32 = 231;
+pub const CLASS_NAME: &str = "Esp32c3DevKitElm";
+
+pub const POST_COUNT: usize = 30;
+const ROWS: usize = 15;
+const PITCH: i32 = 16;
+const BOARD_W: i32 = 144;
+const BOARD_H: i32 = PITCH * (ROWS as i32 + 1);
+
+const HIGH_V: f64 = 3.3;
+const THRESHOLD: f64 = HIGH_V / 2.0;
+const R_DRIVE: f64 = 1.0;
+const R_PULL: f64 = 45_000.0;
+const R_RST_PULLUP: f64 = 10_000.0;
+const R_FLOAT: f64 = 1e8;
+
+/// Real time at the default 5 µs maximum timestep.
+pub const DEFAULT_TICKS_PER_STEP: i64 = 800;
+
+/// J1 (left, top to bottom) then J3 (right, top to bottom).
+const PIN_LABELS: [&str; POST_COUNT] = [
+    "GND", "3V3", "3V3", "IO2", "IO3", "GND", "RST", "GND", "IO0", "IO1", "IO10", "GND", "5V",
+    "5V", "GND", "GND", "TX", "RX", "GND", "IO9", "IO8", "GND", "IO7", "IO6", "IO5", "IO4", "GND",
+    "IO18", "IO19", "GND",
+];
+
+/// The GPIO behind each header post, in drive order, and the post it is on.
+const GPIO_POSTS: [(usize, usize); 15] = [
+    (2, 3),
+    (3, 4),
+    (0, 8),
+    (1, 9),
+    (10, 10),
+    (21, 16),
+    (20, 17),
+    (9, 19),
+    (8, 20),
+    (7, 22),
+    (6, 23),
+    (5, 24),
+    (4, 25),
+    (18, 27),
+    (19, 28),
+];
+const RST_POST: usize = 6;
+/// Drives: the 15 GPIO posts, then RST.
+const N_DRIVE: usize = GPIO_POSTS.len() + 1;
+
+/// The board's addressable RGB LED sits on GPIO8.
+const RGB_LED_GPIO: usize = 8;
+/// WS2812B bit and reset timing (Worldsemi datasheet): a 0 is 0.4 µs high, a
+/// 1 is 0.8 µs high, each ±150 ns, so 0.6 µs splits them; the data latches
+/// after at least 50 µs low.
+const WS2812_ONE_TICKS: u64 = TICKS_PER_SECOND * 6 / 10_000_000;
+const WS2812_RESET_TICKS: u64 = TICKS_PER_SECOND / 20_000;
+
+/// The on-board WS2812: decodes GPIO8's pulses into the colour it latched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ws2812 {
+    rose: Option<u64>,
+    fell: u64,
+    bits: u32,
+    count: u8,
+    /// The colour latched last, as (red, green, blue).
+    pub rgb: Option<(u8, u8, u8)>,
+}
+
+impl Ws2812 {
+    /// The data line went `high` or low at `tick`.
+    pub fn edge(&mut self, tick: u64, high: bool) {
+        if high {
+            if self.rose.is_none() {
+                self.settle(tick);
+                self.rose = Some(tick);
+            }
+        } else if let Some(rose) = self.rose.take() {
+            self.fell = tick;
+            if self.count < 24 {
+                let one = tick - rose >= WS2812_ONE_TICKS;
+                self.bits = self.bits << 1 | one as u32;
+                self.count += 1;
+            }
+        }
+    }
+
+    /// Latch the first 24 bits (green, red, blue, most significant first)
+    /// once the line has been low for a reset; later bits belong to the next
+    /// LED in a chain, which this board does not have.
+    pub fn settle(&mut self, now: u64) {
+        if self.rose.is_none() && self.count > 0 && now - self.fell >= WS2812_RESET_TICKS {
+            if self.count == 24 {
+                let [_, g, r, b] = self.bits.to_be_bytes();
+                self.rgb = Some((r, g, b));
+            }
+            self.bits = 0;
+            self.count = 0;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PinGeom {
+    post: Point,
+    stub: Point,
+    label: Point,
+}
+
+fn pin_drive(d: PadDrive) -> PinDrive {
+    match d {
+        PadDrive::High => PinDrive::High,
+        PadDrive::Low => PinDrive::Low,
+        PadDrive::PullUp => PinDrive::PullUp,
+        PadDrive::PullDown => PinDrive::PullDown,
+        PadDrive::Released => PinDrive::Released,
+    }
+}
+
+pub struct Esp32c3Elm {
+    pub base: Base,
+    pub soc: Esp32c3,
+    /// The flash image as uploaded; `dump` packs this, not the live flash, so
+    /// it is the round-trip fixed point.
+    pub flash: Vec<u8>,
+    /// `flash` packed and base64-encoded, made once per upload: saving,
+    /// undo snapshots and the clipboard all dump the element.
+    token: String,
+    /// Why the flash does not boot, when it does not.
+    pub boot_error: Option<String>,
+    pub ticks_per_step: i64,
+    pins: Vec<PinGeom>,
+    drive_vs: [i32; N_DRIVE],
+    drive_current: [f64; N_DRIVE],
+    drive_curcount: [f64; N_DRIVE],
+    in_reset: bool,
+    /// The levels last presented to the pads.
+    levels: u32,
+    /// What each header GPIO was doing when its trace last ended.
+    pin_drive: [PinDrive; GPIO_POSTS.len()],
+    /// The on-board RGB LED on GPIO8.
+    pub rgb_led: Ws2812,
+}
+
+impl Esp32c3Elm {
+    fn blank(base: Base) -> Self {
+        let mut e = Esp32c3Elm {
+            base,
+            soc: Esp32c3::new(),
+            flash: Vec::new(),
+            token: "-".to_string(),
+            boot_error: None,
+            ticks_per_step: DEFAULT_TICKS_PER_STEP,
+            pins: vec![
+                PinGeom {
+                    post: Point { x: 0, y: 0 },
+                    stub: Point { x: 0, y: 0 },
+                    label: Point { x: 0, y: 0 },
+                };
+                POST_COUNT
+            ],
+            drive_vs: [-1; N_DRIVE],
+            drive_current: [0.0; N_DRIVE],
+            drive_curcount: [0.0; N_DRIVE],
+            in_reset: false,
+            levels: 0,
+            pin_drive: [PinDrive::Released; GPIO_POSTS.len()],
+            rgb_led: Ws2812::default(),
+        };
+        e.base.no_diagonal = true;
+        e.sync_pin_drive();
+        e
+    }
+
+    pub fn new(x: i32, y: i32) -> Self {
+        let mut e = Self::blank(Base::at(x, y));
+        e.set_points();
+        e.alloc_nodes();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let mut e = Self::blank(Base::at_points(x1, y1, x2, y2, f));
+        if let Some(t) = toks.next_i32() {
+            e.ticks_per_step = i64::from(t).max(0);
+        }
+        if let Some(t) = toks.next() {
+            if t != "-" {
+                if let Some(flash) = b64_decode(&t).and_then(|p| firmware::unpack(&p)) {
+                    e.flash = flash;
+                    e.token = t;
+                    e.power_on();
+                }
+            }
+        }
+        e.set_points();
+        Some(e)
+    }
+
+    /// Start the chip from the stored flash, as power-on does.
+    fn power_on(&mut self) {
+        self.boot_error = None;
+        if self.flash.is_empty() {
+            return;
+        }
+        let mut flash = self.flash.clone();
+        if flash.len() < DEFAULT_FLASH_SIZE {
+            flash.resize(DEFAULT_FLASH_SIZE, crate::esp32c3::ERASED);
+        }
+        if let Err(e) = self.soc.load_flash(&flash) {
+            self.boot_error = Some(e.to_string());
+        }
+        self.soc.take_pad_changes();
+        self.sync_pin_drive();
+    }
+
+    fn sync_pin_drive(&mut self) {
+        for (k, &(gpio, _)) in GPIO_POSTS.iter().enumerate() {
+            self.pin_drive[k] = pin_drive(self.soc.pad_drive(gpio));
+        }
+    }
+
+    /// Make an uploaded file — a merged flash image or an application image —
+    /// the board's firmware, and start it.
+    pub fn set_firmware_bin(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let flash = firmware::flash_from_upload(bytes).map_err(|e| e.to_string())?;
+        self.token = b64_encode(&firmware::pack(&flash));
+        self.flash = flash;
+        self.power_on();
+        self.rgb_led = Ws2812::default();
+        match &self.boot_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
+    pub fn firmware_loaded(&self) -> bool {
+        !self.flash.is_empty() && self.boot_error.is_none()
+    }
+
+    fn post_volts(&self, p: usize) -> f64 {
+        self.base.volts.get(p).copied().unwrap_or(0.0)
+    }
+
+    /// The circuit node behind GPIO`pad`, when a header post carries it.
+    fn pad_node(&self, pad: usize) -> Option<crate::elm::NodeRef> {
+        let &(_, post) = GPIO_POSTS.iter().find(|&&(gpio, _)| gpio == pad)?;
+        self.base.nodes.get(post).copied()
+    }
+
+    /// Hand each watched header GPIO its trace from `from` to `to`.
+    fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
+        let changes = self.soc.take_pad_changes();
+        let watched: Vec<usize> = (0..GPIO_POSTS.len())
+            .filter(|&k| st.pin_traces.watched(self.base.nodes[GPIO_POSTS[k].1]))
+            .collect();
+        let mut traces: Vec<PinTrace> = watched
+            .iter()
+            .map(|&k| PinTrace {
+                from,
+                to,
+                hz: TICKS_PER_SECOND,
+                start: self.pin_drive[k],
+                edges: Vec::new(),
+            })
+            .collect();
+        for c in &changes {
+            if c.pad == RGB_LED_GPIO {
+                self.rgb_led.edge(c.tick, c.drive == PadDrive::High);
+            }
+            let Some(k) = GPIO_POSTS.iter().position(|&(g, _)| g == c.pad) else {
+                continue;
+            };
+            let drive = pin_drive(c.drive);
+            if drive == self.pin_drive[k] {
+                continue;
+            }
+            self.pin_drive[k] = drive;
+            if let Some(w) = watched.iter().position(|&x| x == k) {
+                traces[w].edges.push(PinEdge {
+                    cycle: c.tick.max(from),
+                    drive,
+                });
+            }
+        }
+        self.rgb_led.settle(to);
+        for (trace, k) in traces.into_iter().zip(watched) {
+            st.pin_traces
+                .publish(self.base.nodes[GPIO_POSTS[k].1], trace);
+        }
+    }
+
+    /// One step's worth of chip time. With no part answering on the board's
+    /// pads that is a plain run; otherwise the chip runs attended
+    /// ([`crate::pin_device`]), as the Uno's core does: every change to a pad
+    /// a part is on goes to the parts on it, the chip stops when a part has
+    /// an output change of its own coming, and after either the pads are
+    /// shown what is on the wire.
+    fn run_chip(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
+        let ticks = self.ticks_per_step as u64;
+        let board_nodes: Vec<NodeRef> = GPIO_POSTS
+            .iter()
+            .map(|&(_, post)| self.base.nodes[post])
+            .collect();
+        let Some(mut wiring) = Wiring::new(&board_nodes, devices, |n| st.pin_traces.canonical(n))
+        else {
+            self.soc.run(ticks);
+            return;
+        };
+
+        // Board pins are indices into GPIO_POSTS.
+        let pins = wiring.board_pins();
+        let watch = pins.iter().fold(0u32, |m, &k| m | 1 << GPIO_POSTS[k].0);
+        let settled = self.levels;
+        let mut levels = self.levels;
+        let mut first = true;
+        self.soc.run_attended(ticks, watch, |soc, changes| {
+            let now = soc.bus.now;
+            // What the program did to the pads parts are on, in order; when
+            // the run begins, where each of them stands.
+            if std::mem::take(&mut first) {
+                for &k in &pins {
+                    let drive = pin_drive(soc.pad_drive(GPIO_POSTS[k].0));
+                    wiring.board_drove(devices, k, drive, now, TICKS_PER_SECOND);
+                }
+            }
+            for c in changes {
+                if let Some(&k) = pins.iter().find(|&&k| GPIO_POSTS[k].0 == c.pad) {
+                    wiring.board_drove(devices, k, pin_drive(c.drive), c.tick, TICKS_PER_SECOND);
+                }
+            }
+            wiring.settle(devices, now, TICKS_PER_SECOND);
+            // What is on the wire now.
+            let mut next = levels;
+            for &k in &pins {
+                let gpio = GPIO_POSTS[k].0;
+                if wiring.level(devices, k, settled >> gpio & 1 != 0) {
+                    next |= 1 << gpio;
+                } else {
+                    next &= !(1 << gpio);
+                }
+            }
+            if next != levels {
+                levels = next;
+                soc.set_pad_levels(levels);
+            }
+            wiring.next_change(devices)
+        });
+        self.levels = levels;
+    }
+
+    fn drive_post(i: usize) -> usize {
+        if i < GPIO_POSTS.len() {
+            GPIO_POSTS[i].1
+        } else {
+            RST_POST
+        }
+    }
+}
+
+impl Elm for Esp32c3Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+
+    fn kind(&self) -> ElmKind {
+        ElmKind::Esp32c3DevKit
+    }
+
+    fn dump_type(&self) -> i32 {
+        ESP32C3_DEVKIT_DUMP_TYPE
+    }
+
+    fn dump(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.dump_base(),
+            self.ticks_per_step,
+            self.token
+        )
+    }
+
+    fn post_count(&self) -> usize {
+        POST_COUNT
+    }
+
+    fn internal_node_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn voltage_source_count(&self) -> usize {
+        N_DRIVE
+    }
+
+    fn post(&self, n: usize) -> Point {
+        self.pins.get(n).map(|p| p.post).unwrap_or(self.base.point1)
+    }
+
+    fn set_points(&mut self) {
+        let x = self.base.x;
+        let y = self.base.y;
+        for i in 0..POST_COUNT {
+            let side = (i / ROWS) as i32;
+            let row = (i % ROWS) as i32;
+            let px = x + side * BOARD_W;
+            let py = y + PITCH + row * PITCH;
+            let into = if side == 0 { 1 } else { -1 };
+            self.pins[i] = PinGeom {
+                post: Point { x: px, y: py },
+                stub: Point {
+                    x: px + into * (PITCH - 4),
+                    y: py,
+                },
+                label: Point {
+                    x: px + into * (PITCH + 8),
+                    y: py,
+                },
+            };
+        }
+        self.base.point1 = self.pins[0].post;
+        self.base.point2 = self.pins[POST_COUNT - 1].post;
+        self.base.x2 = x + BOARD_W;
+        self.base.y2 = y + BOARD_H;
+        self.set_bbox(x + 8, y, x + BOARD_W - 8, y + BOARD_H);
+    }
+
+    fn set_voltage_source(&mut self, j: usize, vs: i32) {
+        if let Some(slot) = self.drive_vs.get_mut(j) {
+            *slot = vs;
+        }
+    }
+
+    fn connection(&self, _n1: usize, _n2: usize) -> bool {
+        false
+    }
+
+    fn has_ground_connection(&self, n1: usize) -> bool {
+        (0..N_DRIVE).any(|i| Self::drive_post(i) == n1)
+    }
+
+    fn get_current_into_node(&self, n: usize) -> f64 {
+        (0..N_DRIVE)
+            .find(|&i| Self::drive_post(i) == n)
+            .map_or(0.0, |i| self.drive_current[i])
+    }
+
+    fn set_current(&mut self, vn: i32, c: f64) {
+        for i in 0..N_DRIVE {
+            if self.drive_vs[i] == vn {
+                self.drive_current[i] = c;
+            }
+        }
+    }
+
+    fn non_linear(&self) -> bool {
+        true
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let vs = self.drive_vs;
+        for (i, &vs) in vs.iter().enumerate() {
+            if vs < 0 {
+                continue;
+            }
+            st.stamp_voltage_source_dynamic(0, self.base.nodes[POST_COUNT + i], vs as usize);
+            st.stamp_non_linear(self.base.nodes[POST_COUNT + i]);
+            st.stamp_non_linear(self.base.nodes[Self::drive_post(i)]);
+        }
+    }
+
+    fn do_step(&mut self, st: &mut State) {
+        let vss = self.drive_vs;
+        for (i, &vs) in vss.iter().enumerate() {
+            if vs < 0 {
+                continue;
+            }
+            let (v, r) = match GPIO_POSTS.get(i) {
+                Some(&(gpio, _)) => match self.soc.pad_drive(gpio) {
+                    PadDrive::High => (HIGH_V, R_DRIVE),
+                    PadDrive::Low => (0.0, R_DRIVE),
+                    PadDrive::PullUp => (HIGH_V, R_PULL),
+                    PadDrive::PullDown => (0.0, R_PULL),
+                    PadDrive::Released => (0.0, R_FLOAT),
+                },
+                None => (HIGH_V, R_RST_PULLUP),
+            };
+            let internal = self.base.nodes[POST_COUNT + i];
+            st.update_voltage_source(0, internal, vs as usize, v);
+            st.stamp_resistor(internal, self.base.nodes[Self::drive_post(i)], r);
+        }
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        for &(_, post) in &GPIO_POSTS {
+            st.pin_traces.announce(self.base.nodes[post]);
+        }
+    }
+
+    fn runs_firmware(&self) -> bool {
+        true
+    }
+
+    /// The chip runs here rather than in `step_finished`: after every
+    /// element has taken the step in, and with the parts that answer pins
+    /// within reach.
+    fn run_firmware(&mut self, st: &mut State, devices: &mut [&mut dyn PinDevice]) {
+        let from = self.soc.bus.now;
+        let mut levels = 0u32;
+        for &(gpio, post) in &GPIO_POSTS {
+            if self.post_volts(post) > THRESHOLD {
+                levels |= 1 << gpio;
+            }
+        }
+        if levels != self.levels {
+            self.levels = levels;
+            self.soc.set_pad_levels(levels);
+        }
+        // GPIO0..GPIO5 are the ADC inputs.
+        let mut adc = [0.0; 6];
+        for &(gpio, post) in &GPIO_POSTS {
+            if gpio < adc.len() {
+                adc[gpio] = self.post_volts(post);
+            }
+        }
+        self.soc.set_pad_voltages(adc);
+        let held = self.post_volts(RST_POST) < THRESHOLD;
+        if held {
+            self.in_reset = true;
+        } else if self.in_reset {
+            self.in_reset = false;
+            self.power_on();
+            self.soc.set_pad_levels(self.levels);
+        }
+        // The two-wire bus, as the Uno does it: a picture of what is wired to
+        // the I²C pads before the chip runs, its traffic to those same
+        // devices afterwards. Until the sketch routes the controller to
+        // pads, the Arduino core's defaults are assumed (SDA IO8, SCL IO9),
+        // so a Wire.begin() and a first transfer inside one step still find
+        // the bus.
+        let (sda_pad, scl_pad) = self.soc.i2c_pads().unwrap_or((8, 9));
+        let bus_nodes = self.pad_node(sda_pad).zip(self.pad_node(scl_pad));
+        if let Some((sda, scl)) = bus_nodes {
+            self.soc.set_i2c_bus(st.i2c.snapshot(sda, scl));
+        }
+        if self.firmware_loaded() && !held && self.ticks_per_step > 0 {
+            self.run_chip(st, devices);
+        }
+        let traffic = self.soc.take_i2c_traffic();
+        if let Some((sda, scl)) = bus_nodes {
+            st.i2c.deliver(sda, scl, &traffic);
+        }
+        let to = self.soc.bus.now;
+        self.publish_pin_traces(st, from, to);
+    }
+
+    fn calculate_current(&mut self, _st: &mut State) {}
+
+    fn reset(&mut self) {
+        self.power_on();
+        // The LED keeps its colour through the chip's RST, as it is powered
+        // from the board's 3V3, but not through a reset of the simulation.
+        self.rgb_led = Ws2812::default();
+        self.in_reset = false;
+        self.levels = 0;
+        for i in 0..N_DRIVE {
+            self.drive_current[i] = 0.0;
+            self.drive_curcount[i] = 0.0;
+        }
+        let n = self.base.volts.len();
+        self.base.volts[..n].fill(0.0);
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let x = self.base.x;
+        let y = self.base.y;
+
+        // The PCB and the module's shield can.
+        d.set_color(&crate::color::Color::rgb(36, 36, 40));
+        d.fill_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.set_color(&crate::color::Color::rgb(170, 172, 176));
+        d.fill_rect(x + 40, y + 20, BOARD_W - 80, 72);
+
+        let curcounts = self.drive_curcount;
+        for (i, g) in self.pins.iter().enumerate() {
+            let col = ctx.voltage_color(self.post_volts(i), hl);
+            d.set_color(&col);
+            crate::elm::draw_thick_line(d, g.stub, g.post);
+            if let Some(di) = (0..N_DRIVE).find(|&k| Self::drive_post(k) == i) {
+                let cur = self.drive_current[di];
+                self.drive_curcount[di] = crate::elm::dot_count_add(cur, curcounts[di], ctx.s);
+            }
+            let white = ctx.s.white_color.clone();
+            d.set_color(&white);
+            crate::elm::draw_post(d, g.post, &white);
+            d.set_font(9.0, false);
+            let w = ctx.measure(PIN_LABELS[i], 9.0, false);
+            let lx = g.label.x - (w / 2.0) as i32;
+            d.draw_string(PIN_LABELS[i], lx, g.label.y + 3);
+        }
+
+        // Outputs driven high get a marker at the header.
+        for &(gpio, post) in &GPIO_POSTS {
+            if self.soc.pad_drive(gpio) == PadDrive::High {
+                let g = self.pins[post];
+                d.set_color(&crate::color::Color::RED);
+                d.fill_rect(g.post.x - 2, g.post.y - 2, 4, 4);
+            }
+        }
+
+        // The RGB LED. Its colour is drawn brighter than the bytes say, so
+        // that the dim values sketches use (the core's RGB_BRIGHTNESS is 64)
+        // still read as a colour on screen; an LED that is off is dark grey.
+        let led = match self.rgb_led.rgb {
+            Some((r, g, b)) if (r, g, b) != (0, 0, 0) => {
+                let lift = |c: u8| if c == 0 { 0 } else { 64 + c as i32 * 191 / 255 };
+                crate::color::Color::rgb(lift(r), lift(g), lift(b))
+            }
+            _ => crate::color::Color::rgb(64, 64, 64),
+        };
+        d.set_color(&led);
+        d.fill_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
+        d.set_color(&ctx.s.light_gray_color.clone());
+        d.draw_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
+
+        d.set_color(&crate::color::Color::rgb(30, 30, 30));
+        d.set_font(11.0, true);
+        let title = "ESP32-C3";
+        let w = ctx.measure(title, 11.0, true);
+        d.draw_string(title, x + BOARD_W / 2 - (w / 2.0) as i32, y + 60);
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(9.0, false);
+        let status = match (&self.boot_error, self.flash.is_empty()) {
+            (Some(_), _) => "firmware does not boot".to_string(),
+            (None, true) => "no firmware".to_string(),
+            (None, false) => format!("{} KiB firmware", self.token.len() * 3 / 4 / 1024),
+        };
+        let w = ctx.measure(&status, 9.0, false);
+        d.draw_string(
+            &status,
+            x + BOARD_W / 2 - (w / 2.0) as i32,
+            y + BOARD_H / 2 + 24,
+        );
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        // How much firmware time each timestep carries. 800 keeps the chip's
+        // clock in step with the circuit's at the default 5 µs; firmware that
+        // waits a lot (`delay`, a slow bus) wants far more.
+        (n == 0).then(|| {
+            EditInfo::text(
+                "Clock ticks per timestep (160 MHz)",
+                self.ticks_per_step as f64,
+            )
+            .with_dimensionless(true)
+            .with_no_sliders(true)
+        })
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 && ei.value.is_finite() {
+            // A second of firmware per step at most.
+            self.ticks_per_step = (ei.value.round() as i64).clamp(0, TICKS_PER_SECOND as i64);
+        }
+    }
+
+    fn load_firmware_bin(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.set_firmware_bin(bytes)
+    }
+
+    fn load_firmware_hex(&mut self, _hex: &str) -> Result<(), String> {
+        Err("the ESP32-C3 takes a .bin image, not Intel HEX".to_string())
+    }
+
+    fn take_serial(&mut self) -> Option<Vec<u8>> {
+        Some(self.soc.take_console())
+    }
+
+    fn serial_input(&mut self, bytes: &[u8]) {
+        self.soc.console_input(bytes);
+    }
+
+    fn firmware_info(&self) -> Option<String> {
+        self.firmware_loaded().then(|| {
+            format!(
+                "{} KiB flash, {:.3} s run{}",
+                self.flash.len() / 1024,
+                self.soc.bus.now as f64 / TICKS_PER_SECOND as f64,
+                if self.soc.console_on_usb() {
+                    ", serial on USB"
+                } else {
+                    ""
+                }
+            )
+        })
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "ESP32-C3-DevKitM-1".to_string();
+        arr[1] = match (&self.boot_error, self.flash.is_empty()) {
+            (Some(e), _) => format!("firmware does not boot: {e}"),
+            (None, true) => "no firmware loaded".to_string(),
+            (None, false) => format!("{} KiB flash image", self.flash.len() / 1024),
+        };
+        arr[2] = format!(
+            "time: {:.6} s",
+            self.soc.bus.now as f64 / TICKS_PER_SECOND as f64
+        );
+        arr[3] = match self.soc.halt() {
+            Some(h) => format!("halted: {h}"),
+            None => format!("PC {:#010x}", self.soc.hart.pc),
+        };
+        if let Some((r, g, b)) = self.rgb_led.rgb {
+            arr[4] = format!("RGB LED: {r} {g} {b}");
+        }
+        if self.soc.console_on_usb() {
+            arr[5] = "serial console: USB Serial/JTAG".to_string();
+        }
+    }
+}
+
+pub const OWNED_TYPES: &[i32] = &[ESP32C3_DEVKIT_DUMP_TYPE];
+pub const OWNED_CLASSES: &[&str] = &[CLASS_NAME];
+
+pub fn is_ported(tint: i32) -> bool {
+    OWNED_TYPES.contains(&tint)
+}
+
+pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
+    (tint == ESP32C3_DEVKIT_DUMP_TYPE).then_some(ElmKind::Esp32c3DevKit)
+}
+
+#[allow(clippy::too_many_arguments)] // the family entry point's shape
+pub fn create_ce(
+    tint: i32,
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    f: i32,
+    toks: &mut Tokens,
+    _models: &mut ModelStore,
+    _grid_size: i32,
+) -> Option<Box<dyn Elm>> {
+    if tint != ESP32C3_DEVKIT_DUMP_TYPE {
+        return None;
+    }
+    Some(Box::new(Esp32c3Elm::undump(x1, y1, x2, y2, f, toks)?))
+}
+
+pub fn construct_element(
+    name: &str,
+    x1: i32,
+    y1: i32,
+    _models: &mut ModelStore,
+) -> Option<Box<dyn Elm>> {
+    (name == CLASS_NAME).then(|| Box::new(Esp32c3Elm::new(x1, y1)) as Box<dyn Elm>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elm::{is_a, ALL_KINDS};
+
+    #[test]
+    fn it_is_its_own_kind() {
+        let e = Esp32c3Elm::new(0, 0);
+        assert_eq!(e.kind(), ElmKind::Esp32c3DevKit);
+        assert!(!is_a(ElmKind::Esp32c3DevKit, ElmKind::ChipElm));
+        assert!(ALL_KINDS.contains(&ElmKind::Esp32c3DevKit));
+    }
+
+    #[test]
+    fn the_headers_follow_j1_and_j3() {
+        let e = Esp32c3Elm::new(96, 64);
+        assert_eq!(e.post_count(), 30);
+        // J1 pin 1 (GND) and pin 15 (GND) on the left.
+        assert_eq!((e.post(0).x, e.post(0).y), (96, 80));
+        assert_eq!((e.post(14).x, e.post(14).y), (96, 304));
+        // J3 pin 6 is IO8, on the right.
+        assert_eq!(PIN_LABELS[20], "IO8");
+        assert_eq!((e.post(20).x, e.post(20).y), (240, 160));
+        // Every GPIO post names its GPIO.
+        for &(gpio, post) in &GPIO_POSTS {
+            let label = PIN_LABELS[post];
+            let named = match gpio {
+                21 => "TX".to_string(),
+                20 => "RX".to_string(),
+                g => format!("IO{g}"),
+            };
+            assert_eq!(label, named);
+        }
+        assert!(e.has_ground_connection(20), "IO8 is driven");
+        assert!(e.has_ground_connection(RST_POST));
+        assert!(!e.has_ground_connection(1), "3V3 is passive");
+    }
+
+    #[test]
+    fn ticks_per_step_is_editable_and_saved() {
+        let mut e = Esp32c3Elm::new(0, 0);
+        let mut st = State::default();
+        let mut row = e.edit_info(0).expect("one row");
+        assert_eq!(row.value, 800.0);
+        assert!(e.edit_info(1).is_none());
+        row.value = 80_000.0;
+        e.set_edit_value(0, &row, &mut st);
+        assert!(
+            e.dump().starts_with("231 0 0 144 256 0 80000 -"),
+            "{}",
+            e.dump()
+        );
+        // Out of range values are held to [0, one second].
+        row.value = -5.0;
+        e.set_edit_value(0, &row, &mut st);
+        assert_eq!(e.ticks_per_step, 0);
+        row.value = 1e12;
+        e.set_edit_value(0, &row, &mut st);
+        assert_eq!(e.ticks_per_step, TICKS_PER_SECOND as i64);
+    }
+
+    #[test]
+    fn an_empty_board_dumps_as_a_fixed_point() {
+        let e = Esp32c3Elm::new(32, 48);
+        let line = e.dump();
+        assert!(line.starts_with("231 32 48 176 304 0 800 -"), "{line}");
+        let parts: Vec<&str> = line.splitn(7, ' ').collect();
+        let mut t = Tokens::new(parts[6]);
+        let e2 = Esp32c3Elm::undump(32, 48, 176, 304, 0, &mut t).unwrap();
+        assert_eq!(e2.dump(), line);
+    }
+
+    /// Clock `grb` out as WS2812 pulses from `t`, then the line stays low.
+    fn send(led: &mut Ws2812, t: u64, grb: u32) -> u64 {
+        let bit = TICKS_PER_SECOND / 800_000; // 1.25 µs a bit
+        let mut t = t;
+        for k in (0..24).rev() {
+            let high = if grb >> k & 1 != 0 {
+                bit * 2 / 3
+            } else {
+                bit / 3
+            };
+            led.edge(t, true);
+            led.edge(t + high, false);
+            t += bit;
+        }
+        t
+    }
+
+    #[test]
+    fn the_rgb_led_latches_grb_after_a_reset_gap() {
+        let mut led = Ws2812::default();
+        // Green 0x14, red 0x0A, blue 0x1E: what rgbLedWrite(8, 10, 20, 30) sends.
+        let end = send(&mut led, 1000, 0x14_0A_1E);
+        led.settle(end + 100);
+        assert_eq!(led.rgb, None, "not latched before 50 µs of low");
+        led.settle(end + WS2812_RESET_TICKS);
+        assert_eq!(led.rgb, Some((10, 20, 30)));
+        // A short frame is dropped; the colour stays.
+        led.edge(end + 20_000, true);
+        led.edge(end + 20_064, false);
+        led.settle(end + 40_000);
+        assert_eq!(led.rgb, Some((10, 20, 30)));
+        // The next frame replaces it; a rising edge after the gap also
+        // latches what came before.
+        let end = send(&mut led, end + 50_000, 0x00_FF_00);
+        let _ = send(&mut led, end + WS2812_RESET_TICKS, 0);
+        assert_eq!(led.rgb, Some((255, 0, 0)));
+    }
+
+    #[test]
+    fn refuses_hex_and_garbage() {
+        let mut e = Esp32c3Elm::new(0, 0);
+        assert!(e.load_firmware_hex(":00000001FF").is_err());
+        assert!(e.load_firmware_bin(b"nonsense").is_err());
+        assert!(!e.firmware_loaded());
+    }
+}

@@ -28,6 +28,8 @@ export interface SimLike {
   setOption(name: string, v: number): boolean;
   optionNames(): string;
   run(elapsedMs: number): void;
+  /** `run` for the animation loop: drops the rest of the frame after 100 ms of work. */
+  runFrame(elapsedMs: number): void;
   setRunning(r: boolean): void;
   running(): boolean;
   reset(): void;
@@ -124,6 +126,12 @@ export interface SimLike {
    * the user, or `undefined` when the upload succeeded.
    */
   uploadArduinoHex?(i: number, hex: string): string | undefined;
+  /**
+   * Load a binary image into the element at `i` — for the ESP32-C3 board, the
+   * whole flash (`.ino.merged.bin`) or the application alone (`.ino.bin`).
+   * Returns the error to show, or `undefined` when the upload succeeded.
+   */
+  uploadFirmwareBin?(i: number, bytes: Uint8Array): string | undefined;
   /**
    * One line about the element's firmware — size, load address, cycles run — or
    * `undefined` when the element runs none.

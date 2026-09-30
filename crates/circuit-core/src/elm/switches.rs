@@ -159,8 +159,12 @@ impl Elm for SwitchElm {
         const OPENHS: i32 = 16;
         let hs1 = if self.position == 1 { 0 } else { 2 };
         let hs2 = if self.position == 1 { OPENHS } else { 2 };
-        let (point1, point2, lead1, lead2) =
-            (self.base.point1, self.base.point2, self.base.lead1, self.base.lead2);
+        let (point1, point2, lead1, lead2) = (
+            self.base.point1,
+            self.base.point2,
+            self.base.lead1,
+            self.base.lead2,
+        );
         self.set_bbox_pts(point1, point2, OPENHS as f64);
         self.draw2leads(d, ctx);
         if self.position == 0 {
@@ -243,26 +247,30 @@ const SW2_FLAG_CENTER_OFF: i32 = 1;
 
 impl Switch2Elm {
     pub fn new(x: i32, y: i32) -> Self {
-        Switch2Elm {
+        let mut e = Switch2Elm {
             sw: SwitchElm::new_momentary(x, y, false),
             link: 0,
             throw_count: 2,
             swposts: Vec::new(),
             swpoles: Vec::new(),
-        }
+        };
+        e.sw.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let sw = SwitchElm::undump(x1, y1, x2, y2, f, toks)?;
         let link = toks.next_i32()?;
         let throw_count = toks.next_i32().unwrap_or(2);
-        Some(Switch2Elm {
+        let mut e = Switch2Elm {
             sw,
             link,
             throw_count,
             swposts: Vec::new(),
             swpoles: Vec::new(),
-        })
+        };
+        e.sw.base.no_diagonal = true;
+        Some(e)
     }
 
     fn has_center_off(&self) -> bool {
@@ -332,10 +340,12 @@ impl Elm for Switch2Elm {
             if self.throw_count == 2 && i == 0 {
                 hs = openhs;
             }
-            self.swpoles
-                .push(crate::geom::interp_point_offset(lead1, lead2, 1.0, hs as f64));
-            self.swposts
-                .push(crate::geom::interp_point_offset(point1, point2, 1.0, hs as f64));
+            self.swpoles.push(crate::geom::interp_point_offset(
+                lead1, lead2, 1.0, hs as f64,
+            ));
+            self.swposts.push(crate::geom::interp_point_offset(
+                point1, point2, 1.0, hs as f64,
+            ));
         }
         self.swpoles.push(lead2);
         self.sw.pos_count = if self.has_center_off() { 3 } else { tc as i32 };
@@ -559,7 +569,10 @@ impl MbbSwitchElm {
     }
 
     fn info_name(&self) -> String {
-        format!("switch ({}, MBB)", if self.link == 0 { "SPDT" } else { "DPDT" })
+        format!(
+            "switch ({}, MBB)",
+            if self.link == 0 { "SPDT" } else { "DPDT" }
+        )
     }
 }
 
@@ -616,7 +629,8 @@ impl Elm for MbbSwitchElm {
             // +openhs: Java's integer division makes the offset zero, so the
             // two poles straddle the axis at +openhs and -openhs.
             let hs = if i == 0 { OPENHS } else { -OPENHS };
-            self.swpoles[i as usize] = crate::geom::interp_point_offset(lead1, lead2, 1.0, hs as f64);
+            self.swpoles[i as usize] =
+                crate::geom::interp_point_offset(lead1, lead2, 1.0, hs as f64);
             self.swposts[i as usize] =
                 crate::geom::interp_point_offset(point1, point2, 1.0, hs as f64);
         }
@@ -654,7 +668,11 @@ impl Elm for MbbSwitchElm {
     }
 
     fn stamp(&mut self, st: &mut State) {
-        let (n0, n1, n2) = (self.sw.base.nodes[0], self.sw.base.nodes[1], self.sw.base.nodes[2]);
+        let (n0, n1, n2) = (
+            self.sw.base.nodes[0],
+            self.sw.base.nodes[1],
+            self.sw.base.nodes[2],
+        );
         let mut vs = 0usize;
         if self.both() || self.sw.position == 0 {
             st.stamp_voltage_source(n0, n1, self.volt_sources[vs] as usize, 0.0);
@@ -723,7 +741,8 @@ impl Elm for MbbSwitchElm {
         }
 
         for i in 0..2 {
-            self.curcounts[i] = crate::elm::dot_count_add(self.currents[i], self.curcounts[i], ctx.s);
+            self.curcounts[i] =
+                crate::elm::dot_count_add(self.currents[i], self.curcounts[i], ctx.s);
             let cc = self.curcounts[i];
             self.draw_dots_range(d, ctx, self.swpoles[i], self.swposts[i], cc);
         }
@@ -876,7 +895,8 @@ impl Elm for LogicInputElm {
     fn set_points(&mut self) {
         self.sw.base_set_points();
         let dn = self.sw.base.dn;
-        self.sw.base.lead1 = interp_point(self.sw.base.point1, self.sw.base.point2, 1.0 - 12.0 / dn);
+        self.sw.base.lead1 =
+            interp_point(self.sw.base.point1, self.sw.base.point2, 1.0 - 12.0 / dn);
     }
 
     fn has_ground_connection(&self, _n1: usize) -> bool {
@@ -888,7 +908,11 @@ impl Elm for LogicInputElm {
     }
 
     fn stamp(&mut self, st: &mut State) {
-        let mut v = if self.sw.position == 0 { self.lo_v } else { self.hi_v };
+        let mut v = if self.sw.position == 0 {
+            self.lo_v
+        } else {
+            self.hi_v
+        };
         if self.is_ternary() {
             v = self.sw.position as f64 * 2.5;
         }
@@ -973,7 +997,8 @@ impl Elm for LogicInputElm {
                 "Momentary Switch",
                 0.0,
                 self.sw.momentary,
-            )),            1 => Some(crate::elm::EditInfo::text("High Voltage", self.hi_v)),
+            )),
+            1 => Some(crate::elm::EditInfo::text("High Voltage", self.hi_v)),
             2 => Some(crate::elm::EditInfo::text("Low Voltage", self.lo_v)),
             3 => Some(crate::elm::EditInfo::checkbox(
                 "Numeric",
@@ -1306,9 +1331,16 @@ mod tests {
         // `-openhs*(i-(throwCount-1)/2)` makes the offset a full 16 both ways.
         let e = spdt(112, 208, 192, 208);
         let r = e.switch_rect();
-        assert_eq!((r.x, r.y, r.width, r.height), (136, 192, 32, 32), "rect bounds");
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (136, 192, 32, 32),
+            "rect bounds"
+        );
         assert!(r.contains(137, 208), "lead1 is not clickable: {r:?}");
-        assert!(r.contains(167, 193), "lever swung up is not clickable: {r:?}");
+        assert!(
+            r.contains(167, 193),
+            "lever swung up is not clickable: {r:?}"
+        );
         assert!(
             r.contains(167, 223),
             "lever swung down is not clickable — the SPST rectangle stopped at y=208: {r:?}"
@@ -1357,9 +1389,19 @@ mod tests {
         e.set_points();
         e.alloc_nodes();
         let r = e.switch_rect();
-        assert_eq!((r.x, r.y, r.width, r.height), (54, -10, 20, 20), "digit box");
-        assert!(r.contains(64, 0), "the digit itself is not clickable: {r:?}");
-        assert!(!r.contains(0, 0), "the wire end should not toggle it: {r:?}");
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (54, -10, 20, 20),
+            "digit box"
+        );
+        assert!(
+            r.contains(64, 0),
+            "the digit itself is not clickable: {r:?}"
+        );
+        assert!(
+            !r.contains(0, 0),
+            "the wire end should not toggle it: {r:?}"
+        );
     }
 
     #[test]
@@ -1389,8 +1431,14 @@ mod tests {
         // `super.dump()` in the original reached SwitchElm's, which reached
         // CircuitElm's overridden getDumpType — so the line is 416, the switch
         // fields, then the group.
-        assert_eq!(one_line("416 0 0 64 0 0 2 false 7"), "416 0 0 64 0 0 2 false 7");
-        assert_eq!(one_line("416 0 0 64 0 0 1 true 0"), "416 0 0 64 0 0 1 true 0");
+        assert_eq!(
+            one_line("416 0 0 64 0 0 2 false 7"),
+            "416 0 0 64 0 0 2 false 7"
+        );
+        assert_eq!(
+            one_line("416 0 0 64 0 0 1 true 0"),
+            "416 0 0 64 0 0 1 true 0"
+        );
     }
 
     #[test]
@@ -1410,7 +1458,12 @@ mod tests {
     fn mbb_connection_pattern_for_all_four_positions() {
         // `both` is positions 1 and 3; otherwise only the pole at
         // `1 + position/2` is joined to the common post.
-        for (position, pole1, pole2) in [(0, true, false), (1, true, true), (2, false, true), (3, true, true)] {
+        for (position, pole1, pole2) in [
+            (0, true, false),
+            (1, true, true),
+            (2, false, true),
+            (3, true, true),
+        ] {
             let mut e = parse(&format!("416 0 0 64 0 0 {position} false 0"));
             e.set_points();
             assert_eq!(e.connection(0, 1), pole1, "position {position}, pole 1");
@@ -1421,7 +1474,10 @@ mod tests {
                 pole1 && pole2,
                 "position {position}: the two poles are only joined in the both positions"
             );
-            assert!(e.is_wire(), "position {position}: a closed contact is a wire");
+            assert!(
+                e.is_wire(),
+                "position {position}: a closed contact is a wire"
+            );
             assert_eq!(
                 e.voltage_source_count(),
                 if pole1 && pole2 { 2 } else { 1 },
@@ -1508,6 +1564,9 @@ mod tests {
         e.set_edit_value(0, &ei, &mut st);
         assert!(e.sw.momentary);
         assert!(e.momentary());
-        assert_eq!(e.sw.position, 1, "editing the checkbox does not move the lever");
+        assert_eq!(
+            e.sw.position, 1,
+            "editing the checkbox does not move the lever"
+        );
     }
 }

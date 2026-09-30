@@ -51,8 +51,15 @@ pub(super) struct PinLog {
     /// `(ddr, level)` per port as last logged.
     last: [(u8, u8); 3],
     changes: Vec<PortChange>,
+    /// Changes logged since construction, kept or not: a mark that survives
+    /// the log being collected or trimmed.
+    logged: u64,
     /// Cycles run before the last reset.
     epoch: u64,
+    /// Pins whose change ends a run ([`Avr::set_pin_watch`]), per port.
+    watch: [u8; 3],
+    /// A watched pin has changed since the run began.
+    pub(super) hit: bool,
 }
 
 impl Avr {
@@ -78,6 +85,61 @@ impl Avr {
         std::mem::take(&mut self.pins.changes)
     }
 
+    /// A mark for [`Avr::pin_changes_since`]: how many changes have been
+    /// logged so far.
+    pub fn pin_change_mark(&self) -> u64 {
+        self.pins.logged
+    }
+
+    /// The changes logged after `mark`, as far as the log still holds them.
+    pub fn pin_changes_since(&self, mark: u64) -> &[PortChange] {
+        let newer = self.pins.logged.saturating_sub(mark) as usize;
+        let len = self.pins.changes.len();
+        &self.pins.changes[len - newer.min(len)..]
+    }
+
+    /// End [`Avr::run`] after any instruction or timer tick that changes one
+    /// of these pins (a bit mask per port, B, C, D). All zeros, the default,
+    /// never ends a run early.
+    pub fn set_pin_watch(&mut self, mask: [u8; 3]) {
+        self.pins.watch = mask;
+    }
+
+    /// Run for `budget` cycles with something outside the core in the loop:
+    /// a part wired to the pins that has to answer the firmware inside the
+    /// run, not at its end.
+    ///
+    /// `wake` is called before the first instruction, after every change to
+    /// a pin in `watch` (with the changes since its last call, in order), and
+    /// at the cycle stamp it last asked to be woken at, if any; it can drive
+    /// the inputs through [`Avr::sync_pins`] before the next instruction, and
+    /// returns when it next wants to be woken. A run stops on an instruction
+    /// boundary, so a wake-up lands on the requested cycle or up to four
+    /// cycles after it. Returns the cycles run.
+    pub fn run_attended(
+        &mut self,
+        budget: u64,
+        watch: [u8; 3],
+        mut wake: impl FnMut(&mut Avr, &[PortChange]) -> Option<u64>,
+    ) -> u64 {
+        let start = self.cycle_stamp();
+        let end = start + budget;
+        let before = self.pins.watch;
+        self.pins.watch = watch;
+        let mut mark = self.pins.logged;
+        let mut next = wake(self, &[]);
+        while self.cycle_stamp() < end {
+            let now = self.cycle_stamp();
+            let until = next.map_or(end, |n| n.clamp(now + 1, end));
+            self.run(until - now);
+            let changes = self.pin_changes_since(mark).to_vec();
+            mark = self.pins.logged;
+            next = wake(self, &changes);
+        }
+        self.pins.watch = before;
+        self.cycle_stamp() - start
+    }
+
     /// Does a store to `addr` possibly change what a pin presents?
     pub(super) fn is_pin_register(addr: usize) -> bool {
         DATA_PORT.contains(&addr) || DATA_DDR.contains(&addr) || Self::is_compare_control(addr)
@@ -88,10 +150,15 @@ impl Avr {
         let stamp = self.cycle_stamp();
         for (port, ddr) in DATA_DDR.into_iter().enumerate() {
             let now = (self.data[ddr], self.port_levels(port));
-            if now == self.pins.last[port] {
+            let last = self.pins.last[port];
+            if now == last {
                 continue;
             }
+            if ((now.0 ^ last.0) | (now.1 ^ last.1)) & self.pins.watch[port] != 0 {
+                self.pins.hit = true;
+            }
             self.pins.last[port] = now;
+            self.pins.logged += 1;
             if self.pins.changes.len() >= MAX_PIN_CHANGES {
                 self.pins.changes.drain(..MAX_PIN_CHANGES / 2);
             }
@@ -126,6 +193,72 @@ mod tests {
     const TCCR0B: usize = 0x45;
     const TCNT0: usize = 0x46;
     const OCR0A: usize = 0x47;
+
+    /// `IN Rd, A` for an I/O address below 0x10.
+    fn in_(r: u16, io: usize) -> u16 {
+        0xB000 | (r << 4) | io as u16
+    }
+
+    #[test]
+    fn a_watched_pin_change_ends_the_run_after_the_instruction_that_made_it() {
+        let words = [
+            ldi(16, 0x01),
+            out(IO_DDR[0], 16), // PB0 becomes an output
+            ldi(17, 0x02),
+            out(IO_DDR[0], 17), // PB0 released, PB1 an output
+        ];
+        let mut avr = prog(&words);
+        avr.set_pin_watch([0x01, 0, 0]);
+        assert_eq!(avr.run(100), 2, "stopped right after the first out");
+        assert_eq!(avr.pc, 2);
+        assert_eq!(avr.run(100), 2, "PB0 changes again at the second out");
+
+        // A change to a pin nobody watches does not stop anything.
+        let mut avr = prog(&words);
+        avr.set_pin_watch([0x04, 0, 0]);
+        assert_eq!(avr.run(4), 4);
+        // And with no watch at all, `run` is what it always was.
+        let mut avr = prog(&words);
+        assert_eq!(avr.run(4), 4);
+    }
+
+    #[test]
+    fn an_attended_run_answers_a_pin_before_the_next_instruction_reads() {
+        // PB0 goes high at cycle 2; whatever is wired to it pulls PB1 high in
+        // answer, and the `in` at cycle 3 already reads it.
+        let mut avr = prog(&[
+            ldi(16, 0x01),
+            out(IO_DDR[0], 16),
+            out(IO_PORT[0], 16),
+            in_(17, IO_PIN[0]),
+        ]);
+        let mut seen = Vec::new();
+        let used = avr.run_attended(4, [0x01, 0, 0], |avr, changes| {
+            seen.extend(changes.iter().map(|c| (c.cycle, c.level)));
+            if changes.iter().any(|c| c.level & 0x01 != 0) {
+                let pins = avr.read_data(DATA_PIN[0]);
+                avr.sync_pins(0, pins | 0x02);
+            }
+            None
+        });
+        assert_eq!(used, 4);
+        assert_eq!(seen, vec![(1, 0x00), (2, 0x01)]);
+        assert_eq!(avr.reg(17) & 0x02, 0x02, "the firmware read the answer");
+    }
+
+    #[test]
+    fn an_attended_run_wakes_its_caller_when_asked() {
+        // Something outside schedules a change of its own at cycle 6: the run
+        // stops at the first instruction boundary from there.
+        let mut avr = nops();
+        let mut wakes = Vec::new();
+        avr.run_attended(20, [0, 0, 0], |avr, _| {
+            let now = avr.cycle_stamp();
+            wakes.push(now);
+            (now < 6).then_some(6)
+        });
+        assert_eq!(wakes, vec![0, 6, 20]);
+    }
 
     #[test]
     fn a_port_write_is_logged_with_the_cycle_it_happened_on() {

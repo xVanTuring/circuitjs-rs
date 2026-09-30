@@ -356,10 +356,7 @@ pub fn gnd(p: (i32, i32)) -> String {
 
 /// A DC voltage source, `v ... 0 40 V 0 0 0.5`: post 1 is `V` above post 0.
 pub fn vsrc(a: (i32, i32), b: (i32, i32), volts: f64) -> String {
-    format!(
-        "v {} {} {} {} 0 0 40 {} 0 0 0.5",
-        a.0, a.1, b.0, b.1, volts
-    )
+    format!("v {} {} {} {} 0 0 40 {} 0 0 0.5", a.0, a.1, b.0, b.1, volts)
 }
 
 /// A sine voltage source: post 1 is `amp * sin(2*pi*freq*t)` above post 0.
@@ -396,7 +393,10 @@ pub fn cap(a: (i32, i32), b: (i32, i32), farads: f64) -> String {
 /// The second field is the live `voltdiff`, the third the reset value; both are
 /// set so the initial state survives whichever one the simulator consults.
 pub fn cap_charged(a: (i32, i32), b: (i32, i32), farads: f64, v0: f64) -> String {
-    format!("c {} {} {} {} 0 {} {} {}", a.0, a.1, b.0, b.1, farads, v0, v0)
+    format!(
+        "c {} {} {} {} 0 {} {} {}",
+        a.0, a.1, b.0, b.1, farads, v0, v0
+    )
 }
 
 /// `l x1 y1 x2 y2 0 L 0` — an inductor starting with no current.
@@ -485,6 +485,22 @@ pub fn trace_node(c: &mut Circuit, x: i32, y: i32, steps: u32) -> Trace {
 /// Advance `steps` timesteps without sampling.
 pub fn steps(c: &mut Circuit, n: u32) {
     c.run(n);
+}
+
+/// What a 16×2 character LCD element shows, as two 16-character lines.
+/// Shared by the display tests and the boards that drive one.
+pub fn panel(c: &Circuit, elm: usize) -> Vec<String> {
+    let mut info = vec![String::new(); 8];
+    c.sim.elms[elm].get_info(&mut info);
+    // `get_info` puts the two lines in rows 3 and 4, bracketed.
+    vec![
+        info[3]
+            .trim_matches(|ch| ch == '[' || ch == ']')
+            .to_string(),
+        info[4]
+            .trim_matches(|ch| ch == '[' || ch == ']')
+            .to_string(),
+    ]
 }
 
 /// The hand-built circuits shared by `composition.rs` and `invariants.rs`.
@@ -686,7 +702,11 @@ pub fn fixture_circuits() -> Vec<(&'static str, String)> {
                 wire((16, 32), (48, 32)),
                 res((48, 32), (48, 64), 10_000.0),
                 ind((48, 32), (48, 64), 10e-3),
-                cap((48, 32), (48, 64), 1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3)),
+                cap(
+                    (48, 32),
+                    (48, 64),
+                    1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3),
+                ),
                 gnd((48, 64)),
             ]),
         ),
@@ -719,7 +739,11 @@ pub fn fixture_circuits() -> Vec<(&'static str, String)> {
                 gnd((0, 64)),
                 wire((0, 0), (16, 0)),
                 res((16, 0), (16, 32), 100.0),
-                ind((16, 32), (16, 64), 100.0 / (2.0 * std::f64::consts::PI * 1000.0)),
+                ind(
+                    (16, 32),
+                    (16, 64),
+                    100.0 / (2.0 * std::f64::consts::PI * 1000.0),
+                ),
                 gnd((16, 64)),
             ]),
         ),

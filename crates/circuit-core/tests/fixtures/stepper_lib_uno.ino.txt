@@ -1,0 +1,17 @@
+// The Stepper library driving a 200-step bipolar motor straight from D8..D11
+// (motor pins 1 and 2 on coil A's + and - wires, 3 and 4 on coil B's).
+//
+// Everything happens in setup(): 100 steps forward at 120 rpm (400 steps a
+// second), a pause, then 40 steps back.
+#include <Stepper.h>
+
+Stepper motor(200, 8, 9, 10, 11);
+
+void setup() {
+  motor.setSpeed(120);
+  motor.step(100);
+  delay(100);
+  motor.step(-40);
+}
+
+void loop() {}

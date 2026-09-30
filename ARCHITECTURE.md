@@ -173,6 +173,44 @@ port with no Java source to follow. It is split in two on purpose:
   miniature. Labelled nodes, which join two node numbers through a 0 V source,
   `join` them into one group so a trace crosses a label as the voltage does.
 
+  Values that come from a voltage rather than a trace have no cycle stamp, and
+  each needs one that fits. A part that republishes (the A4988 between a board
+  and a motor) stamps a change it made because of a voltage — its supply coming
+  up — where its replay had got to, not at the end of the span, or its trace
+  comes out of order. And where a trace says the pin was not driving, a reader
+  that got the trace a step late reads the voltage of the step the trace began
+  in: this step's voltage already shows the pin as the board left it, and
+  reading that into the start of the trace invents an edge.
+- **`pin_device.rs` is the other direction: a part that answers inside the
+  run.** A trace can arrive a step late because the part only listens. An
+  HC-SR04 cannot: `pulseIn` starts timing its echo a few hundred microseconds
+  after the trigger, inside the same run. Such a part offers a `PinDevice`, a
+  model of what it does at its pins, and the board runs its core against it:
+  `Avr::run_attended` stops the core after any instruction that changes a pin
+  a device is on (`set_pin_watch`) and at the cycle a device has an output
+  change due, hands the device the change with its cycle, and writes what is
+  on the wire back into the input register before the next instruction. The
+  model stays inside its element, which draws it, saves it and drives its
+  outputs into the solver as usual.
+
+  The board sees the circuit as nets (`Wiring`): nodes with one of its pins
+  and a device pin, and nodes with two device pins and no board pin, such as
+  one 74HC165's Q7 into the next one's DS. A device pin is told what the rest
+  of its net does to the wire, never its own output, so an open-drain part
+  pulling low does not hear itself. A device's output reaches the others on a
+  device-only net when the core next stops, which is always after the
+  instruction that caused the change, so a clock shared down a chain reaches
+  every part before its neighbour's new bit does.
+
+  That needs the board to reach other elements while it runs, which
+  `step_finished` cannot give it. So firmware no longer runs there: the
+  simulation calls `Elm::run_firmware` on every board after every element's
+  `step_finished`, handing it the `pin_device()` of every other element
+  (`split_at_mut` around the board, no shared ownership). A side effect is
+  that every trace reader now hears a board a step after the step it ran, in
+  whatever order the parts were placed, where before it depended on which
+  side of the board a reader sat.
+
 **Why GPIO became a voltage source per pin, through a resistor.** `ChipElm`
 builds a *fixed* set of output voltage sources at analysis time, but on an AVR
 every pin's direction changes at runtime with `DDRx`. A source count that
@@ -290,6 +328,74 @@ the host decides what to do with them, and neither panel needs anything the
 other does not. On the core side the only unmodelled peripheral a sketch can
 reach is EEPROM self-programming (`SPM` is a no-op, and only a bootloader would
 miss it).
+
+## The ESP32-C3: a system on a chip behind the same seam
+
+The second board keeps the Uno's split — a core that knows nothing of the
+solver, and one element that bridges it — but the core is three layers, not
+one, because the chip is:
+
+- **`rv32/` is only the instruction set.** `Hart` holds the registers, the pc
+  and the machine-mode CSRs, and `step` executes one instruction against a
+  `Bus` trait: `read`/`write`/`fetch16` for memory, and two optional hooks that
+  let the owner of the bus take over a CSR (the ESP32-C3's performance counter
+  lives in the chip, not the hart). Compressed instructions are expanded to
+  their 32-bit equivalents and run through the same decoder, so there is one
+  execution path to test. Nothing in `rv32/` knows it is an ESP32-C3; its tests
+  run on a 64 KiB RAM bus.
+- **`esp32c3/` is the chip.** `SocBus` implements `Bus`: SRAM seen from both
+  buses, the flash windows through the MMU, the ROM's data, and the peripheral
+  window, where a register address is dispatched to the block that owns it,
+  one file per block, each with its registers, reset values (from the ESP-IDF
+  register headers), timing and tests. `Esp32c3` owns the hart and the bus and
+  runs the loop.
+- **The ROM is code in `esp32c3/rom.rs`, not an image.** When the pc enters the
+  ROM window, the run loop calls the Rust function for that address instead of
+  fetching, and returns to `ra`. A function that needs the firmware — `qsort`'s
+  comparator — runs it through `call_guest`, which saves the hart, sets `ra` to
+  an address no ROM function occupies, and steps until the pc lands there.
+
+**Time is discrete and event-driven.** A tick is one period of the 160 MHz
+clock and every instruction costs one. Each timed block — the system timer,
+the timer groups, the UARTs, LEDC, the I²C controller — computes its state
+from the current tick rather than being clocked, and reports the tick of its
+next event; `SocBus::service` brings them all up to date, raises or drops the
+interrupt sources, and records the earliest next event. The run loop services
+when the clock reaches that tick, and when the hart is in `wfi` it jumps
+straight there. That is what makes an idle FreeRTOS system cheap, and it is
+also why PWM edges and I²C completions land on exact ticks: nothing polls.
+The CPU clock registers do not change the tick. The one thing that reads them
+is Espressif's cycle counter, which counts at the frequency they select,
+because ESP-IDF rescales the count whenever it changes that frequency.
+
+**Reset rebuilds the bus.** A watchdog or `esp_restart` constructs a fresh
+`SocBus` and moves across only what outlives a reset on the board: the flash
+and the flash chip, RTC memory and the RTC `STORE` registers, the console
+(including the bytes UART0 still had queued, which the CPU reset ESP-IDF
+restarts with leaves the UART to send), the USB host's side of USB
+Serial/JTAG (what it has still to take and to send, and whether the program
+had made the port its serial console), and everything that belongs to the
+circuit rather than the chip (pad voltages, the I²C snapshot and traffic not
+yet delivered).
+
+**The console is whichever serial port the sketch uses.** UART0 by default;
+once the program enables USB Serial/JTAG's receive interrupt, which only a
+serial driver such as Arduino's `HWCDC` does, the console is that port.
+ESP-IDF writes its own log to both, so the other port's bytes are dropped
+rather than merged. Anything not moved is back at its reset value, which is the
+easiest way to be sure a peripheral's reset state matches its header.
+
+**The element is the Uno's again.** `elm/esp32c3.rs` presents 30 header posts;
+GPIO pads get a voltage source into an internal node behind a switched
+resistor (1 Ω driven, 45 kΩ pulled, 1e8 Ω released). In `step_finished` it
+presents the logic levels and the ADC voltages, hands the I²C controller a
+snapshot of what is wired to the pads the GPIO matrix routes SDA and SCL to,
+runs `ticks_per_step` ticks, delivers the bus traffic, and publishes pin
+traces from the chip's tick-stamped pad log — the same three shared layers
+(`i2c.rs`, `pin_trace.rs`, the serial drain) the Uno uses, so every I²C slave
+and trace reader works with either board. Firmware arrives as a `.bin`
+(`Elm::load_firmware_bin`, `uploadFirmwareBin` through the binding) and
+travels in the circuit file as a packed, base64 flash image.
 
 ## What a macOS front-end needs
 

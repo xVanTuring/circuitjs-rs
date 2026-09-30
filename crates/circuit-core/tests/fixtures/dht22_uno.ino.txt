@@ -1,0 +1,73 @@
+// A DHT22 on D2, read the way the Adafruit DHT sensor library's DHT::read()
+// reads one (without the library): pull the line low for 1.1 ms, release it
+// with the pull-up on, then time every low and high the sensor answers with
+// in loop iterations, and call a bit a one when its high lasted longer than
+// its low. Every 250 ms it prints "temperature humidity", or "failed".
+const int PIN = 2;
+const uint32_t TIMEOUT = 0xFFFFFFFFUL;
+uint32_t maxcycles;
+
+uint32_t expectPulse(bool level) {
+  uint32_t count = 0;
+  while (digitalRead(PIN) == level) {
+    if (count++ >= maxcycles) {
+      return TIMEOUT;
+    }
+  }
+  return count;
+}
+
+bool readDht(uint8_t data[5]) {
+  uint32_t cycles[80];
+  pinMode(PIN, INPUT_PULLUP);
+  delay(1);
+  pinMode(PIN, OUTPUT);
+  digitalWrite(PIN, LOW);
+  delayMicroseconds(1100);
+  noInterrupts();
+  pinMode(PIN, INPUT_PULLUP);
+  delayMicroseconds(55);
+  if (expectPulse(LOW) == TIMEOUT || expectPulse(HIGH) == TIMEOUT) {
+    interrupts();
+    return false;
+  }
+  for (int i = 0; i < 80; i += 2) {
+    cycles[i] = expectPulse(LOW);
+    cycles[i + 1] = expectPulse(HIGH);
+  }
+  interrupts();
+  for (int i = 0; i < 40; ++i) {
+    uint32_t low = cycles[2 * i];
+    uint32_t high = cycles[2 * i + 1];
+    if (low == TIMEOUT || high == TIMEOUT) {
+      return false;
+    }
+    data[i / 8] <<= 1;
+    if (high > low) {
+      data[i / 8] |= 1;
+    }
+  }
+  return data[4] == ((data[0] + data[1] + data[2] + data[3]) & 0xFF);
+}
+
+void setup() {
+  Serial.begin(115200);
+  maxcycles = microsecondsToClockCycles(1000);
+}
+
+void loop() {
+  uint8_t data[5] = {0, 0, 0, 0, 0};
+  if (readDht(data)) {
+    float h = ((data[0] << 8) | data[1]) * 0.1;
+    float t = (((data[2] & 0x7F) << 8) | data[3]) * 0.1;
+    if (data[2] & 0x80) {
+      t = -t;
+    }
+    Serial.print(t, 1);
+    Serial.print(' ');
+    Serial.println(h, 1);
+  } else {
+    Serial.println(F("failed"));
+  }
+  delay(250);
+}

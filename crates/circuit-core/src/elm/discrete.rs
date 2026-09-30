@@ -22,7 +22,7 @@
 
 use crate::draw::{DisplayList, DrawCtx};
 use crate::elm::semiconductor::{
-    Diode, DiodeElm, MosfetElm, MOS_FLAG_BODY_DIODE, MOS_FLAG_HIDE_BULK, MOS_FLAGS_GLOBAL,
+    Diode, DiodeElm, MosfetElm, MOS_FLAGS_GLOBAL, MOS_FLAG_BODY_DIODE, MOS_FLAG_HIDE_BULK,
 };
 use crate::elm::sources::{RailElm, WF_AC};
 use crate::elm::{draw_thick_circle, draw_thick_line, Elm, ElmKind};
@@ -341,11 +341,8 @@ impl Elm for JfetElm {
         let ids = self.m.ids;
         self.curcount_d = crate::elm::dot_count_add(-ids, self.curcount_d, ctx.s);
         self.curcount_g = crate::elm::dot_count_add(self.gate_current, self.curcount_g, ctx.s);
-        self.curcount_s = crate::elm::dot_count_add(
-            -self.gate_current - ids,
-            self.curcount_s,
-            ctx.s,
-        );
+        self.curcount_s =
+            crate::elm::dot_count_add(-self.gate_current - ids, self.curcount_s, ctx.s);
         if self.curcount_d != 0.0 || self.curcount_s != 0.0 {
             let (cd, cg, cs) = (self.curcount_d, self.curcount_g, self.curcount_s);
             self.draw_dots_range(d, ctx, src0, src1, cs);
@@ -1738,7 +1735,7 @@ pub const TRIODE_GRID_CURRENT_R: f64 = 6000.0;
 
 impl TriodeElm {
     pub fn new(x: i32, y: i32) -> Self {
-        TriodeElm {
+        let mut e = TriodeElm {
             base: crate::elm::Base::at(x, y),
             mu: 93.0,
             kg1: 680.0,
@@ -1756,12 +1753,15 @@ impl TriodeElm {
             cath: [Point::new(0, 0); 4],
             midgrid: Point::new(0, 0),
             midcath: Point::new(0, 0),
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Self {
         let mut e = TriodeElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
         e.mu = toks.next_f64().unwrap_or(93.0);
         e.kg1 = toks.next_f64().unwrap_or(680.0);
         e
@@ -1840,8 +1840,7 @@ impl Elm for TriodeElm {
         self.cath[1] = cath1;
         self.cath[2] = cath2;
         self.cath[3] = crate::geom::interp_point_offset(point2, plate1, -1.2, -cathw);
-        self.cath[0] =
-            crate::geom::interp_point_offset(point2, plate1, -farw / nearw, cathw);
+        self.cath[0] = crate::geom::interp_point_offset(point2, plate1, -farw / nearw, cathw);
     }
 
     fn stamp(&mut self, st: &mut State) {
@@ -1852,11 +1851,7 @@ impl Elm for TriodeElm {
     }
 
     fn do_step(&mut self, st: &mut State) {
-        let mut vs = [
-            self.base.volts[0],
-            self.base.volts[1],
-            self.base.volts[2],
-        ];
+        let mut vs = [self.base.volts[0], self.base.volts[1], self.base.volts[2]];
         if vs[1] > self.lastv1 + 0.5 {
             vs[1] = self.lastv1 + 0.5;
         }
@@ -1883,11 +1878,7 @@ impl Elm for TriodeElm {
 
         let ival = vgk + vpk / self.mu;
         self.currentg = 0.0;
-        let (ng, nc, np) = (
-            self.base.nodes[1],
-            self.base.nodes[2],
-            self.base.nodes[0],
-        );
+        let (ng, nc, np) = (self.base.nodes[1], self.base.nodes[2], self.base.nodes[0]);
         if vgk > 0.01 {
             st.stamp_resistor(ng, nc, TRIODE_GRID_CURRENT_R);
             self.currentg = vgk / TRIODE_GRID_CURRENT_R;
@@ -2101,14 +2092,7 @@ impl ThermistorNTCElm {
         e
     }
 
-    pub fn undump(
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-        f: i32,
-        toks: &mut Tokens,
-    ) -> Self {
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Self {
         let mut e = ThermistorNTCElm::new(x1, y1);
         e.base = crate::elm::Base::at_points(x1, y1, x2, y2, f);
         e.r25 = toks.next_f64().unwrap_or(10000.0);
@@ -2131,8 +2115,7 @@ impl ThermistorNTCElm {
     /// `ThermistorNTCElm.calcResistance`.
     pub fn calc_resistance(&self, tempr: f64) -> f64 {
         let t25 = Self::T0 + 25.0;
-        (self.r25 * (self.b25100 * ((1.0 / (tempr + Self::T0)) - (1.0 / t25))).exp() + 0.5)
-            .floor()
+        (self.r25 * (self.b25100 * ((1.0 / (tempr + Self::T0)) - (1.0 / t25))).exp() + 0.5).floor()
     }
 
     /// `ThermistorNTCElm.temprFromSliderPos`.
@@ -2432,11 +2415,7 @@ trait VariableResistorDraw {
 
 /// Set up the `lead1`-local transform and return the body length, or `None`
 /// when the element is degenerate.
-fn begin_variable_resistor(
-    lead1: Point,
-    lead2: Point,
-    d: &mut DisplayList,
-) -> Option<f64> {
+fn begin_variable_resistor(lead1: Point, lead2: Point, d: &mut DisplayList) -> Option<f64> {
     let len = crate::geom::distance(lead1, lead2);
     if len == 0.0 {
         return None;
@@ -2650,10 +2629,8 @@ impl Elm for LampElm {
         self.calc_leads(llen);
         let (lead1, lead2) = (self.base.lead1, self.base.lead2);
         self.bulb_r = 20;
-        self.filament[0] =
-            crate::geom::interp_point_offset(lead1, lead2, 0.0, LAMP_FILAMENT_LEN);
-        self.filament[1] =
-            crate::geom::interp_point_offset(lead1, lead2, 1.0, LAMP_FILAMENT_LEN);
+        self.filament[0] = crate::geom::interp_point_offset(lead1, lead2, 0.0, LAMP_FILAMENT_LEN);
+        self.filament[1] = crate::geom::interp_point_offset(lead1, lead2, 1.0, LAMP_FILAMENT_LEN);
         let br = LAMP_FILAMENT_LEN - ((self.bulb_r * self.bulb_r - llen * llen) as f64).sqrt();
         self.bulb_lead[0] = crate::geom::interp_point_offset(lead1, lead2, 0.0, br);
         self.bulb_lead[1] = crate::geom::interp_point_offset(lead1, lead2, 1.0, br);
@@ -2668,7 +2645,11 @@ impl Elm for LampElm {
 
     fn start_iteration(&mut self, st: &mut State) {
         let nom_r = self.nom_v * self.nom_v / self.nom_pow;
-        let tp = if self.temp > 5390.0 { 5390.0 } else { self.temp };
+        let tp = if self.temp > 5390.0 {
+            5390.0
+        } else {
+            self.temp
+        };
         self.resistance = nom_r
             * (1.26104 - 4.90662 * (17.1839 / tp - 0.00318794).sqrt() - 7.8569 / (tp - 187.56));
         let cap = 1.57e-4 * self.nom_pow;
@@ -2778,7 +2759,13 @@ impl Elm for LampElm {
             let mid = (self.base.dn - 16.0) / 2.0;
             self.draw_dots_range(d, ctx, point1, lead1, cc);
             self.draw_dots_range(d, ctx, lead1, self.filament[0], cc + mid);
-            self.draw_dots_range(d, ctx, self.filament[0], self.filament[1], cc + mid + LAMP_FILAMENT_LEN);
+            self.draw_dots_range(
+                d,
+                ctx,
+                self.filament[0],
+                self.filament[1],
+                cc + mid + LAMP_FILAMENT_LEN,
+            );
             self.draw_dots_range(
                 d,
                 ctx,
@@ -2795,8 +2782,14 @@ impl Elm for LampElm {
         match n {
             0 => Some(crate::elm::EditInfo::text("Nominal Power", self.nom_pow)),
             1 => Some(crate::elm::EditInfo::text("Nominal Voltage", self.nom_v)),
-            2 => Some(crate::elm::EditInfo::text("Warmup Time (s)", self.warm_time)),
-            3 => Some(crate::elm::EditInfo::text("Cooldown Time (s)", self.cool_time)),
+            2 => Some(crate::elm::EditInfo::text(
+                "Warmup Time (s)",
+                self.warm_time,
+            )),
+            3 => Some(crate::elm::EditInfo::text(
+                "Cooldown Time (s)",
+                self.cool_time,
+            )),
             _ => None,
         }
     }
@@ -3182,10 +3175,7 @@ impl Elm for AudioOutputElm {
         arr[1] = format!("V = {}", units::get_voltage_text(self.base.volts[0]));
         let ct = self.sample_count();
         let dur = self.sample_step * ct as f64;
-        arr[2] = format!(
-            "start = {}",
-            units::get_unit_text(self.data_start, "s")
-        );
+        arr[2] = format!("start = {}", units::get_unit_text(self.data_start, "s"));
         arr[3] = format!("dur = {}", units::get_unit_text(dur, "s"));
         arr[4] = if self.data_full {
             format!("samples = {ct}")
@@ -3548,19 +3538,7 @@ impl Elm for AudioInputElm {
 /// [`create_ce`] forwards to; their type codes are in those modules'
 /// `OWNED_TYPES`.
 pub const OWNED_TYPES: &[i32] = &[
-    'j' as i32,
-    'O' as i32,
-    173,
-    175,
-    176,
-    177,
-    181,
-    203,
-    206,
-    211,
-    350,
-    374,
-    411,
+    'j' as i32, 'O' as i32, 173, 175, 176, 177, 181, 203, 206, 211, 350, 374, 411,
 ];
 
 /// Class names `constructElement` accepts, as `(name, is_pnp)` for the JFET
@@ -3628,11 +3606,13 @@ pub fn create_ce(
 ) -> Option<Box<dyn Elm>> {
     // Elements owned by the neighbouring modules of this workstream. Each
     // returns `None` without consuming tokens when the type is not its own.
-    if let Some(e) = crate::elm::sources::create_ce(tint, x1, y1, x2, y2, f, toks, models, grid_size)
+    if let Some(e) =
+        crate::elm::sources::create_ce(tint, x1, y1, x2, y2, f, toks, models, grid_size)
     {
         return Some(e);
     }
-    if let Some(e) = crate::elm::measure::create_ce(tint, x1, y1, x2, y2, f, toks, models, grid_size)
+    if let Some(e) =
+        crate::elm::measure::create_ce(tint, x1, y1, x2, y2, f, toks, models, grid_size)
     {
         return Some(e);
     }
@@ -3892,8 +3872,8 @@ mod tests {
         assert!(e.temperature > 100.0);
         let t = e.temperature;
         let t25 = 273.15 + 25.0;
-        let expect = (10000.0 * (e.b25100 * ((1.0 / (t + 273.15)) - (1.0 / t25))).exp() + 0.5)
-            .floor();
+        let expect =
+            (10000.0 * (e.b25100 * ((1.0 / (t + 273.15)) - (1.0 / t25))).exp() + 0.5).floor();
         assert_eq!(e.resistance, expect);
         assert!(e.resistance < 1000.0, "R = {}", e.resistance);
 
@@ -3921,7 +3901,10 @@ mod tests {
         let mut ei = crate::elm::EditInfo::text("Slider Text", 0.0);
         ei.text = Some("Heat".to_string());
         e.set_edit_value(4, &ei, &mut st);
-        assert_eq!(e.edit_info(4).unwrap().text_value().as_deref(), Some("Heat"));
+        assert_eq!(
+            e.edit_info(4).unwrap().text_value().as_deref(),
+            Some("Heat")
+        );
     }
 
     #[test]

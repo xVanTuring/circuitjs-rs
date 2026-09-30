@@ -202,10 +202,20 @@ fn mbb_position_selects_the_poles_that_are_connected() {
             );
         } else if position == 0 {
             assert_close(i2, 0.0, 1e-12, "position 0: pole 2 is open");
-            assert_close(i1, (5.0 - 10.0) / 1000.0, 1e-6, "position 0: pole 1 feeds the load");
+            assert_close(
+                i1,
+                (5.0 - 10.0) / 1000.0,
+                1e-6,
+                "position 0: pole 1 feeds the load",
+            );
         } else {
             assert_close(i1, 0.0, 1e-12, "position 2: pole 1 is open");
-            assert_close(i2, (5.0 - 20.0) / 3000.0, 1e-6, "position 2: pole 2 feeds the load");
+            assert_close(
+                i2,
+                (5.0 - 20.0) / 3000.0,
+                1e-6,
+                "position 2: pole 2 feeds the load",
+            );
         }
         assert_eq!(
             (c.v(192, -16) - c.v(192, 16)).abs() < 1e-9,
@@ -233,7 +243,10 @@ fn mbb_switch_group_is_stored_and_edited() {
         .find(|l| l.starts_with("416 "))
         .map(|l| l.to_string())
         .expect("the switch did not survive the dump");
-    assert!(line.ends_with(" 0 false 3"), "group number not saved: {line}");
+    assert!(
+        line.ends_with(" 0 false 3"),
+        "group number not saved: {line}"
+    );
     c.reload();
     let idx = c.elm(ElmKind::MbbSwitch);
     assert_eq!(c.sim.elms[idx].edit_info(1).unwrap().value, 3.0);
@@ -511,5 +524,8 @@ fn a_scope_line_keeps_the_speed_it_was_saved_with() {
     // i.e. 100 / 4 = 25 times.
     c.run(100);
     c.assert_clean();
-    assert_eq!(c.sim.scopes[0].plots[0].ptr, 25, "sample count after 100 steps");
+    assert_eq!(
+        c.sim.scopes[0].plots[0].ptr, 25,
+        "sample count after 100 steps"
+    );
 }

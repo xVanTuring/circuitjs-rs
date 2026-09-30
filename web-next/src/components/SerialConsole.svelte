@@ -3,14 +3,14 @@
   Part of circuitjs-rs, a derivative work of CircuitJS1
   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
 
-  The serial console for firmware elements: what an Arduino sketch has printed, and
-  the box to answer it.
+  The serial console for firmware elements: what a sketch on an Arduino Uno or an
+  ESP32-C3 board has printed, and the box to answer it.
 
   The core hand out output a frame at a time — `takeArduinoSerial` drains — so the
   panel appends what arrived to a bounded log and the sketch's buffer stays small
-  however much it prints. Uploading goes straight to `uploadArduinoHex`, the same
-  Intel HEX path the core's own tests use, so a sketch built with the Arduino IDE
-  works without translation.
+  however much it prints. Uploading goes straight to the core's own loaders, so a
+  sketch built with the Arduino IDE works without translation: Intel HEX for the
+  Uno (`uploadArduinoHex`), a `.bin` image for the ESP32-C3 (`uploadFirmwareBin`).
 
   The reference front-end has no equivalent: a sketch's serial output is invisible
   there, which makes every interactive sketch unobservable.
@@ -24,10 +24,23 @@
 
   interface Board {
     index: number;
+    /** The element kind: `ArduinoUno` or `Esp32c3DevKit`. */
+    kind: string;
     /** The firmware status line, or '' when the board has none. */
     firmware: string;
     /** What the sketch has printed, oldest first. */
     log: string;
+  }
+
+  /** Element kinds that carry firmware and a console. */
+  const BOARD_KINDS = ['ArduinoUno', 'Esp32c3DevKit'];
+
+  function isBinaryBoard(kind: string): boolean {
+    return kind === 'Esp32c3DevKit';
+  }
+
+  function boardName(board: Board): string {
+    return `${isBinaryBoard(board.kind) ? 'ESP32-C3' : 'Arduino Uno'} #${board.index}`;
   }
 
   /** Frames between full rescans of the element list. */
@@ -58,21 +71,27 @@
     return typeof session.sim?.takeArduinoSerial === 'function';
   }
 
+  /** The kind of element `i`, or '' when its info does not parse. */
+  function kindOf(i: number): string {
+    try {
+      return (JSON.parse(session.sim?.elementInfo(i) ?? '{}') as { kind?: string }).kind ?? '';
+    } catch {
+      return '';
+    }
+  }
+
   /** Every board in the document, with or without firmware. */
   function scan(): void {
     const sim = session.sim;
     if (sim === null) return;
     const found: Board[] = [];
     for (let i = 0; i < sim.elementCount(); i++) {
-      let kind = '';
-      try {
-        kind = (JSON.parse(sim.elementInfo(i)) as { kind?: string }).kind ?? '';
-      } catch {
-        continue;
-      }
-      if (kind !== 'ArduinoUno') continue;
-      const known = boards.find((b) => b.index === i);
-      found.push({ index: i, firmware: sim.arduinoFirmware?.(i) ?? '', log: known?.log ?? '' });
+      const kind = kindOf(i);
+      if (!BOARD_KINDS.includes(kind)) continue;
+      // A log belongs to the board that printed it: another kind of board in
+      // the same slot starts empty.
+      const known = boards.find((b) => b.index === i && b.kind === kind);
+      found.push({ index: i, kind, firmware: sim.arduinoFirmware?.(i) ?? '', log: known?.log ?? '' });
     }
     boards = found;
     lastCount = sim.elementCount();
@@ -93,9 +112,9 @@
     if (changed) boards = next;
   }
 
-  function locate(index: number): void {
-    session.selectElement(index, false);
-    session.message(`Arduino Uno #${index}`);
+  function locate(board: Board): void {
+    session.selectElement(board.index, false);
+    session.message(boardName(board));
   }
 
   function send(index: number): void {
@@ -106,13 +125,14 @@
     drafts[index] = '';
   }
 
-  async function upload(index: number, event: Event): Promise<void> {
+  async function upload(board: Board, event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = ''; // so picking the same file again still fires
     if (file === undefined) return;
-    const text = await file.text();
-    const error = session.sim?.uploadArduinoHex?.(index, text);
+    const error = isBinaryBoard(board.kind)
+      ? session.sim?.uploadFirmwareBin?.(board.index, new Uint8Array(await file.arrayBuffer()))
+      : session.sim?.uploadArduinoHex?.(board.index, await file.text());
     if (error !== undefined && error !== null && error !== '') {
       session.message(error);
       return;
@@ -124,7 +144,12 @@
     const stop = session.onFrame(() => {
       if (!available()) return;
       frame++;
-      if (frame % RESCAN_EVERY === 0 || boards.length === 0 || session.elements !== lastCount) scan();
+      // A rescan parses every element's info, so it runs on a timer, on a change
+      // in size, and when a board's slot now holds another kind: loading a
+      // circuit with an ESP32-C3 where an Uno was keeps the count, and until the
+      // next rescan an upload would go to the other board's loader.
+      const stale = boards.some((b) => kindOf(b.index) !== b.kind);
+      if (frame % RESCAN_EVERY === 0 || boards.length === 0 || session.elements !== lastCount || stale) scan();
       else refresh();
       // Keep the newest line in sight unless the reader scrolled back.
       if (logEl !== null && logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24) {
@@ -141,8 +166,8 @@
     {#each boards as board (board.index)}
       <div class="board">
         <div class="head">
-          <button class="title" onclick={() => locate(board.index)} title={t('Select this element')}>
-            Arduino Uno #{board.index}
+          <button class="title" onclick={() => locate(board)} title={t('Select this element')}>
+            {boardName(board)}
           </button>
           <span class="firmware">{board.firmware || t('no firmware')}</span>
         </div>
@@ -157,9 +182,17 @@
               if (e.key === 'Enter') send(board.index);
             }}
           />
-          <label class="upload" title={t('Upload a sketch (.hex)')}>
+          <label
+            class="upload"
+            title={isBinaryBoard(board.kind) ? t('Upload firmware (.bin)') : t('Upload a sketch (.hex)')}
+          >
             {t('Upload')}
-            <input type="file" accept=".hex,.txt" data-testid="serial-upload" onchange={(e) => upload(board.index, e)} />
+            <input
+              type="file"
+              accept={isBinaryBoard(board.kind) ? '.bin' : '.hex,.txt'}
+              data-testid="serial-upload"
+              onchange={(e) => upload(board, e)}
+            />
           </label>
           <button onclick={() => (boards = boards.map((b) => (b.index === board.index ? { ...b, log: '' } : b)))}>
             {t('Clear')}

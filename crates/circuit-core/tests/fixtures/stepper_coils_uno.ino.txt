@@ -1,0 +1,36 @@
+// A bipolar stepper motor wired straight to D8..D11 (A+, A-, B+, B-), walked
+// through the four-wire sequence the Stepper library's stepMotor() uses:
+// 1010, 0110, 0101, 1001, one digitalWrite per wire in pin order.
+//
+// Everything happens in setup(): the first pattern, 100 steps forward at 500
+// steps a second, a pause, then 30 steps back.
+const int PINS[4] = {8, 9, 10, 11};
+const byte SEQUENCE[4] = {0b1010, 0b0110, 0b0101, 0b1001};
+int phase = 0;
+
+void stepMotor(int thisStep) {
+  for (int i = 0; i < 4; i++) {
+    digitalWrite(PINS[i], (SEQUENCE[thisStep] >> (3 - i)) & 1);
+  }
+}
+
+void walk(int steps, int dir) {
+  for (int i = 0; i < steps; i++) {
+    phase = (phase + dir + 4) % 4;
+    stepMotor(phase);
+    delay(2);
+  }
+}
+
+void setup() {
+  for (int i = 0; i < 4; i++) {
+    pinMode(PINS[i], OUTPUT);
+  }
+  stepMotor(phase);
+  delay(10);
+  walk(100, 1);
+  delay(50);
+  walk(30, -1);
+}
+
+void loop() {}

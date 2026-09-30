@@ -184,13 +184,25 @@ mod tests {
         avr.set_adc_inputs(5.0, 5.0, [1.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         start_conversion(&mut avr, 0x40, 7);
         avr.run(1663);
-        assert_eq!(avr.read_data(ADCSRA) & ADSC, ADSC, "still converting at 1663 cycles");
+        assert_eq!(
+            avr.read_data(ADCSRA) & ADSC,
+            ADSC,
+            "still converting at 1663 cycles"
+        );
         assert_eq!(avr.read_data(ADCSRA) & ADIF, 0, "no result yet");
         avr.run(1);
         assert_eq!(avr.read_data(ADCL), 0x00, "low byte of 256");
         assert_eq!(avr.read_data(ADCH), 0x01, "high byte of 256");
-        assert_eq!(avr.read_data(ADCSRA) & ADSC, 0, "ADSC clears when the result lands");
-        assert_eq!(avr.read_data(ADCSRA) & ADIF, ADIF, "completion raises the flag");
+        assert_eq!(
+            avr.read_data(ADCSRA) & ADSC,
+            0,
+            "ADSC clears when the result lands"
+        );
+        assert_eq!(
+            avr.read_data(ADCSRA) & ADIF,
+            ADIF,
+            "completion raises the flag"
+        );
     }
 
     #[test]
@@ -215,13 +227,19 @@ mod tests {
         avr.set_adc_inputs(5.0, 5.0, [0.55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         start_conversion(&mut avr, 0xC0, 7);
         avr.run(1664);
-        assert_eq!(u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)), 512);
+        assert_eq!(
+            u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)),
+            512
+        );
 
         let mut avr = nops();
         avr.set_adc_inputs(5.0, 5.0, [0.0; 8]);
         start_conversion(&mut avr, 0xCE, 7); // MUX 14 = the 1.1 V bandgap
         avr.run(1664);
-        assert_eq!(u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)), 1023);
+        assert_eq!(
+            u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL)),
+            1023
+        );
 
         // The AREF pin is the third reference source (REFS = 00); with
         // nothing wired to it there is no reference and no conversion.
@@ -254,7 +272,10 @@ mod tests {
         start_conversion(&mut avr, 0x48, 7); // REFS = 01 (AVcc), MUX = 8
         avr.run(1664);
         let code = u16::from(avr.read_data(ADCH)) << 8 | u16::from(avr.read_data(ADCL));
-        assert!((60..=68).contains(&code), "against AVcc it reads 64ish, read {code}");
+        assert!(
+            (60..=68).contains(&code),
+            "against AVcc it reads 64ish, read {code}"
+        );
     }
 
     #[test]
@@ -291,12 +312,20 @@ mod tests {
         avr.write_data(SREG, F_I);
         avr.write_data(ADCSRA, ADEN | ADIE | ADSC | 7);
         avr.run(1664);
-        assert_eq!(avr.read_data(ADCSRA) & ADIF, ADIF, "the conversion finished");
+        assert_eq!(
+            avr.read_data(ADCSRA) & ADIF,
+            ADIF,
+            "the conversion finished"
+        );
         avr.run(4);
         // _VECTOR(21) is the ADC: word 2 * 21 = 42.
         assert_eq!(avr.pc, 42, "the ADC vector was taken");
         assert!(!avr.flag(F_I), "taking the interrupt cleared I");
-        assert_eq!(avr.read_data(ADCSRA) & ADIF, 0, "entering the vector cleared the flag");
+        assert_eq!(
+            avr.read_data(ADCSRA) & ADIF,
+            0,
+            "entering the vector cleared the flag"
+        );
     }
 
     #[test]

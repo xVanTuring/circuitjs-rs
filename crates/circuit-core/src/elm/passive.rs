@@ -68,7 +68,10 @@ impl Elm for ResistorElm {
     fn get_info(&self, arr: &mut Vec<String>) {
         arr[0] = "resistor".to_string();
         crate::elm::basic_info(self, arr);
-        arr[3] = format!("R = {}", units::get_unit_text(self.resistance, units::OHM_STRING));
+        arr[3] = format!(
+            "R = {}",
+            units::get_unit_text(self.resistance, units::OHM_STRING)
+        );
         arr[4] = format!("P = {}", units::get_unit_text(self.get_power(), "W"));
     }
 
@@ -81,8 +84,12 @@ impl Elm for ResistorElm {
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let hs = 6i32;
-        let (point1, point2, lead1, lead2) =
-            (self.base.point1, self.base.point2, self.base.lead1, self.base.lead2);
+        let (point1, point2, lead1, lead2) = (
+            self.base.point1,
+            self.base.point2,
+            self.base.lead1,
+            self.base.lead2,
+        );
         self.set_bbox_pts(point1, point2, hs as f64);
         self.draw2leads(d, ctx);
 
@@ -111,14 +118,8 @@ impl Elm for ResistorElm {
         if !ctx.s.euro_resistors {
             let mut prev = Point::new(0, 0);
             for i in 0..4 {
-                let p1 = Point::new(
-                    (((1 + 4 * i) as f64) * len / 16.0) as i32,
-                    hs,
-                );
-                let p2 = Point::new(
-                    (((3 + 4 * i) as f64) * len / 16.0) as i32,
-                    -hs,
-                );
+                let p1 = Point::new((((1 + 4 * i) as f64) * len / 16.0) as i32, hs);
+                let p2 = Point::new((((3 + 4 * i) as f64) * len / 16.0) as i32, -hs);
                 d.draw_line(prev.x, prev.y, p1.x, p1.y);
                 d.draw_line(p1.x, p1.y, p2.x, p2.y);
                 prev = p2;
@@ -495,7 +496,12 @@ impl Elm for PolarCapacitorElm {
         for i in 0..=7 {
             let q = (i as f64 - 3.5) / 3.5;
             let off = 5.0 * (1.0 - (1.0 - q * q).sqrt());
-            pts.push(crate::geom::interp_point_offset(p20, p21, i as f64 / 7.0, off));
+            pts.push(crate::geom::interp_point_offset(
+                p20,
+                p21,
+                i as f64 / 7.0,
+                off,
+            ));
         }
         self.cap.plate_points = Some(pts);
         let dsign = self.cap.base.dsign as f64;
@@ -761,8 +767,12 @@ impl Elm for InductorElm {
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         let (v0, v1) = (self.base.volts[0], self.base.volts[1]);
         let hs = 8;
-        let (point1, point2, lead1, lead2) =
-            (self.base.point1, self.base.point2, self.base.lead1, self.base.lead2);
+        let (point1, point2, lead1, lead2) = (
+            self.base.point1,
+            self.base.point2,
+            self.base.lead1,
+            self.base.lead2,
+        );
         self.set_bbox_pts(point1, point2, hs as f64);
         self.draw2leads(d, ctx);
         let hl = self.needs_highlight(ctx);
@@ -780,7 +790,10 @@ impl Elm for InductorElm {
 
     fn edit_info(&self, n: usize) -> Option<crate::elm::EditInfo> {
         match n {
-            0 => Some(crate::elm::EditInfo::text("Inductance (H)", self.inductance)),
+            0 => Some(crate::elm::EditInfo::text(
+                "Inductance (H)",
+                self.inductance,
+            )),
             1 => Some(crate::elm::EditInfo::checkbox(
                 "Trapezoidal Approximation",
                 0.0,
@@ -801,7 +814,8 @@ impl Elm for InductorElm {
                 self.base.flags |= CAP_FLAG_BACK_EULER;
             }
         }
-        self.ind.setup(self.inductance, self.base.current, self.base.flags);
+        self.ind
+            .setup(self.inductance, self.base.current, self.base.flags);
     }
 
     fn shortcut(&self) -> char {

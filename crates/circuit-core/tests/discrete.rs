@@ -53,7 +53,8 @@ fn edit_field(c: &mut Circuit, idx: usize, n: usize, value: f64) {
 /// and `Vds = 16.4 V > Vgs - Vp = 1.6 V`, confirming saturation.
 #[test]
 fn jfet_self_biased_stage_satisfies_the_square_law() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 20 0 0 0.5
 v 0 0 0 64 0 0 40 -2 0 0 0.5
 g 0 0 0 -16 0
@@ -63,7 +64,8 @@ j 64 64 64 128 0 -4 0.00125
 w 0 64 64 64 0
 r 48 128 48 192 0 250
 g 48 192 48 208 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let j = c.elm(ElmKind::Jfet);
@@ -90,7 +92,8 @@ g 48 192 48 208 0
 /// `Id = Vds*1e-8`, which is under a microamp.
 #[test]
 fn jfet_is_off_below_the_pinch_off_voltage() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 20 0 0 0.5
 v 0 0 0 64 0 0 40 -5 0 0 0.5
 g 0 0 0 -16 0
@@ -100,7 +103,8 @@ j 64 64 64 128 0 -4 0.00125
 w 0 64 64 64 0
 w 48 128 48 192 0
 g 48 192 48 208 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let j = c.elm(ElmKind::Jfet);
@@ -121,7 +125,8 @@ fn scr_circuit(gate_volts: f64, r1: f64) -> Circuit {
 v 0 0 0 32 0 0 40 20 0 0 0.5
 g 0 0 0 -16 0
 ";
-    let net = format!("r 0 32 64 32 0 {r1}\n177 64 32 64 96 1 0 0 0.01 0.0082 50\ng 64 96 64 112 0\n");
+    let net =
+        format!("r 0 32 64 32 0 {r1}\n177 64 32 64 96 1 0 0 0.01 0.0082 50\ng 64 96 64 112 0\n");
     let probe = Circuit::new(&format!("{prefix}{net}"));
     let g = probe.sim.elms[probe.elm(ElmKind::Scr)].post(2);
     Circuit::new(&format!(
@@ -148,7 +153,11 @@ fn scr_stays_off_below_the_gate_trigger() {
     c.run_until_settled();
     c.assert_clean();
     let s = c.elm(ElmKind::Scr);
-    assert!(c.v(64, 32) > 15.0, "anode should sit near the rail, got {}", c.v(64, 32));
+    assert!(
+        c.v(64, 32) > 15.0,
+        "anode should sit near the rail, got {}",
+        c.v(64, 32)
+    );
     // Only the 1e6 off-resistance conducts: 20 V / 1 MΩ = 20 µA.
     assert!(
         c.sim.elms[s].get_current_into_node(1).abs() < 1e-4,
@@ -301,7 +310,11 @@ fn triac_conducts_when_the_gate_is_driven() {
     // On, the internal switch is 10 mΩ, so the current is set by the 1 kΩ
     // limiter and the forward diode drop: (20 - 0.8)/1000 ≈ 19 mA.
     assert_between(c.current(t).abs(), 0.015, 0.025, "on-state current");
-    assert!(c.v(64, 32) < 2.0, "MT2 should collapse, got {}", c.v(64, 32));
+    assert!(
+        c.v(64, 32) < 2.0,
+        "MT2 should collapse, got {}",
+        c.v(64, 32)
+    );
 }
 
 // ===========================================================================
@@ -415,25 +428,33 @@ w 0 96 0 0 0
 /// conducts like the diode it is.
 #[test]
 fn varactor_blocks_in_reverse_and_conducts_in_forward() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 -5 0 0 0.5
 g 0 0 0 -16 0
 176 0 32 0 96 0 0 4e-12
 w 0 96 0 0 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let v = c.elm(ElmKind::Varactor);
     // The junction blocks, so only the capacitance's displacement current and
     // the diode leakage remain: microamps, against the amperes below.
-    assert!(c.current(v).abs() < 1e-4, "reverse current {}", c.current(v));
+    assert!(
+        c.current(v).abs() < 1e-4,
+        "reverse current {}",
+        c.current(v)
+    );
 
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 2 0 0 0.5
 g 0 0 0 -16 0
 176 0 32 0 96 0 0 4e-12
 w 0 96 0 0 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let v = c.elm(ElmKind::Varactor);
@@ -536,7 +557,10 @@ w 64 0 0 0 0
 
     let hot = build(0.9);
     assert_close(hot.v(64, 32), 0.312, 0.05, "midpoint at 130 °C");
-    assert!(hot.v(64, 32) < c.v(64, 32), "heating must lower the midpoint");
+    assert!(
+        hot.v(64, 32) < c.v(64, 32),
+        "heating must lower the midpoint"
+    );
 }
 
 /// Photoresistor divider: 10 V --[Rd]--+--[LDR]-- gnd.
@@ -568,7 +592,12 @@ w 64 0 0 0 0
     };
 
     let dark = build(0.34);
-    assert_close(dark.v(64, 32), 10.0 * 66339.0 / 116339.0, 0.01, "dim midpoint");
+    assert_close(
+        dark.v(64, 32),
+        10.0 * 66339.0 / 116339.0,
+        0.01,
+        "dim midpoint",
+    );
 
     let bright = build(0.90);
     assert_close(
@@ -599,12 +628,14 @@ w 64 0 0 0 0
 fn lamp_inrush_current_exceeds_the_steady_state_current() {
     // A 40x faster thermal time constant keeps the test short; both constants
     // scale together, so the steady state is unchanged.
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 120 0 0 0.5
 g 0 0 0 -16 0
 181 0 32 0 64 0 300 100 120 0.01 0.01
 w 0 64 0 0 0
-");
+",
+    );
     c.run(1);
     c.assert_clean();
     let lamp = c.elm(ElmKind::Lamp);
@@ -630,7 +661,8 @@ w 0 64 0 0 0
 
 #[test]
 fn output_element_reads_the_node_voltage() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 5 0 0 0.5
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
@@ -638,7 +670,8 @@ r 64 32 64 96 0 1000
 w 64 96 64 0 0
 w 64 0 0 0 0
 O 64 32 64 128 0 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let o = c.elm(ElmKind::Output);
@@ -654,13 +687,15 @@ O 64 32 64 128 0 0
 #[test]
 fn sweep_source_runs_and_advances_its_frequency() {
     // Log sweep from 100 Hz to 10 kHz over 10 ms, loaded by 1 kΩ.
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 170 0 32 0 64 0 100 10000 5 0.01
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 32 64 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_for(0.002);
     c.assert_clean();
     let s = c.elm(ElmKind::Sweep);
@@ -674,13 +709,15 @@ w 64 0 0 0 0
 
 #[test]
 fn am_source_runs_with_the_stated_amplitude() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 200 0 32 0 64 0 1000 250 5
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 32 64 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_for(0.002);
     c.assert_clean();
     let a = c.elm(ElmKind::Am);
@@ -693,13 +730,15 @@ w 64 0 0 0 0
 
 #[test]
 fn fm_source_runs_and_stays_within_its_amplitude() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 201 0 32 0 64 0 800 40 5 200
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 32 64 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_for(0.002);
     c.assert_clean();
     let f = c.elm(ElmKind::Fm);
@@ -711,18 +750,25 @@ w 64 0 0 0 0
 
 #[test]
 fn antenna_source_runs_and_stays_bounded() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 A 0 32 0 64 0 1 0 0 0 0 0.5
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 32 64 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_for(0.001);
     c.assert_clean();
     let a = c.elm(ElmKind::Antenna);
     // Three tones of amplitude 3*(1.3+1) plus the 3 V FM term: |v| < 3*2.3*3+3.
-    assert_between(c.v_diff(a).abs(), 0.0, 3.0 * 2.3 * 3.0 + 3.0 + 0.01, "antenna");
+    assert_between(
+        c.v_diff(a).abs(),
+        0.0,
+        3.0 * 2.3 * 3.0 + 3.0 + 0.01,
+        "antenna",
+    );
 }
 
 // ===========================================================================
@@ -732,11 +778,13 @@ w 64 0 0 0 0
 /// The audio output records; it must not try to reach a device.
 #[test]
 fn audio_output_records_without_a_device() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1000 1 0 0 0.5
 g 0 0 0 -16 0
 211 0 32 0 64 0 0.01 8000 1
-");
+",
+    );
     c.run_for(0.01);
     c.assert_clean();
     let a = c.elm(ElmKind::AudioOutput);
@@ -747,13 +795,15 @@ g 0 0 0 -16 0
 
 #[test]
 fn audio_input_is_a_quiet_rail_with_no_file() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 411 0 32 0 64 0 1 0 0 0 5 0 0
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 32 64 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_for(0.001);
     c.assert_clean();
     let a = c.elm(ElmKind::AudioInput);
@@ -874,7 +924,12 @@ fn corpus_uses_the_new_elements_without_breaking() {
 
     eprintln!("discrete/measure/source elements in the corpus:");
     for (t, n) in &usage {
-        eprintln!("  {:>4} ({:>3}) {} : {n} circuits", *t, *t as u8 as char, type_name(*t));
+        eprintln!(
+            "  {:>4} ({:>3}) {} : {n} circuits",
+            *t,
+            *t as u8 as char,
+            type_name(*t)
+        );
     }
     eprintln!("  {ran} circuits contain at least one of them");
     eprintln!("  skipped {skipped} circuits that still use unported dump types");
@@ -911,7 +966,10 @@ fn types_all_ported(text: &str) -> bool {
         let Some(first) = typ.chars().next() else {
             continue;
         };
-        if matches!(first, 'o' | 'h' | '$' | '!' | '%' | '?' | 'B' | '.' | '3' | '&') {
+        if matches!(
+            first,
+            'o' | 'h' | '$' | '!' | '%' | '?' | 'B' | '.' | '3' | '&'
+        ) {
             continue;
         }
         let tint = if first.is_ascii_digit() {
@@ -984,5 +1042,3 @@ fn is_known_stop_message(msg: &str) -> bool {
                 | "stop trigger"
         )
 }
-
-

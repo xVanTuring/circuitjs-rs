@@ -45,34 +45,46 @@ fn ammeter_reads_the_series_current() {
     // The meter reads the same value it reports in the info panel.
     let mut info = vec![String::new(); circuit_core::elm::INFO_LEN];
     c.sim.elms[a].get_info(&mut info);
-    assert!(info[0] == "Ammeter" && info[1].starts_with("I = "), "{info:?}");
+    assert!(
+        info[0] == "Ammeter" && info[1].starts_with("I = "),
+        "{info:?}"
+    );
 }
 
 /// The reading follows the meter's orientation: reversing its posts flips the
 /// sign of the same current.
 #[test]
 fn ammeter_sign_follows_its_post_order() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 10 0 0 0.5
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 370 64 0 64 32 1 0 0
 w 64 0 0 0 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
-    assert_close(c.current(c.elm(ElmKind::Ammeter)), -0.01, 1e-6, "reversed meter");
+    assert_close(
+        c.current(c.elm(ElmKind::Ammeter)),
+        -0.01,
+        1e-6,
+        "reversed meter",
+    );
 }
 
 #[test]
 fn ammeter_current_is_zero_in_an_open_circuit() {
     // The ammeter alone across the supply with no load: the loop has no
     // resistance, which the simulator rejects rather than reporting a value.
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 10 0 0 0.5
 g 0 0 0 -16 0
 370 0 32 0 0 1 0 0
-");
+",
+    );
     c.run_until_settled();
     assert!(
         c.sim.st.stop_message.is_some(),
@@ -85,11 +97,13 @@ g 0 0 0 -16 0
 /// RMS of a sine of amplitude A is A/√2 = 0.7071 V.
 #[test]
 fn test_point_rms_of_a_sine() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1000 1 0 0 0.5
 g 0 0 0 -16 0
 368 0 32 0 64 0 1
-");
+",
+    );
     c.run_for(0.02);
     c.assert_clean();
     let tp = c.elm(ElmKind::TestPoint);
@@ -104,11 +118,13 @@ g 0 0 0 -16 0
 /// is 0.5 and the peak-to-peak is 2 V.
 #[test]
 fn test_point_duty_cycle_and_peaks_of_a_square_wave() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 2 1000 1 0 0 0.5
 g 0 0 0 -16 0
 368 0 32 0 64 0 9
-");
+",
+    );
     c.run_for(0.02);
     c.assert_clean();
     let tp = c.elm(ElmKind::TestPoint);
@@ -119,11 +135,13 @@ g 0 0 0 -16 0
 /// 4 V peak, 1 kHz square wave read by a test point as peak-to-peak.
 #[test]
 fn test_point_peak_to_peak() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 2 1000 2 0 0 0.5
 g 0 0 0 -16 0
 368 0 32 0 64 0 4
-");
+",
+    );
     c.run_for(0.02);
     c.assert_clean();
     let tp = c.elm(ElmKind::TestPoint);
@@ -139,11 +157,13 @@ g 0 0 0 -16 0
 /// back to 20 − 16 = 4.
 #[test]
 fn data_recorder_fills_and_wraps() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 3 0 0 0.5
 g 0 0 0 -16 0
 210 0 32 0 64 0 16
-");
+",
+    );
     c.run(20);
     c.assert_clean();
     let dr = c.elm(ElmKind::DataRecorder);
@@ -160,11 +180,13 @@ g 0 0 0 -16 0
 /// 5 sin(2π·1000·t) = 1  =>  t = asin(0.2) / (2π·1000) = 32.0 µs.
 #[test]
 fn stop_trigger_halts_on_the_first_crossing() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1000 5 0 0 0.5
 g 0 0 0 -16 0
 408 0 32 0 64 0 1 0 0
-");
+",
+    );
     c.run_for(0.02);
     c.assert_finite();
     assert_eq!(
@@ -191,11 +213,13 @@ g 0 0 0 -16 0
 /// defect.)
 #[test]
 fn scope_element_captures_a_sine() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 781.25 1 0 0 0.5
 g 0 0 0 -16 0
 403 64 64 192 128 0 0_4_0_4096_0.5_1_1_1
-");
+",
+    );
     c.run_for(0.005);
     c.assert_clean();
     let sc = c.elm(ElmKind::Scope);
@@ -223,11 +247,13 @@ g 0 0 0 -16 0
 /// count. `1/(32 × 20 µs)` = 1562.5 Hz, the source's own frequency.
 #[test]
 fn scope_element_reports_the_source_frequency() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1562.5 1 0 0 0.5
 g 0 0 0 -16 0
 403 64 64 192 128 0 0_4_0_4096_0.5_1_1_1
-");
+",
+    );
     c.run_for(0.005);
     c.assert_clean();
     let sc = c.elm(ElmKind::Scope);
@@ -258,7 +284,10 @@ o 0 4 0 4160 0.5 1 0 2 0 3
 fn a_2d_scope_feeds_its_xy_ring_once_per_timestep() {
     let mut c = Circuit::new(XY_CIRCUIT);
     assert_eq!(c.sim.scopes.len(), 1);
-    assert!(c.sim.scopes[0].plot_2d, "the file's flags put it in 2D mode");
+    assert!(
+        c.sim.scopes[0].plot_2d,
+        "the file's flags put it in 2D mode"
+    );
 
     c.run_for(0.005);
     c.assert_clean();
@@ -307,13 +336,15 @@ fn a_2d_scope_feeds_its_xy_ring_once_per_timestep() {
 /// the embedded scope's `timeStep`, 2D branch and all.
 #[test]
 fn a_2d_scope_element_feeds_its_xy_ring_too() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1000 5 0 0 0.5
 g 0 0 0 -16 0
 r 0 32 64 32 0 1000
 w 64 0 0 0 0
 403 64 64 192 128 0 0_4_0_4160_0.5_1_1_2_0_3
-");
+",
+    );
     c.run_for(0.001);
     c.assert_clean();
     let sc = c.elm(ElmKind::Scope);
@@ -330,9 +361,11 @@ w 64 0 0 0 0
 
 #[test]
 fn scope_element_defaults_are_sane() {
-    let c = Circuit::new("\
+    let c = Circuit::new(
+        "\
 403 64 64 192 128 0 0_4_0_4096_0.5_1_1_1
-");
+",
+    );
     let sc = c.elm(ElmKind::Scope);
     let e = &c.sim.elms[sc];
     assert_eq!(e.post_count(), 0, "an undocked scope connects to nothing");
@@ -343,7 +376,8 @@ fn scope_element_defaults_are_sane() {
 /// All four measurement elements in one circuit must not disturb each other.
 #[test]
 fn measurement_elements_compose() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 5 0 0 0.5
 g 0 0 0 -16 0
 r 0 32 64 32 0 2000
@@ -351,11 +385,17 @@ r 0 32 64 32 0 2000
 w 64 0 0 0 0
 368 0 32 0 96 0 0
 210 0 32 0 128 0 8
-");
+",
+    );
     c.run(12);
     c.assert_clean();
     // I = 5 V / 2 kΩ = 2.5 mA.
-    assert_close(c.current(c.elm(ElmKind::Ammeter)).abs(), 0.0025, 1e-6, "current");
+    assert_close(
+        c.current(c.elm(ElmKind::Ammeter)).abs(),
+        0.0025,
+        1e-6,
+        "current",
+    );
     assert_close(c.v(0, 32), 5.0, 1e-9, "source node");
     let tp = c.elm(ElmKind::TestPoint);
     assert_close(
@@ -563,11 +603,13 @@ fn ammeter_rms_of_a_sine_is_amplitude_over_root_two() {
 /// unlike the probe's, which only `draw` writes.
 #[test]
 fn test_point_headline_is_the_selected_rms() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 1 1000 10 0 0 0.5
 g 0 0 0 -16 0
 368 0 32 0 64 0 1
-");
+",
+    );
     c.run_for(0.02);
     c.assert_clean();
     let tp = c.elm(ElmKind::TestPoint);
@@ -582,31 +624,45 @@ g 0 0 0 -16 0
     // was selected from, so they agree exactly.
     assert_eq!(head.value, value(&m, "Vrms"));
     // The element's own scope reading is that same number.
-    assert_eq!(head.value, c.scope_value(tp, circuit_core::scope::VAL_VOLTAGE));
+    assert_eq!(
+        head.value,
+        c.scope_value(tp, circuit_core::scope::VAL_VOLTAGE)
+    );
 
     // One period of a 1 kHz sine is 1/f = 1 ms, and the element measures the
     // high time as the half of it, so its duty cycle is 0.5.
     assert_close(value(&m, "Period"), 1e-3, 0.02, "period");
     assert_close(value(&m, "Duty cycle"), 0.5, 0.05, "duty cycle");
     assert_close(value(&m, "Pulse width"), 5e-4, 0.05, "pulse width");
-    assert_eq!(row(&m, "Period").unit, "S", "the element labels seconds 'S'");
+    assert_eq!(
+        row(&m, "Period").unit,
+        "S",
+        "the element labels seconds 'S'"
+    );
 }
 
 /// A 16-sample recorder on a steady 3 V node, run for 20 timesteps: the buffer
 /// fills exactly once, so `sample_count()` is its capacity.
 #[test]
 fn data_recorder_export_text_matches_its_sample_count() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 3 0 0 0.5
 g 0 0 0 -16 0
 210 0 32 0 64 0 16
-");
+",
+    );
     c.run(20);
     c.assert_clean();
     let dr = c.elm(ElmKind::DataRecorder);
     let m = c.sim.elms[dr].measurement().expect("a recorder measures");
     assert_eq!(m.kind, "DataRecorder");
-    assert_close(m.headline().expect("a headline").value, 3.0, 1e-9, "node voltage");
+    assert_close(
+        m.headline().expect("a headline").value,
+        3.0,
+        1e-9,
+        "node voltage",
+    );
 
     // The panel's own "Samples" row is `sample_count()`: 20 timesteps into a
     // 16-deep ring leaves all 16 slots holding a sample.
@@ -628,7 +684,12 @@ g 0 0 0 -16 0
         "one header line plus one line per sample"
     );
     assert_eq!(lines[0], "# time step = 0.000005 sec");
-    assert_close(c.sim.st.time_step, 5e-6, 1e-12, "the timestep the header carries");
+    assert_close(
+        c.sim.st.time_step,
+        5e-6,
+        1e-12,
+        "the timestep the header carries",
+    );
     // Every sample line is the 3 V the node sits at.
     for line in &lines[1..] {
         assert_eq!(*line, "3");
@@ -649,11 +710,13 @@ fn only_recorders_export_text() {
 
 #[test]
 fn stop_trigger_reports_its_node_and_its_arming() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 5 0 0 0.5
 g 0 0 0 -16 0
 408 0 32 0 64 0 5 0 0
-");
+",
+    );
     c.run_until_settled();
     let st = c.elm(ElmKind::StopTrigger);
     let m = c.sim.elms[st].measurement().expect("a trigger measures");
@@ -679,11 +742,13 @@ g 0 0 0 -16 0
 /// node voltage.
 #[test]
 fn stop_trigger_rows_track_the_threshold_and_the_delay() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 1 0 0 0.5
 g 0 0 0 -16 0
 408 0 32 0 64 0 5 1 0.25
-");
+",
+    );
     c.run(1);
     c.assert_clean();
     let st = c.elm(ElmKind::StopTrigger);
@@ -700,20 +765,29 @@ g 0 0 0 -16 0
 /// A logic input driving 5 V into a 1 kΩ load, at switch position 1 (high).
 #[test]
 fn logic_input_reports_its_voltage_and_position() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 L 0 0 0 32 0 1 false 5 0
 w 0 0 32 0 0
 r 32 0 32 32 0 1000
 g 32 32 32 32 0
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let li = c.elm(ElmKind::LogicInput);
-    let m = c.sim.elms[li].measurement().expect("a logic input measures");
+    let m = c.sim.elms[li]
+        .measurement()
+        .expect("a logic input measures");
     assert_eq!(m.kind, "LogicInput");
     assert_eq!(m.label, "logic input");
     // Position 1 drives the high level, which the file sets to 5 V.
-    assert_close(m.headline().expect("a headline").value, 5.0, 1e-6, "hi level");
+    assert_close(
+        m.headline().expect("a headline").value,
+        5.0,
+        1e-6,
+        "hi level",
+    );
     assert_eq!(value(&m, "Position"), 1.0);
     // I = 5 V / 1 kΩ = 5 mA, which the element drives out of its post.
     assert_close(c.current(li), 0.005, 1e-6, "load current");
@@ -721,15 +795,19 @@ g 32 32 32 32 0
 
 #[test]
 fn logic_output_reports_its_node_and_threshold() {
-    let mut c = Circuit::new("\
+    let mut c = Circuit::new(
+        "\
 v 0 0 0 32 0 0 40 5 0 0 0.5
 g 0 0 0 -16 0
 M 0 32 0 64 0 2.5
-");
+",
+    );
     c.run_until_settled();
     c.assert_clean();
     let lo = c.elm(ElmKind::LogicOutput);
-    let m = c.sim.elms[lo].measurement().expect("a logic output measures");
+    let m = c.sim.elms[lo]
+        .measurement()
+        .expect("a logic output measures");
     assert_eq!(m.kind, "LogicOutput");
     assert_eq!(m.label, "logic output");
     // The headline is the node voltage, not the element's `value` string, which
@@ -748,7 +826,11 @@ const MEASURING: &[(ElmKind, &str, &str)] = &[
     (ElmKind::Ammeter, "370 0 0 64 0 1 0 0", "Ammeter"),
     (ElmKind::DataRecorder, "210 0 0 64 0 0 512", "DataRecorder"),
     (ElmKind::StopTrigger, "408 0 0 64 0 0 1 0 0", "StopTrigger"),
-    (ElmKind::LogicInput, "L 0 0 0 64 0 1 false 5 0", "LogicInput"),
+    (
+        ElmKind::LogicInput,
+        "L 0 0 0 64 0 1 false 5 0",
+        "LogicInput",
+    ),
     (ElmKind::LogicOutput, "M 0 0 0 64 0 2.5", "LogicOutput"),
 ];
 
@@ -760,49 +842,162 @@ const MEASURING: &[(ElmKind, &str, &str)] = &[
 /// something. A new probe-like element therefore cannot be added without a
 /// decision — and, if it measures, without a row in `MEASURING`.
 const NOT_MEASURING: &[ElmKind] = &[
-    ElmKind::CircuitElm, ElmKind::GraphicElm, ElmKind::ChipElm, ElmKind::CompositeElm,
-    ElmKind::VoltageElm, ElmKind::RailElm, ElmKind::DiodeElm, ElmKind::CapacitorElm,
-    ElmKind::CurrentElm, ElmKind::SwitchElm, ElmKind::AnalogSwitchElm, ElmKind::InvertingSchmittElm,
-    ElmKind::OpAmpElm, ElmKind::TransistorElm, ElmKind::MosfetElm, ElmKind::JfetElm,
-    ElmKind::DarlingtonElm, ElmKind::VCCSElm, ElmKind::CC2Elm, ElmKind::Wire,
-    ElmKind::Ground, ElmKind::LabeledNode, ElmKind::Box, ElmKind::Text,
-    ElmKind::Scope, ElmKind::Resistor, ElmKind::Capacitor, ElmKind::PolarCapacitor,
-    ElmKind::Inductor, ElmKind::Pot, ElmKind::Transformer, ElmKind::TappedTransformer,
-    ElmKind::CustomTransformer, ElmKind::TransLine, ElmKind::Fuse, ElmKind::SparkGap,
-    ElmKind::Memristor, ElmKind::Crystal, ElmKind::Voltage, ElmKind::DcVoltage,
-    ElmKind::AcVoltage, ElmKind::Rail, ElmKind::AcRail, ElmKind::Clock,
-    ElmKind::SquareRail, ElmKind::Noise, ElmKind::VarRail, ElmKind::Sweep,
-    ElmKind::Am, ElmKind::Fm, ElmKind::Antenna, ElmKind::AudioInput,
-    ElmKind::Current, ElmKind::OhmMeter, ElmKind::Diode, ElmKind::Zener,
-    ElmKind::Varactor, ElmKind::TunnelDiode, ElmKind::Led, ElmKind::LedArray,
-    ElmKind::Transistor, ElmKind::Npn, ElmKind::Pnp, ElmKind::Mosfet,
-    ElmKind::NMos, ElmKind::PMos, ElmKind::Jfet, ElmKind::NJfet,
-    ElmKind::Scr, ElmKind::Diac, ElmKind::Triac, ElmKind::Triode,
-    ElmKind::OpAmp, ElmKind::OpAmpSwap, ElmKind::NpnDarlington, ElmKind::PnpDarlington,
-    ElmKind::Relay, ElmKind::TimeDelayRelay, ElmKind::Gate, ElmKind::AndGate,
-    ElmKind::NandGate, ElmKind::OrGate, ElmKind::NorGate, ElmKind::XorGate,
-    ElmKind::Inverter, ElmKind::Schmitt, ElmKind::InvertingSchmitt, ElmKind::DFlipFlop,
-    ElmKind::JKFlipFlop, ElmKind::TFlipFlop, ElmKind::Latch, ElmKind::Monostable,
-    ElmKind::Counter, ElmKind::RingCounter, ElmKind::SevenSeg, ElmKind::SevenSegDecoder,
-    ElmKind::Multiplexer, ElmKind::DeMultiplexer, ElmKind::SipoShift, ElmKind::PisoShift,
-    ElmKind::HalfAdder, ElmKind::FullAdder, ElmKind::Sram, ElmKind::TriState,
-    ElmKind::SeqGen, ElmKind::Timer, ElmKind::PhaseComp, ElmKind::Dac,
-    ElmKind::Adc, ElmKind::Vco, ElmKind::CustomLogic, ElmKind::Switch,
-    ElmKind::PushSwitch, ElmKind::MbbSwitch, ElmKind::Switch2, ElmKind::Vcvs,
-    ElmKind::Vccs, ElmKind::Ccvs, ElmKind::Cccs, ElmKind::Cc2,
-    ElmKind::Cc2Neg, ElmKind::Comparator, ElmKind::Ota, ElmKind::Optocoupler,
-    ElmKind::OpAmpReal, ElmKind::CustomComposite, ElmKind::DcMotor, ElmKind::ThermistorNtc,
-    ElmKind::Ldr, ElmKind::AudioOutput, ElmKind::Lamp, ElmKind::Output,
+    ElmKind::CircuitElm,
+    ElmKind::GraphicElm,
+    ElmKind::ChipElm,
+    ElmKind::CompositeElm,
+    ElmKind::VoltageElm,
+    ElmKind::RailElm,
+    ElmKind::DiodeElm,
+    ElmKind::CapacitorElm,
+    ElmKind::CurrentElm,
+    ElmKind::SwitchElm,
+    ElmKind::AnalogSwitchElm,
+    ElmKind::InvertingSchmittElm,
+    ElmKind::OpAmpElm,
+    ElmKind::TransistorElm,
+    ElmKind::MosfetElm,
+    ElmKind::JfetElm,
+    ElmKind::DarlingtonElm,
+    ElmKind::VCCSElm,
+    ElmKind::CC2Elm,
+    ElmKind::Wire,
+    ElmKind::Ground,
+    ElmKind::LabeledNode,
+    ElmKind::Box,
+    ElmKind::Text,
+    ElmKind::Scope,
+    ElmKind::Resistor,
+    ElmKind::Capacitor,
+    ElmKind::PolarCapacitor,
+    ElmKind::Inductor,
+    ElmKind::Pot,
+    ElmKind::Transformer,
+    ElmKind::TappedTransformer,
+    ElmKind::CustomTransformer,
+    ElmKind::TransLine,
+    ElmKind::Fuse,
+    ElmKind::SparkGap,
+    ElmKind::Memristor,
+    ElmKind::Crystal,
+    ElmKind::Voltage,
+    ElmKind::DcVoltage,
+    ElmKind::AcVoltage,
+    ElmKind::Rail,
+    ElmKind::AcRail,
+    ElmKind::Clock,
+    ElmKind::SquareRail,
+    ElmKind::Noise,
+    ElmKind::VarRail,
+    ElmKind::Sweep,
+    ElmKind::Am,
+    ElmKind::Fm,
+    ElmKind::Antenna,
+    ElmKind::AudioInput,
+    ElmKind::Current,
+    ElmKind::OhmMeter,
+    ElmKind::Diode,
+    ElmKind::Zener,
+    ElmKind::Varactor,
+    ElmKind::TunnelDiode,
+    ElmKind::Led,
+    ElmKind::LedArray,
+    ElmKind::Transistor,
+    ElmKind::Npn,
+    ElmKind::Pnp,
+    ElmKind::Mosfet,
+    ElmKind::NMos,
+    ElmKind::PMos,
+    ElmKind::Jfet,
+    ElmKind::NJfet,
+    ElmKind::Scr,
+    ElmKind::Diac,
+    ElmKind::Triac,
+    ElmKind::Triode,
+    ElmKind::OpAmp,
+    ElmKind::OpAmpSwap,
+    ElmKind::NpnDarlington,
+    ElmKind::PnpDarlington,
+    ElmKind::Relay,
+    ElmKind::TimeDelayRelay,
+    ElmKind::Gate,
+    ElmKind::AndGate,
+    ElmKind::NandGate,
+    ElmKind::OrGate,
+    ElmKind::NorGate,
+    ElmKind::XorGate,
+    ElmKind::Inverter,
+    ElmKind::Schmitt,
+    ElmKind::InvertingSchmitt,
+    ElmKind::DFlipFlop,
+    ElmKind::JKFlipFlop,
+    ElmKind::TFlipFlop,
+    ElmKind::Latch,
+    ElmKind::Monostable,
+    ElmKind::Counter,
+    ElmKind::RingCounter,
+    ElmKind::SevenSeg,
+    ElmKind::SevenSegDecoder,
+    ElmKind::Multiplexer,
+    ElmKind::DeMultiplexer,
+    ElmKind::SipoShift,
+    ElmKind::PisoShift,
+    ElmKind::HalfAdder,
+    ElmKind::FullAdder,
+    ElmKind::Sram,
+    ElmKind::TriState,
+    ElmKind::SeqGen,
+    ElmKind::Timer,
+    ElmKind::PhaseComp,
+    ElmKind::Dac,
+    ElmKind::Adc,
+    ElmKind::Vco,
+    ElmKind::CustomLogic,
+    ElmKind::Switch,
+    ElmKind::PushSwitch,
+    ElmKind::MbbSwitch,
+    ElmKind::Switch2,
+    ElmKind::Vcvs,
+    ElmKind::Vccs,
+    ElmKind::Ccvs,
+    ElmKind::Cccs,
+    ElmKind::Cc2,
+    ElmKind::Cc2Neg,
+    ElmKind::Comparator,
+    ElmKind::Ota,
+    ElmKind::Optocoupler,
+    ElmKind::OpAmpReal,
+    ElmKind::CustomComposite,
+    ElmKind::DcMotor,
+    ElmKind::ThermistorNtc,
+    ElmKind::Ldr,
+    ElmKind::AudioOutput,
+    ElmKind::Lamp,
+    ElmKind::Output,
     // The Uno and the display it drives: both show what they are doing on the
     // canvas and in the info panel, but neither measures the circuit.
-    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
+    ElmKind::ArduinoUno,
+    ElmKind::Lcd1602I2c,
+    ElmKind::Lcd2004I2c,
+    ElmKind::Lcd1602,
     ElmKind::Lcd2004,
     // LED packages light up like `LEDElm`, which does not measure either.
-    ElmKind::RgbLed, ElmKind::LedBarGraph,
+    ElmKind::RgbLed,
+    ElmKind::LedBarGraph,
     // A logic chip: it drives outputs, it does not measure them.
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.
     ElmKind::Servo,
+    // So is a stepper motor, and its driver is a chip like the 74HC595.
+    ElmKind::StepperMotor,
+    ElmKind::A4988,
+    // A sensor reports what it senses to the firmware, not to the panel.
+    ElmKind::Hcsr04,
+    ElmKind::Dht22,
+    // Another logic chip.
+    ElmKind::Hc165,
+    // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.
+    ElmKind::Esp32c3DevKit,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel
@@ -851,7 +1046,11 @@ fn every_kind_is_classified() {
         assert!(
             measuring ^ rest,
             "{k:?} is listed as {}",
-            if measuring { "both measuring and non-measuring" } else { "neither" }
+            if measuring {
+                "both measuring and non-measuring"
+            } else {
+                "neither"
+            }
         );
     }
     // The two lists name kinds that exist, so a typo cannot make the walk pass

@@ -132,7 +132,10 @@ fn no_circuit_ever_produces_nan_or_infinity() {
         }
     }
 
-    eprintln!("NaN/Inf sweep: {checked} of {} circuits clean", circuits.len());
+    eprintln!(
+        "NaN/Inf sweep: {checked} of {} circuits clean",
+        circuits.len()
+    );
     for f in failures.iter().take(20) {
         eprintln!("  {f}");
     }
@@ -271,7 +274,11 @@ fn kirchhoffs_current_law_holds_at_every_node() {
     }
     let worst = rows.iter().map(|(_, _, _, rel)| *rel).fold(-1.0, f64::max);
     eprintln!("worst fraction of the bound: {worst:.3e}");
-    assert_eq!(rows.len(), KCL_CIRCUITS.len(), "some KCL circuit did not settle");
+    assert_eq!(
+        rows.len(),
+        KCL_CIRCUITS.len(),
+        "some KCL circuit did not settle"
+    );
     assert!(
         worst < 1.0,
         "worst KCL residual is {worst:e} of its bound; per circuit: {rows:?}"
@@ -420,7 +427,11 @@ fn dump_round_trip_is_a_fixed_point_and_preserves_the_solution() {
     for u in unexplained.iter().take(10) {
         eprintln!("  unexplained drift: {u}");
     }
-    assert!(not_fixed.is_empty(), "{} circuits are not a fixed point", not_fixed.len());
+    assert!(
+        not_fixed.is_empty(),
+        "{} circuits are not a fixed point",
+        not_fixed.len()
+    );
     assert!(
         drifted_fixtures.is_empty(),
         "{} hand-built circuits drifted: {drifted_fixtures:?}",
@@ -511,7 +522,11 @@ fn a_save_load_cycle_preserves_every_element_kind() {
         let d1 = dump_circuit(&a);
         let b = load(&d1);
         if a.elms.len() != b.elms.len() {
-            mismatches.push(format!("{name}: element count {} vs {}", a.elms.len(), b.elms.len()));
+            mismatches.push(format!(
+                "{name}: element count {} vs {}",
+                a.elms.len(),
+                b.elms.len()
+            ));
             continue;
         }
         for i in 0..a.elms.len() {
@@ -531,7 +546,10 @@ fn a_save_load_cycle_preserves_every_element_kind() {
         checked += 1;
     }
 
-    eprintln!("kind preservation: {checked} circuits; {} unexpected mismatches", mismatches.len());
+    eprintln!(
+        "kind preservation: {checked} circuits; {} unexpected mismatches",
+        mismatches.len()
+    );
     for m in mismatches.iter().take(20) {
         eprintln!("  {m}");
     }
@@ -572,12 +590,11 @@ fn loading_and_running_twice_is_bit_identical() {
             mismatched.push(format!("{name}: node count differs"));
             continue;
         }
-        for (i, (va, vb)) in a
-            .st
-            .node_voltages
-            .iter()
-            .zip(b.st.node_voltages.iter())
-            .enumerate()
+        for (i, (va, vb)) in
+            a.st.node_voltages
+                .iter()
+                .zip(b.st.node_voltages.iter())
+                .enumerate()
         {
             if va.to_bits() != vb.to_bits() {
                 mismatched.push(format!("{name}: node {i} {va} vs {vb}"));
@@ -589,11 +606,18 @@ fn loading_and_running_twice_is_bit_identical() {
         }
     }
 
-    eprintln!("determinism: {n} circuits run twice; {} bit-level differences", mismatched.len());
+    eprintln!(
+        "determinism: {n} circuits run twice; {} bit-level differences",
+        mismatched.len()
+    );
     for m in mismatched.iter().take(10) {
         eprintln!("  {m}");
     }
-    assert!(mismatched.is_empty(), "{} circuits were not deterministic", mismatched.len());
+    assert!(
+        mismatched.is_empty(),
+        "{} circuits were not deterministic",
+        mismatched.len()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -644,8 +668,8 @@ fn reversing_element_order_leaves_a_resistive_solution_unchanged() {
             "reversed element order",
         );
     }
-    let numbering_changed = (0..forward.sim.st.node_voltages.len())
-        .any(|i| forward.v_node(i) != reversed.v_node(i));
+    let numbering_changed =
+        (0..forward.sim.st.node_voltages.len()).any(|i| forward.v_node(i) != reversed.v_node(i));
     eprintln!("node numbering differs after reversal: {numbering_changed}");
 }
 
@@ -696,7 +720,12 @@ fn scaling_every_resistance_leaves_the_voltages_alone() {
             .map(|&r| c.current(r))
             .collect();
         for (i, (scaled, original)) in currents.iter().zip(base_currents.iter()).enumerate() {
-            assert_close(*scaled, original / k, 1e-9, &format!("current {i} under k = {k}"));
+            assert_close(
+                *scaled,
+                original / k,
+                1e-9,
+                &format!("current {i} under k = {k}"),
+            );
         }
     }
 }
@@ -881,7 +910,11 @@ fn is_ported_agrees_with_create_ce() {
     for b in &broken {
         eprintln!("  {b}");
     }
-    assert!(broken.is_empty(), "{} claimed types do not build: {broken:?}", broken.len());
+    assert!(
+        broken.is_empty(),
+        "{} claimed types do not build: {broken:?}",
+        broken.len()
+    );
 }
 
 /// Every ported dump type must be reachable through the kind table, and the
@@ -928,7 +961,10 @@ fn every_ported_type_has_a_kind() {
 
     eprintln!("kind table: {checked} ported types checked");
     for t in &missing_kind {
-        eprintln!("  no kind entry for {}", circuit_core::elm::registry::type_name(*t));
+        eprintln!(
+            "  no kind entry for {}",
+            circuit_core::elm::registry::type_name(*t)
+        );
     }
     for w in wrong_kind.iter().take(10) {
         eprintln!("  {w}");

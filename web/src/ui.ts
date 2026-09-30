@@ -240,7 +240,7 @@ export class CircuitApp {
     // Every frame, not just while running: the core refreshes the current-dot
     // and power multipliers from the frame time here, and those follow the
     // sliders even when the simulation is stopped.
-    this.sim.run(elapsed);
+    this.sim.runFrame(elapsed);
     // After the run, so a sketch's output for this frame is already in the
     // core's buffer; before the draw, so the panel and the canvas agree. A
     // console that just appeared has taken canvas height away, exactly like

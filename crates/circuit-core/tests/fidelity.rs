@@ -93,7 +93,11 @@ fn a_one_post_rail_renders_for_every_waveform() {
         );
 
         // And driving a load, which is how a rail appears in a real circuit.
-        let loaded = Circuit::new(&join(&[rail.clone(), res((96, 336), (96, 400), 1000.0), gnd((96, 400))]));
+        let loaded = Circuit::new(&join(&[
+            rail.clone(),
+            res((96, 336), (96, 400), 1000.0),
+            gnd((96, 400)),
+        ]));
         let mut sim = loaded.sim;
         sim.run_circuit(10);
         let settings = sim.st.draw_settings(true);
@@ -128,7 +132,8 @@ fn a_one_post_rail_reports_its_voltage_in_the_info_panel() {
         );
 
         // A two-post source is still labelled with the difference.
-        let text = format!("{DEFAULT_OPTIONS}\nv 0 0 0 64 0 {wf} 60 2.5 2.5 0 0.5\ng 0 64 0 64 0\n");
+        let text =
+            format!("{DEFAULT_OPTIONS}\nv 0 0 0 64 0 {wf} 60 2.5 2.5 0 0.5\ng 0 64 0 64 0\n");
         let mut sim = Simulator::new();
         read_circuit(&mut sim, &text, circuit_core::sim::RC_NO_CENTER);
         sim.analyze_circuit();
@@ -170,7 +175,10 @@ fn every_bundled_circuit_renders_without_panicking() {
                 rendered += 1;
                 total_ops += ops;
                 // `blank.txt` is an options line and nothing else.
-                if ops == 0 && !text.lines().any(|l| !l.starts_with('$') && !l.trim().is_empty())
+                if ops == 0
+                    && !text
+                        .lines()
+                        .any(|l| !l.starts_with('$') && !l.trim().is_empty())
                 {
                     continue;
                 }
@@ -284,9 +292,15 @@ fn a_voltage_source_reads_each_trailing_field_independently() {
     let short = voltage_from_tokens("0 40.0 10.0 0.0");
     assert_eq!(short.waveform, WF_DC);
     assert_eq!(short.frequency, 40.0);
-    assert_eq!(short.max_voltage, 10.0, "the short form must keep its voltage");
+    assert_eq!(
+        short.max_voltage, 10.0,
+        "the short form must keep its voltage"
+    );
     assert_eq!(short.bias, 0.0);
-    assert_eq!(short.phase_shift, 0.0, "absent phase shift keeps the default");
+    assert_eq!(
+        short.phase_shift, 0.0,
+        "absent phase shift keeps the default"
+    );
     assert_eq!(short.duty_cycle, 0.5, "absent duty cycle keeps the default");
 
     // Half a line: the tokens that are there are read, the rest default.
@@ -498,7 +512,12 @@ mod reactive {
         let line = dumped.lines().find(|l| l.starts_with("176")).unwrap();
         let charge = field(line, 7).expect("varactor dump carries capvoltdiff");
         let base_cap = field(line, 8).expect("varactor dump carries baseCapacitance");
-        assert_abs(base_cap, 4e-12, 1e-18, "the base capacitance is a parameter");
+        assert_abs(
+            base_cap,
+            4e-12,
+            1e-18,
+            "the base capacitance is a parameter",
+        );
 
         let mut reloaded = Circuit::from_text(&dumped);
         reloaded.run(0);
@@ -619,9 +638,7 @@ mod reactive {
     fn has_unserialised_state(sim: &Simulator) -> bool {
         sim.elms.iter().any(|e| {
             let k = e.kind();
-            is_a(k, ElmKind::ChipElm)
-                || is_a(k, ElmKind::CompositeElm)
-                || is_a(k, ElmKind::Gate)
+            is_a(k, ElmKind::ChipElm) || is_a(k, ElmKind::CompositeElm) || is_a(k, ElmKind::Gate)
         })
     }
 
@@ -630,8 +647,7 @@ mod reactive {
             return None;
         }
         Some(
-            a.st
-                .node_voltages
+            a.st.node_voltages
                 .iter()
                 .zip(&b.st.node_voltages)
                 .map(|(x, y)| (x - y).abs())
@@ -776,7 +792,10 @@ fn every_ported_type_survives_a_save_load_cycle() {
             continue;
         }
         let Some(element) = build(tint) else {
-            mismatches.push(format!("{} (is_ported but does not build)", type_name(tint)));
+            mismatches.push(format!(
+                "{} (is_ported but does not build)",
+                type_name(tint)
+            ));
             continue;
         };
         let kind_before = element.kind();

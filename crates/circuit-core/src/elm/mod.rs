@@ -29,6 +29,7 @@ pub mod arduino;
 pub mod digital;
 pub mod discrete;
 pub mod display;
+pub mod esp32c3;
 pub mod leds;
 pub mod logic;
 pub mod magnetics;
@@ -37,9 +38,11 @@ pub mod passive;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
+pub mod sensors;
 pub mod servo;
 pub mod shift;
 pub mod sources;
+pub mod stepper;
 pub mod switches;
 
 /// Index of an element in [`crate::sim::Simulator::elms`].
@@ -224,6 +227,14 @@ pub enum ElmKind {
     // chips that replay a board's pin traces (also original to this port)
     Hc595,
     Servo,
+    StepperMotor,
+    A4988,
+    // parts that answer a board's firmware inside a timestep
+    Hcsr04,
+    Hc165,
+    Dht22,
+    // the ESP32-C3 development board (also original to this port)
+    Esp32c3DevKit,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -325,53 +336,172 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
         ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
+        // The ESP32-C3 board, for the same reasons as the Uno.
+        Esp32c3DevKit => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 => CircuitElm,
     })
 }
 
 /// Every [`ElmKind`] variant, for exhaustive tests and coverage reports.
 pub const ALL_KINDS: &[ElmKind] = &[
-    ElmKind::CircuitElm, ElmKind::GraphicElm, ElmKind::ChipElm, ElmKind::CompositeElm,
-    ElmKind::VoltageElm, ElmKind::RailElm, ElmKind::DiodeElm, ElmKind::CapacitorElm,
-    ElmKind::CurrentElm, ElmKind::SwitchElm, ElmKind::AnalogSwitchElm, ElmKind::InvertingSchmittElm,
-    ElmKind::OpAmpElm, ElmKind::TransistorElm, ElmKind::MosfetElm, ElmKind::JfetElm,
-    ElmKind::DarlingtonElm, ElmKind::VCCSElm, ElmKind::CC2Elm, ElmKind::Wire,
-    ElmKind::Ground, ElmKind::LabeledNode, ElmKind::Box, ElmKind::Text,
-    ElmKind::Scope, ElmKind::Resistor, ElmKind::Capacitor, ElmKind::PolarCapacitor,
-    ElmKind::Inductor, ElmKind::Pot, ElmKind::Transformer, ElmKind::TappedTransformer,
-    ElmKind::CustomTransformer, ElmKind::TransLine, ElmKind::Fuse, ElmKind::SparkGap,
-    ElmKind::Memristor, ElmKind::Crystal, ElmKind::Voltage, ElmKind::DcVoltage,
-    ElmKind::AcVoltage, ElmKind::Rail, ElmKind::AcRail, ElmKind::Clock,
-    ElmKind::SquareRail, ElmKind::Noise, ElmKind::VarRail, ElmKind::Sweep,
-    ElmKind::Am, ElmKind::Fm, ElmKind::Antenna, ElmKind::AudioInput,
-    ElmKind::Current, ElmKind::OhmMeter, ElmKind::Diode, ElmKind::Zener,
-    ElmKind::Varactor, ElmKind::TunnelDiode, ElmKind::Led, ElmKind::LedArray,
-    ElmKind::Transistor, ElmKind::Npn, ElmKind::Pnp, ElmKind::Mosfet,
-    ElmKind::NMos, ElmKind::PMos, ElmKind::Jfet, ElmKind::NJfet,
-    ElmKind::Scr, ElmKind::Diac, ElmKind::Triac, ElmKind::Triode,
-    ElmKind::OpAmp, ElmKind::OpAmpSwap, ElmKind::NpnDarlington, ElmKind::PnpDarlington,
-    ElmKind::Relay, ElmKind::TimeDelayRelay, ElmKind::Gate, ElmKind::AndGate,
-    ElmKind::NandGate, ElmKind::OrGate, ElmKind::NorGate, ElmKind::XorGate,
-    ElmKind::Inverter, ElmKind::Schmitt, ElmKind::InvertingSchmitt, ElmKind::DFlipFlop,
-    ElmKind::JKFlipFlop, ElmKind::TFlipFlop, ElmKind::Latch, ElmKind::Monostable,
-    ElmKind::Counter, ElmKind::RingCounter, ElmKind::SevenSeg, ElmKind::SevenSegDecoder,
-    ElmKind::Multiplexer, ElmKind::DeMultiplexer, ElmKind::SipoShift, ElmKind::PisoShift,
-    ElmKind::HalfAdder, ElmKind::FullAdder, ElmKind::Sram, ElmKind::LogicInput,
-    ElmKind::LogicOutput, ElmKind::TriState, ElmKind::SeqGen, ElmKind::Timer,
-    ElmKind::PhaseComp, ElmKind::Dac, ElmKind::Adc, ElmKind::Vco,
-    ElmKind::CustomLogic, ElmKind::Switch, ElmKind::PushSwitch, ElmKind::MbbSwitch,
-    ElmKind::Switch2, ElmKind::Vcvs, ElmKind::Vccs, ElmKind::Ccvs,
-    ElmKind::Cccs, ElmKind::Cc2, ElmKind::Cc2Neg, ElmKind::Comparator,
-    ElmKind::Ota, ElmKind::Optocoupler, ElmKind::OpAmpReal, ElmKind::CustomComposite,
-    ElmKind::DcMotor, ElmKind::ThermistorNtc, ElmKind::Ldr, ElmKind::AudioOutput,
-    ElmKind::Lamp, ElmKind::Output, ElmKind::Probe, ElmKind::TestPoint,
-    ElmKind::Ammeter, ElmKind::DataRecorder, ElmKind::StopTrigger,
-    ElmKind::ArduinoUno, ElmKind::Lcd1602I2c, ElmKind::Lcd2004I2c, ElmKind::Lcd1602,
-    ElmKind::Lcd2004, ElmKind::RgbLed, ElmKind::LedBarGraph, ElmKind::Hc595, ElmKind::Servo,
+    ElmKind::CircuitElm,
+    ElmKind::GraphicElm,
+    ElmKind::ChipElm,
+    ElmKind::CompositeElm,
+    ElmKind::VoltageElm,
+    ElmKind::RailElm,
+    ElmKind::DiodeElm,
+    ElmKind::CapacitorElm,
+    ElmKind::CurrentElm,
+    ElmKind::SwitchElm,
+    ElmKind::AnalogSwitchElm,
+    ElmKind::InvertingSchmittElm,
+    ElmKind::OpAmpElm,
+    ElmKind::TransistorElm,
+    ElmKind::MosfetElm,
+    ElmKind::JfetElm,
+    ElmKind::DarlingtonElm,
+    ElmKind::VCCSElm,
+    ElmKind::CC2Elm,
+    ElmKind::Wire,
+    ElmKind::Ground,
+    ElmKind::LabeledNode,
+    ElmKind::Box,
+    ElmKind::Text,
+    ElmKind::Scope,
+    ElmKind::Resistor,
+    ElmKind::Capacitor,
+    ElmKind::PolarCapacitor,
+    ElmKind::Inductor,
+    ElmKind::Pot,
+    ElmKind::Transformer,
+    ElmKind::TappedTransformer,
+    ElmKind::CustomTransformer,
+    ElmKind::TransLine,
+    ElmKind::Fuse,
+    ElmKind::SparkGap,
+    ElmKind::Memristor,
+    ElmKind::Crystal,
+    ElmKind::Voltage,
+    ElmKind::DcVoltage,
+    ElmKind::AcVoltage,
+    ElmKind::Rail,
+    ElmKind::AcRail,
+    ElmKind::Clock,
+    ElmKind::SquareRail,
+    ElmKind::Noise,
+    ElmKind::VarRail,
+    ElmKind::Sweep,
+    ElmKind::Am,
+    ElmKind::Fm,
+    ElmKind::Antenna,
+    ElmKind::AudioInput,
+    ElmKind::Current,
+    ElmKind::OhmMeter,
+    ElmKind::Diode,
+    ElmKind::Zener,
+    ElmKind::Varactor,
+    ElmKind::TunnelDiode,
+    ElmKind::Led,
+    ElmKind::LedArray,
+    ElmKind::Transistor,
+    ElmKind::Npn,
+    ElmKind::Pnp,
+    ElmKind::Mosfet,
+    ElmKind::NMos,
+    ElmKind::PMos,
+    ElmKind::Jfet,
+    ElmKind::NJfet,
+    ElmKind::Scr,
+    ElmKind::Diac,
+    ElmKind::Triac,
+    ElmKind::Triode,
+    ElmKind::OpAmp,
+    ElmKind::OpAmpSwap,
+    ElmKind::NpnDarlington,
+    ElmKind::PnpDarlington,
+    ElmKind::Relay,
+    ElmKind::TimeDelayRelay,
+    ElmKind::Gate,
+    ElmKind::AndGate,
+    ElmKind::NandGate,
+    ElmKind::OrGate,
+    ElmKind::NorGate,
+    ElmKind::XorGate,
+    ElmKind::Inverter,
+    ElmKind::Schmitt,
+    ElmKind::InvertingSchmitt,
+    ElmKind::DFlipFlop,
+    ElmKind::JKFlipFlop,
+    ElmKind::TFlipFlop,
+    ElmKind::Latch,
+    ElmKind::Monostable,
+    ElmKind::Counter,
+    ElmKind::RingCounter,
+    ElmKind::SevenSeg,
+    ElmKind::SevenSegDecoder,
+    ElmKind::Multiplexer,
+    ElmKind::DeMultiplexer,
+    ElmKind::SipoShift,
+    ElmKind::PisoShift,
+    ElmKind::HalfAdder,
+    ElmKind::FullAdder,
+    ElmKind::Sram,
+    ElmKind::LogicInput,
+    ElmKind::LogicOutput,
+    ElmKind::TriState,
+    ElmKind::SeqGen,
+    ElmKind::Timer,
+    ElmKind::PhaseComp,
+    ElmKind::Dac,
+    ElmKind::Adc,
+    ElmKind::Vco,
+    ElmKind::CustomLogic,
+    ElmKind::Switch,
+    ElmKind::PushSwitch,
+    ElmKind::MbbSwitch,
+    ElmKind::Switch2,
+    ElmKind::Vcvs,
+    ElmKind::Vccs,
+    ElmKind::Ccvs,
+    ElmKind::Cccs,
+    ElmKind::Cc2,
+    ElmKind::Cc2Neg,
+    ElmKind::Comparator,
+    ElmKind::Ota,
+    ElmKind::Optocoupler,
+    ElmKind::OpAmpReal,
+    ElmKind::CustomComposite,
+    ElmKind::DcMotor,
+    ElmKind::ThermistorNtc,
+    ElmKind::Ldr,
+    ElmKind::AudioOutput,
+    ElmKind::Lamp,
+    ElmKind::Output,
+    ElmKind::Probe,
+    ElmKind::TestPoint,
+    ElmKind::Ammeter,
+    ElmKind::DataRecorder,
+    ElmKind::StopTrigger,
+    ElmKind::ArduinoUno,
+    ElmKind::Lcd1602I2c,
+    ElmKind::Lcd2004I2c,
+    ElmKind::Lcd1602,
+    ElmKind::Lcd2004,
+    ElmKind::RgbLed,
+    ElmKind::LedBarGraph,
+    ElmKind::Hc595,
+    ElmKind::Servo,
+    ElmKind::StepperMotor,
+    ElmKind::A4988,
+    ElmKind::Hcsr04,
+    ElmKind::Hc165,
+    ElmKind::Dht22,
+    ElmKind::Esp32c3DevKit,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
@@ -665,6 +795,23 @@ impl Base {
         }
         self.current = 0.0;
     }
+
+    /// Where defining point `n` (0 = `(x, y)`, otherwise `(x2, y2)`) goes when
+    /// pulled towards `(x, y)` by a part that may not be diagonal: onto the
+    /// horizontal or vertical line through the other point, whichever the
+    /// pointer is further along — the `noDiagonal` rule of `CircuitElm.drag`.
+    pub fn straightened(&self, n: usize, x: i32, y: i32) -> (i32, i32) {
+        let (fx, fy) = if n == 0 {
+            (self.x2, self.y2)
+        } else {
+            (self.x, self.y)
+        };
+        if (fx - x).abs() < (fy - y).abs() {
+            (fx, y)
+        } else {
+            (x, fy)
+        }
+    }
 }
 
 // ===========================================================================
@@ -757,10 +904,7 @@ pub trait Elm {
             t.to_string()
         };
         let b = self.base();
-        format!(
-            "{ts} {} {} {} {} {}",
-            b.x, b.y, b.x2, b.y2, b.flags
-        )
+        format!("{ts} {} {} {} {} {}", b.x, b.y, b.x2, b.y2, b.flags)
     }
 
     /// The shared part of [`Elm::dump`], for elements that append fields.
@@ -772,10 +916,7 @@ pub trait Elm {
             t.to_string()
         };
         let b = self.base();
-        format!(
-            "{ts} {} {} {} {} {}",
-            b.x, b.y, b.x2, b.y2, b.flags
-        )
+        format!("{ts} {} {} {} {} {}", b.x, b.y, b.x2, b.y2, b.flags)
     }
 
     /// Named model definitions that must be written out before this element.
@@ -954,6 +1095,13 @@ pub trait Elm {
         Err("element cannot run firmware".to_string())
     }
 
+    /// Load binary firmware (an ESP flash or application image) into an
+    /// element that can execute it; refused, like
+    /// [`Elm::load_firmware_hex`], by everything else.
+    fn load_firmware_bin(&mut self, _bytes: &[u8]) -> Result<(), String> {
+        Err("element cannot run binary firmware".to_string())
+    }
+
     /// One-line firmware status for panels and tooltips, when the element
     /// carries a program.
     fn firmware_info(&self) -> Option<String> {
@@ -973,6 +1121,28 @@ pub trait Elm {
     /// serial port.
     fn serial_input(&mut self, _bytes: &[u8]) {}
 
+    /// Does this element run firmware ([`Elm::run_firmware`])?
+    fn runs_firmware(&self) -> bool {
+        false
+    }
+
+    /// Run the element's firmware over the step just taken. The simulation
+    /// calls this after every element's `step_finished`, so the firmware sees
+    /// the step's voltages and every other part has taken the step in, and
+    /// hands it the [`Elm::pin_device`] of every other element.
+    fn run_firmware(
+        &mut self,
+        _st: &mut State,
+        _devices: &mut [&mut dyn crate::pin_device::PinDevice],
+    ) {
+    }
+
+    /// What this part does at its pins, for a board whose firmware has to
+    /// hear it answer inside a timestep ([`crate::pin_device`]).
+    fn pin_device(&mut self) -> Option<&mut dyn crate::pin_device::PinDevice> {
+        None
+    }
+
     /// The element's non-volatile memory, for a panel that shows it. Only
     /// elements with firmware have one.
     fn eeprom(&self) -> Option<&[u8]> {
@@ -988,7 +1158,10 @@ pub trait Elm {
     /// internal node or reuse the one another element with the same label
     /// already claimed. The registry lives on the simulator, so it is passed in
     /// rather than being a static like the original's `LabeledNodeElm.nodeList`.
-    fn internal_node_count_with(&self, _labeled: &std::collections::HashMap<String, NodeRef>) -> usize {
+    fn internal_node_count_with(
+        &self,
+        _labeled: &std::collections::HashMap<String, NodeRef>,
+    ) -> usize {
         self.internal_node_count()
     }
 
@@ -1500,18 +1673,13 @@ pub trait Elm {
     /// original did.
     fn drag(&mut self, grid_size: i32, x: i32, y: i32) {
         let _ = grid_size;
-        let (bx, by, no_diagonal) = {
+        let (nx, ny) = {
             let b = self.base();
-            (b.x, b.y, b.no_diagonal)
-        };
-        let (nx, ny) = if no_diagonal {
-            if (bx - x).abs() < (by - y).abs() {
-                (bx, y)
+            if b.no_diagonal {
+                b.straightened(1, x, y)
             } else {
-                (x, by)
+                (x, y)
             }
-        } else {
-            (x, y)
         };
         {
             let b = self.base_mut();
@@ -1519,6 +1687,81 @@ pub trait Elm {
             b.y2 = ny;
         }
         self.set_points();
+    }
+
+    /// Port of `CircuitElm.movePoint`, given where the point goes rather than
+    /// how far it moves: `n == 0` moves `(x, y)`, any other `n` `(x2, y2)`.
+    /// The row and column drags use this directly; resizing goes through
+    /// [`Elm::resize`].
+    ///
+    /// Returns false, leaving the element exactly as it was, when the move
+    /// would leave it without size. The original reverted coincident endpoints
+    /// before `setPoints` ("to prevent the user dragging points to create zero
+    /// sized nodes that then render improperly"), but parts that collapse
+    /// themselves inside `setPoints` — `SCRElm` sets `x2 = x` when its leads
+    /// have no room for the gate — got past that check and drew their geometry
+    /// out to the circuit origin. So the port also reverts a move after which
+    /// [`Elm::creation_failed`] holds when it did not before.
+    fn move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        self.base_move_point(n, x, y)
+    }
+
+    /// The shared body of [`Elm::move_point`], for overrides to call.
+    fn base_move_point(&mut self, n: usize, x: i32, y: i32) -> bool {
+        let was_failed = self.creation_failed();
+        let old = {
+            let b = self.base();
+            (b.x, b.y, b.x2, b.y2)
+        };
+        let collapsed = {
+            let b = self.base_mut();
+            if n == 0 {
+                b.x = x;
+                b.y = y;
+            } else {
+                b.x2 = x;
+                b.y2 = y;
+            }
+            b.x == b.x2 && b.y == b.y2
+        };
+        if !collapsed {
+            self.set_points();
+            if was_failed || !self.creation_failed() {
+                return true;
+            }
+        }
+        self.set_position(old.0, old.1, old.2, old.3);
+        false
+    }
+
+    /// Resizing: drag handle `n` (see [`Elm::move_point`]) to `(x, y)`.
+    /// Returns false when the element refused the shape and kept its own.
+    ///
+    /// A part that may not be diagonal ([`Base::no_diagonal`]) lands on the
+    /// horizontal or vertical line through its other end, as it does while
+    /// being placed. The original's handle drag skipped that rule, so it could
+    /// skew an op-amp or a transistor and strand its pins off the grid where
+    /// no wire reaches them; the port keeps such parts straight
+    /// (`docs/DEVIATIONS.md`). Parts whose own `drag` has other rules override
+    /// this as well.
+    fn resize(&mut self, grid_size: i32, n: usize, x: i32, y: i32) -> bool {
+        let _ = grid_size;
+        let (x, y) = {
+            let b = self.base();
+            if b.no_diagonal {
+                b.straightened(n, x, y)
+            } else {
+                (x, y)
+            }
+        };
+        self.move_point(n, x, y)
+    }
+
+    /// Whether the part's shape follows its two handles. Parts drawn at a
+    /// fixed size from `(x, y)` — chips, boards, displays — ignore their far
+    /// point, so they offer no resize handles.
+    fn resizable(&self) -> bool {
+        true
     }
 
     fn is_selected(&self) -> bool {
@@ -1679,7 +1922,9 @@ mod tests {
         );
         assert_eq!(m.headline().map(|r| r.name.as_str()), Some("Value"));
         assert_eq!(m.headline().map(|r| r.value), Some(5.0));
-        assert!(Measurement::new("V", "Probe", Vec::new()).headline().is_none());
+        assert!(Measurement::new("V", "Probe", Vec::new())
+            .headline()
+            .is_none());
     }
 
     #[test]

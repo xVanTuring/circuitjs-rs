@@ -96,7 +96,10 @@ enum TwiOp {
     Start,
     Stop,
     /// Shifting `TWDR` out, as an address byte or as data.
-    Send { address: bool, read: bool },
+    Send {
+        address: bool,
+        read: bool,
+    },
     /// Clocking a byte in.
     Recv,
 }
@@ -289,7 +292,8 @@ impl Avr {
                     self.twi.read_next = read;
                     self.twi.addr = addr;
                     self.twi.addressed = ack;
-                    self.twi_traffic.push(I2cEvent::Addressed { addr, read, ack });
+                    self.twi_traffic
+                        .push(I2cEvent::Addressed { addr, read, ack });
                     match (read, ack) {
                         (false, true) => TW_MT_SLA_ACK,
                         (false, false) => TW_MT_SLA_NACK,
@@ -378,7 +382,14 @@ mod tests {
         // nine, eight data bits plus the acknowledge bit.
         assert_eq!(TwiOp::Start.periods(), 1);
         assert_eq!(TwiOp::Stop.periods(), 1);
-        assert_eq!(TwiOp::Send { address: true, read: false }.periods(), 9);
+        assert_eq!(
+            TwiOp::Send {
+                address: true,
+                read: false
+            }
+            .periods(),
+            9
+        );
         assert_eq!(TwiOp::Recv.periods(), 9);
 
         // And the same numbers through the interface, which is what a sketch
@@ -387,11 +398,23 @@ mod tests {
         begin_wire(&mut avr);
         avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
         avr.run(WIRE_PERIOD - 1);
-        assert_eq!(avr.read_data(TWCR) & TWINT, 0, "the START is still going out");
+        assert_eq!(
+            avr.read_data(TWCR) & TWINT,
+            0,
+            "the START is still going out"
+        );
         avr.run(1);
         assert_eq!(avr.read_data(TWSR) & TW_STATUS_MASK, TW_START);
-        assert_eq!(avr.read_data(TWCR) & TWINT, TWINT, "TWINT reports it landed");
-        assert_eq!(avr.read_data(TWCR) & TWSTA, 0, "the hardware consumed TWSTA");
+        assert_eq!(
+            avr.read_data(TWCR) & TWINT,
+            TWINT,
+            "TWINT reports it landed"
+        );
+        assert_eq!(
+            avr.read_data(TWCR) & TWSTA,
+            0,
+            "the hardware consumed TWSTA"
+        );
 
         avr.write_data(TWDR, 0xA0); // SLA+W
         avr.write_data(TWCR, TWINT | TWEN | TWEA);
@@ -733,7 +756,11 @@ mod tests {
         avr.write_data(TWSR, 0b11);
         assert_eq!(avr.read_data(TWSR), TW_START | 0b11);
         avr.write_data(TWSR, 0);
-        assert_eq!(avr.read_data(TWSR), TW_START, "the prescaler clears, the status stays");
+        assert_eq!(
+            avr.read_data(TWSR),
+            TW_START,
+            "the prescaler clears, the status stays"
+        );
     }
 
     #[test]
@@ -779,7 +806,11 @@ mod tests {
         avr.reset_cpu();
         avr.run(64 * WIRE_PERIOD);
         assert_eq!(avr.read_data(TWCR), 0, "the enable and both flags are gone");
-        assert_eq!(avr.read_data(TWSR), TW_NO_INFO, "and the status is back to its reset value");
+        assert_eq!(
+            avr.read_data(TWSR),
+            TW_NO_INFO,
+            "and the status is back to its reset value"
+        );
         // A fresh transaction still works, so nothing was left armed.
         begin_wire(&mut avr);
         avr.write_data(TWCR, TWINT | TWSTA | TWEN | TWEA);
@@ -800,6 +831,10 @@ mod tests {
         avr.run(4);
         // _VECTOR(24) is TWI: word 2 * 24 = 48.
         assert_eq!(avr.pc, 48, "the TWI vector was taken");
-        assert_eq!(avr.read_data(TWCR) & TWINT, 0, "entering the vector cleared the flag");
+        assert_eq!(
+            avr.read_data(TWCR) & TWINT,
+            0,
+            "entering the vector cleared the flag"
+        );
     }
 }

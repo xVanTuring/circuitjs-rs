@@ -1061,11 +1061,8 @@ impl Simulator {
     fn make_post_draw_list(&mut self) {
         self.post_draw_list.clear();
         self.bad_connection_list.clear();
-        let mut keys: Vec<(Point, i32)> = self
-            .post_count_map
-            .iter()
-            .map(|(p, c)| (*p, *c))
-            .collect();
+        let mut keys: Vec<(Point, i32)> =
+            self.post_count_map.iter().map(|(p, c)| (*p, *c)).collect();
         // Deterministic order; the original relied on HashMap iteration, which
         // only affected the order posts are painted in.
         keys.sort_by_key(|(p, _)| (p.x, p.y));
@@ -1196,8 +1193,7 @@ impl Simulator {
                         continue;
                     }
                     self.st.row_info[qpu].typ = ROW_CONST;
-                    self.st.row_info[qpu].value =
-                        (self.st.right_side[iu] + rsadd) / qv;
+                    self.st.row_info[qpu].value = (self.st.right_side[iu] + rsadd) / qv;
                     self.st.row_info[iu].drop_row = true;
                     i = -1;
                 }
@@ -1256,6 +1252,21 @@ impl Simulator {
     /// `max_outer_iters` bounds how many timesteps to take; the original
     /// derived the same number from wall-clock time each animation frame.
     pub fn run_circuit(&mut self, max_outer_iters: u32) {
+        self.run_circuit_until(max_outer_iters, &mut || false);
+    }
+
+    /// `run_circuit`, but asking `out_of_time` after every finished step and
+    /// dropping the rest of the frame's iterations as soon as it says yes.
+    ///
+    /// The original checked the clock the same way (`tm - lastFrameTime >
+    /// 500` in `runCircuit`), so a machine that cannot keep up slows the
+    /// simulation down instead of freezing the page. The core has no clock of
+    /// its own; the host brings one.
+    pub fn run_circuit_until(
+        &mut self,
+        max_outer_iters: u32,
+        out_of_time: &mut dyn FnMut() -> bool,
+    ) {
         // Note: a zero-size matrix is *not* a reason to stop. `simplifyMatrix`
         // reduces a purely resistive circuit to row constants, leaving
         // `matrix_size == 0`, and the solved values are then read back out of
@@ -1355,7 +1366,9 @@ impl Simulator {
                         return;
                     }
                 }
-                self.st.matrix.lu_solve(&self.st.permute, &mut self.st.right_side);
+                self.st
+                    .matrix
+                    .lu_solve(&self.st.permute, &mut self.st.right_side);
                 self.apply_solved_right_side();
                 if !self.st.non_linear {
                     break;
@@ -1399,14 +1412,17 @@ impl Simulator {
                 self.elms[i].step_finished(&mut st);
                 self.st = st;
             }
+            self.run_firmware();
             if !delay_wire_processing {
                 self.calc_wire_currents();
             }
             self.scopes_time_step();
 
-            self.st.last_node_voltages.copy_from_slice(&self.st.node_voltages);
+            self.st
+                .last_node_voltages
+                .copy_from_slice(&self.st.node_voltages);
 
-            if !self.sim_running {
+            if !self.sim_running || out_of_time() {
                 break;
             }
             let _ = time_step_count_at_frame_start;
@@ -1414,6 +1430,30 @@ impl Simulator {
 
         if delay_wire_processing {
             self.calc_wire_currents();
+        }
+    }
+
+    /// Run every board's firmware over the step just taken: last, once every
+    /// element has taken the step in, and with the pin device of every other
+    /// element within reach ([`crate::pin_device`]). A board placed anywhere
+    /// in the list sees the same step, and every part hears it a step later.
+    fn run_firmware(&mut self) {
+        for i in 0..self.elms.len() {
+            if !self.elms[i].runs_firmware() {
+                continue;
+            }
+            let (before, rest) = self.elms.split_at_mut(i);
+            let Some((board, after)) = rest.split_first_mut() else {
+                continue;
+            };
+            let mut devices: Vec<&mut dyn crate::pin_device::PinDevice> = before
+                .iter_mut()
+                .chain(after.iter_mut())
+                .filter_map(|e| e.pin_device())
+                .collect();
+            let mut st = std::mem::take(&mut self.st);
+            board.run_firmware(&mut st, &mut devices);
+            self.st = st;
         }
     }
 
@@ -1808,12 +1848,20 @@ mod tests {
         assert_eq!(st.current_mult, 1.0);
         st.update_display_multipliers(true, 16.0);
         let want = 1.7 * 16.0 * (50.0f64 / 3.5 - 14.2).exp();
-        assert!((st.current_mult - want).abs() < 1e-9, "{} vs {want}", st.current_mult);
+        assert!(
+            (st.current_mult - want).abs() < 1e-9,
+            "{} vs {want}",
+            st.current_mult
+        );
         // The frame time is a whole number of milliseconds, as Java's
         // `(int)(sysTime - lastTime)` was: 8.7 ms advances the phase by 8.
         st.update_display_multipliers(true, 8.7);
         let want8 = 1.7 * 8.0 * (50.0f64 / 3.5 - 14.2).exp();
-        assert!((st.current_mult - want8).abs() < 1e-9, "{} vs {want8}", st.current_mult);
+        assert!(
+            (st.current_mult - want8).abs() < 1e-9,
+            "{} vs {want8}",
+            st.current_mult
+        );
     }
 
     #[test]
@@ -1848,10 +1896,17 @@ mod tests {
         let running = st.current_mult;
         assert!(running > 1.0);
         st.update_display_multipliers(false, 500.0);
-        assert_eq!(st.current_mult, running, "stopped frames must not move the dots");
+        assert_eq!(
+            st.current_mult, running,
+            "stopped frames must not move the dots"
+        );
         // `powerMult = exp(powerBar/4.762 - 7)` is set whether or not the
         // simulation runs; at the default 50 that is 33.1085.
-        assert!((st.power_mult - 33.10849858297856).abs() < 1e-9, "{}", st.power_mult);
+        assert!(
+            (st.power_mult - 33.10849858297856).abs() < 1e-9,
+            "{}",
+            st.power_mult
+        );
         st.power_bar = 100.0;
         st.update_display_multipliers(false, 500.0);
         assert!(st.power_mult > 1e6, "{}", st.power_mult);
@@ -1874,6 +1929,9 @@ mod tests {
         let once = crate::elm::dot_count_add(cur, 0.0, &settings);
         let want = cur * 1.7 * 16.0 * (50.0f64 / 3.5 - 14.2).exp();
         assert!((once - want).abs() < 1e-12, "{once} vs {want}");
-        assert!(once > 0.05, "the phase must be visible per frame, got {once}");
+        assert!(
+            once > 0.05,
+            "the phase must be visible per frame, got {once}"
+        );
     }
 }

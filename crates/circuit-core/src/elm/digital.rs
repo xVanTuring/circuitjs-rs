@@ -1145,8 +1145,15 @@ impl ChipElm {
                 side = SIDE_W;
                 s = segment_pins_on_left;
             }
-            pins[common_pin as usize] =
-                Pin::new(s, side, if self.diode_direction() == 1 { "gnd" } else { "Vcc" });
+            pins[common_pin as usize] = Pin::new(
+                s,
+                side,
+                if self.diode_direction() == 1 {
+                    "gnd"
+                } else {
+                    "Vcc"
+                },
+            );
         }
         self.pins = pins;
     }
@@ -1710,8 +1717,16 @@ impl ChipElm {
         if self.pins[0].value && !mode_state {
             mode_state = true;
             data = 0;
-            for (i, pin) in [(2usize, 128i32), (3, 64), (4, 32), (5, 16), (6, 8), (7, 4), (8, 2), (9, 1)]
-            {
+            for (i, pin) in [
+                (2usize, 128i32),
+                (3, 64),
+                (4, 32),
+                (5, 16),
+                (6, 8),
+                (7, 4),
+                (8, 2),
+                (9, 1),
+            ] {
                 if self.pins[i].value {
                     data += pin;
                 }
@@ -1899,10 +1914,12 @@ impl ChipElm {
     fn execute_custom_logic(&mut self) {
         let (rules_left, rules_right, input_count) = match &self.state {
             ChipState::CustomLogic {
-                model,
-                input_count,
-                ..
-            } => (model.rules_left.clone(), model.rules_right.clone(), *input_count),
+                model, input_count, ..
+            } => (
+                model.rules_left.clone(),
+                model.rules_right.clone(),
+                *input_count,
+            ),
             _ => return,
         };
         for (rule_index, rl) in rules_left.iter().enumerate() {
@@ -1939,7 +1956,10 @@ impl ChipElm {
             if !matched {
                 continue;
             }
-            if let ChipState::CustomLogic { pattern_values: pv, .. } = &mut self.state {
+            if let ChipState::CustomLogic {
+                pattern_values: pv, ..
+            } = &mut self.state
+            {
                 *pv = pattern_values;
             }
             let rr = &rules_right[rule_index];
@@ -1971,7 +1991,9 @@ impl ChipElm {
 
     fn last_value(&self, j: usize) -> bool {
         match &self.state {
-            ChipState::CustomLogic { last_values, .. } => last_values.get(j).copied().unwrap_or(false),
+            ChipState::CustomLogic { last_values, .. } => {
+                last_values.get(j).copied().unwrap_or(false)
+            }
             _ => false,
         }
     }
@@ -2048,9 +2070,15 @@ impl ChipElm {
             let mut d = Diode::new();
             d.setup(&model);
             let (n0, n1) = if direction == 1 {
-                (self.base.nodes[i as usize], self.base.nodes[common_pin as usize])
+                (
+                    self.base.nodes[i as usize],
+                    self.base.nodes[common_pin as usize],
+                )
             } else {
-                (self.base.nodes[common_pin as usize], self.base.nodes[i as usize])
+                (
+                    self.base.nodes[common_pin as usize],
+                    self.base.nodes[i as usize],
+                )
             };
             d.stamp(n0, n1, st);
             self.diodes.push(d);
@@ -2263,8 +2291,7 @@ impl ChipElm {
         };
         let segment_count = self.diodes.len();
         for i in 0..segment_count {
-            let v = direction as f64
-                * (self.base.volts[i] - self.base.volts[common as usize]);
+            let v = direction as f64 * (self.base.volts[i] - self.base.volts[common as usize]);
             self.diodes[i].do_step(v, st);
         }
     }
@@ -2337,11 +2364,7 @@ impl ChipElm {
             st.stamp_resistor(self.base.nodes[N_DIS], ground, 10.0);
         }
         st.stamp_resistor(
-            if out {
-                self.base.nodes[N_VIN]
-            } else {
-                ground
-            },
+            if out { self.base.nodes[N_VIN] } else { ground },
             self.base.nodes[N_OUT],
             1.0,
         );
@@ -2510,8 +2533,7 @@ impl ChipElm {
         } else {
             0.0
         };
-        let mut vin_current =
-            (self.base.volts[N_CTL] - self.base.volts[N_VIN]) / 5000.0;
+        let mut vin_current = (self.base.volts[N_CTL] - self.base.volts[N_VIN]) / 5000.0;
         let ctl_current = -(self.base.volts[N_CTL] - ground_volts) / 10000.0 - vin_current;
         let dis_current = if !out {
             -(self.base.volts[N_DIS] - ground_volts) / 10.0
@@ -2519,7 +2541,11 @@ impl ChipElm {
             0.0
         };
         let out_current = -(self.base.volts[N_OUT]
-            - if out { self.base.volts[N_VIN] } else { ground_volts });
+            - if out {
+                self.base.volts[N_VIN]
+            } else {
+                ground_volts
+            });
         if out {
             vin_current -= out_current;
         }
@@ -2577,9 +2603,7 @@ impl ChipElm {
                     ChipState::SevenSeg { common_pin, .. } => *common_pin,
                     _ => -1,
                 };
-                if common_pin > 0
-                    && self.pins[common_pin as usize].current.abs() > 1e12
-                {
+                if common_pin > 0 && self.pins[common_pin as usize].current.abs() > 1e12 {
                     st.stop_message = Some("max current exceeded".to_string());
                 }
             }
@@ -2960,11 +2984,7 @@ impl ChipElm {
                     )
                     .with_dimensionless(true),
                 ),
-                5 => Some(EditInfo::checkbox(
-                    "Up/Down Pin",
-                    0.0,
-                    self.has_up_down(),
-                )),
+                5 => Some(EditInfo::checkbox("Up/Down Pin", 0.0, self.has_up_down())),
                 _ => None,
             },
             ChipKind::RingCounter => match n {
@@ -3001,8 +3021,7 @@ impl ChipElm {
                     ],
                     match &self.state {
                         ChipState::SevenSeg {
-                            base_segment_count,
-                            ..
+                            base_segment_count, ..
                         } => match base_segment_count {
                             7 => 0,
                             14 => 1,
@@ -3039,7 +3058,9 @@ impl ChipElm {
                 _ => self.base_edit_info(n),
             },
             ChipKind::LedArray => match n {
-                2 => Some(EditInfo::text("Grid Width", self.size_x as f64).with_dimensionless(true)),
+                2 => {
+                    Some(EditInfo::text("Grid Width", self.size_x as f64).with_dimensionless(true))
+                }
                 3 => {
                     Some(EditInfo::text("Grid Height", self.size_y as f64).with_dimensionless(true))
                 }
@@ -3093,15 +3114,16 @@ impl ChipElm {
                     )
                     .with_dimensionless(true),
                 ),
-                4 => Some(EditInfo::text_area("Contents", 0.0, &self.sram_contents_text(), 5)),
+                4 => Some(EditInfo::text_area(
+                    "Contents",
+                    0.0,
+                    &self.sram_contents_text(),
+                    5,
+                )),
                 _ => self.base_edit_info(n),
             },
             ChipKind::Timer => match n {
-                2 => Some(EditInfo::checkbox(
-                    "Ground Pin",
-                    0.0,
-                    self.has_ground_pin(),
-                )),
+                2 => Some(EditInfo::checkbox("Ground Pin", 0.0, self.has_ground_pin())),
                 _ => self.base_edit_info(n),
             },
             ChipKind::TimeDelayRelay => {
@@ -3277,7 +3299,8 @@ impl ChipElm {
                     ChipState::SeqGen { data, .. } => *data,
                     _ => 0,
                 };
-                let mut oneshot = matches!(&self.state, ChipState::SeqGen { oneshot, .. } if *oneshot);
+                let mut oneshot =
+                    matches!(&self.state, ChipState::SeqGen { oneshot, .. } if *oneshot);
                 if (0..=7).contains(&n) {
                     if ei.checked() {
                         data |= 1 << n;
@@ -3315,8 +3338,7 @@ impl ChipElm {
                             16
                         };
                         if let ChipState::SevenSeg {
-                            base_segment_count,
-                            ..
+                            base_segment_count, ..
                         } = &mut self.state
                         {
                             *base_segment_count = base;
@@ -3456,9 +3478,7 @@ impl ChipElm {
                     // the store validated the name when the element loaded.
                     if let Some(text) = ei.text_value() {
                         if let ChipState::CustomLogic {
-                            model_name,
-                            model,
-                            ..
+                            model_name, model, ..
                         } = &mut self.state
                         {
                             *model_name = text.clone();
@@ -3626,7 +3646,11 @@ impl ChipElm {
             } else {
                 p.text.clone()
             };
-            arr[a] += &format!("{} = {}", t, crate::units::get_voltage_text(self.base.volts[i]));
+            arr[a] += &format!(
+                "{} = {}",
+                t,
+                crate::units::get_voltage_text(self.base.volts[i])
+            );
             if i % 2 == 1 {
                 a += 1;
             }
@@ -3668,7 +3692,10 @@ impl ChipElm {
                 extra_segment,
                 diode_direction,
                 ..
-            } => format!(" {} {} {}", base_segment_count, extra_segment, diode_direction),
+            } => format!(
+                " {} {} {}",
+                base_segment_count, extra_segment, diode_direction
+            ),
             ChipState::LedArray => format!(" {} {}", self.size_x, self.size_y),
             ChipState::Mux { select_bits, .. } => format!(" {}", select_bits),
             ChipState::Demux { select_bits, .. } => format!(" {}", select_bits),
@@ -3689,7 +3716,10 @@ impl ChipElm {
                 on_resistance,
                 off_resistance,
                 ..
-            } => format!(" {} {} {} {}", on_delay, off_delay, on_resistance, off_resistance),
+            } => format!(
+                " {} {} {} {}",
+                on_delay, off_delay, on_resistance, off_resistance
+            ),
             ChipState::CustomLogic {
                 model_name,
                 output_count,
@@ -3806,6 +3836,24 @@ impl Elm for ChipElm {
                 j -= 1;
             }
         }
+    }
+
+    /// `ChipElm.drag`: the chip follows the pointer's row, and dragging to the
+    /// right is what gives it a size. A drag to the left changes nothing, so a
+    /// chip released there is still sizeless and is not created.
+    fn drag(&mut self, _grid_size: i32, x: i32, y: i32) {
+        if x >= self.base.x {
+            self.base.y = y;
+            self.base.y2 = y;
+            self.base.x2 = x;
+        }
+        self.set_points();
+    }
+
+    /// The body is laid out from `(x, y)` at a fixed size; `x2` only records
+    /// how far the chip was dragged out.
+    fn resizable(&self) -> bool {
+        false
     }
 
     fn set_points(&mut self) {
@@ -4128,13 +4176,7 @@ fn apply_custom_logic_model(e: &mut ChipElm, model_name: &str, models: &mut Mode
 
 /// Builds a fresh chip, mirroring the Java `XxxElm(int xx, int yy)`
 /// constructors: `super(xx, yy)` first, then the subclass body.
-pub fn new_chip(
-    chip: ChipKind,
-    x: i32,
-    y: i32,
-    cell: i32,
-    models: &mut ModelStore,
-) -> ChipElm {
+pub fn new_chip(chip: ChipKind, x: i32, y: i32, cell: i32, models: &mut ModelStore) -> ChipElm {
     let mut e = ChipElm::blank(chip, crate::elm::Base::at(x, y), fresh_state(chip));
     e.base.no_diagonal = true;
     e.diode_model = models.diode_with_name("default-led");
@@ -4266,10 +4308,7 @@ fn undump_chip(
             }
         }
         ChipKind::Monostable => {
-            let retriggerable = toks
-                .next()
-                .map(|s| s == "true")
-                .unwrap_or(false);
+            let retriggerable = toks.next().map(|s| s == "true").unwrap_or(false);
             let delay = toks.next_f64()?;
             if let ChipState::Monostable {
                 retriggerable: r,
@@ -4516,7 +4555,11 @@ mod tests {
         let x2 = toks.next_i32().unwrap();
         let y2 = toks.next_i32().unwrap();
         let f = toks.next_i32().unwrap();
-        let cell = if f & FLAG_SMALL != 0 || grid == 8 { 1 } else { 2 };
+        let cell = if f & FLAG_SMALL != 0 || grid == 8 {
+            1
+        } else {
+            2
+        };
         let mut models = ModelStore::new();
         let mut e = undump_chip(chip, x1, y1, x2, y2, f, &mut toks, &mut models, cell)
             .expect("chip should parse");
@@ -4699,7 +4742,7 @@ mod tests {
         e.set_voltage_source(1, 9);
         assert_eq!(e.pins[1].volt_source, 7); // Q
         assert_eq!(e.pins[2].volt_source, 9); // Q'
-        // A non-output pin never receives a source.
+                                              // A non-output pin never receives a source.
         assert_eq!(e.pins[0].volt_source, 0);
     }
 
@@ -4806,9 +4849,23 @@ mod tests {
             e.pins[3].value = before;
             e.pins[4].value = !before;
             // Clock high, then falling edge triggers the change.
-            drive(&mut e, &[(0, j as i32 as f64 * 5.0), (2, k as i32 as f64 * 5.0), (1, 5.0)]);
+            drive(
+                &mut e,
+                &[
+                    (0, j as i32 as f64 * 5.0),
+                    (2, k as i32 as f64 * 5.0),
+                    (1, 5.0),
+                ],
+            );
             assert_eq!(out(&e, 3), before, "no edge yet");
-            drive(&mut e, &[(0, j as i32 as f64 * 5.0), (2, k as i32 as f64 * 5.0), (1, 0.0)]);
+            drive(
+                &mut e,
+                &[
+                    (0, j as i32 as f64 * 5.0),
+                    (2, k as i32 as f64 * 5.0),
+                    (1, 0.0),
+                ],
+            );
             assert_eq!(
                 out(&e, 3),
                 after,
@@ -4824,7 +4881,10 @@ mod tests {
         let mut e = new_chip(ChipKind::JkFlipFlop, 0, 100, 2, &mut models);
         e.base.flags |= FLAG_ALT; // FLAG_POSITIVE_EDGE
         e.setup_pins();
-        assert!(!e.pins[1].bubble, "a positive-edge part has no clock bubble");
+        assert!(
+            !e.pins[1].bubble,
+            "a positive-edge part has no clock bubble"
+        );
         e.pins[3].value = false;
         e.pins[4].value = true;
         // Rising edge with J=K=1 toggles.
@@ -4893,12 +4953,18 @@ mod tests {
     fn latch_state_is_serialised_when_the_flag_is_set() {
         let e = fresh(ChipKind::Latch);
         assert!(e.base.flags & FLAG_STATE_OR_INHIBIT != 0);
-        assert!(e.pins[4].state, "outputs carry state once FLAG_STATE is set");
+        assert!(
+            e.pins[4].state,
+            "outputs carry state once FLAG_STATE is set"
+        );
         let d = e.dump();
         // The old format had no FLAG_STATE, and read no pin state at all.
         let old = d.replace("168 0 100 0 100 2", "168 0 100 0 100 0");
         let e_old = parse(&old, 16);
-        assert!(e_old.base.flags & FLAG_STATE_OR_INHIBIT != 0, "flag re-added");
+        assert!(
+            e_old.base.flags & FLAG_STATE_OR_INHIBIT != 0,
+            "flag re-added"
+        );
         assert_round_trip(&old);
     }
 
@@ -5398,9 +5464,9 @@ mod tests {
         assert_eq!(e.post_count(), 6);
         for (vin, expect) in [
             (0.0, 0),
-            (0.5, 1),   // 1.5 -> 1
-            (2.5, 7),   // 7.5 -> 7
-            (4.9, 14),  // 14.7 -> 14
+            (0.5, 1),  // 1.5 -> 1
+            (2.5, 7),  // 7.5 -> 7
+            (4.9, 14), // 14.7 -> 14
             (5.0, 15),
             (9.0, 15), // clamped
             (-1.0, 0),
@@ -5527,7 +5593,10 @@ mod tests {
         assert_eq!(e.pins[N_GND].text, "gnd");
         e.alloc_chip_nodes();
         e.set_points();
-        assert_eq!(e.pins[N_GND].post.y, e.pins[N_CTL].post.y.max(e.pins[N_OUT].post.y));
+        assert_eq!(
+            e.pins[N_GND].post.y,
+            e.pins[N_CTL].post.y.max(e.pins[N_OUT].post.y)
+        );
         // Clearing ground leaves the reset pin.
         e.base.flags &= !FLAG_SET_OR_GROUND;
         assert_eq!(e.post_count(), 7);
@@ -5584,10 +5653,14 @@ mod tests {
         let mut st = State::default();
         e.base.volts[0] = 2.4;
         e.step_finished_chip(&mut st);
-        assert!(!matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state));
+        assert!(
+            !matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state)
+        );
         e.base.volts[0] = 2.6;
         e.step_finished_chip(&mut st);
-        assert!(matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state));
+        assert!(
+            matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state)
+        );
     }
 
     #[test]
@@ -5642,7 +5715,9 @@ mod tests {
         e.base.volts[0] = 0.0;
         st.t = 6e-4;
         e.step_finished_chip(&mut st);
-        assert!(!matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state));
+        assert!(
+            !matches!(&e.state, ChipState::TimeDelayRelay { powered_state, .. } if *powered_state)
+        );
         assert!(matches!(&e.state, ChipState::TimeDelayRelay { on_state, .. } if *on_state));
         st.t = 1.1e-3;
         e.step_finished_chip(&mut st);
@@ -5855,7 +5930,10 @@ mod tests {
         let d = e.dump();
         assert!(d.starts_with("208 0 100 0 100 0 named 0 0"), "{d}");
         let dumped_model = e.dump_model().unwrap();
-        assert!(dumped_model.starts_with("! named 0 A,B C,D"), "{dumped_model}");
+        assert!(
+            dumped_model.starts_with("! named 0 A,B C,D"),
+            "{dumped_model}"
+        );
         assert!(unescape(&dumped_model).contains("00=01"), "{dumped_model}");
     }
 
@@ -5915,10 +5993,7 @@ mod tests {
     #[test]
     fn dac_and_adc_width_comes_from_the_file() {
         // Their `needsBits` width is serialised; there is no edit row for it.
-        for (line, bits, pins) in [
-            ("166 0 100 0 100 0 6", 6, 8),
-            ("167 0 100 0 100 0 6", 6, 8),
-        ] {
+        for (line, bits, pins) in [("166 0 100 0 100 0 6", 6, 8), ("167 0 100 0 100 0 6", 6, 8)] {
             let e = parse(line, 16);
             assert_eq!(e.bits, bits);
             assert_eq!(e.post_count(), pins);
@@ -6116,7 +6191,11 @@ mod tests {
             _ => panic!(),
         };
         assert_eq!(name, "second");
-        assert_eq!(e.post_count(), 4, "the pin table is rebuilt around the copy");
+        assert_eq!(
+            e.post_count(),
+            4,
+            "the pin table is rebuilt around the copy"
+        );
     }
 
     #[test]

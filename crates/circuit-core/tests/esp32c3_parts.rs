@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Parts that answer firmware inside a timestep ([`circuit_core::pin_device`]),
+//! on the ESP32-C3 board: the same HC-SR04, DHT22 and 74HC165 the Uno tests
+//! in `sensors.rs` and `shift.rs` use, driven by Arduino-ESP32 sketches.
+//!
+//! The fixtures are the `.ino.txt` sketches next to them, compiled by
+//! arduino-cli 1.5.1 for `esp32:esp32:esp32c3` (core 3.3.11) with the default
+//! board options, as in `esp32c3.rs`; `dht22` uses the Adafruit DHT sensor
+//! library 1.4.7 itself. Each is the application image (`.ino.bin`).
+
+mod harness;
+
+use circuit_core::elm::esp32c3::Esp32c3Elm;
+use circuit_core::elm::{Elm, ElmKind};
+use harness::*;
+
+const HCSR04: &[u8] = include_bytes!("fixtures/esp32c3/hcsr04.bin");
+const DHT22: &[u8] = include_bytes!("fixtures/esp32c3/dht22.bin");
+const HC165: &[u8] = include_bytes!("fixtures/esp32c3/hc165.bin");
+
+/// The board line anchored at (0, 0), running `app`, `ticks` of chip time
+/// (160 MHz) a timestep.
+fn board(app: &[u8], ticks: i64) -> String {
+    let mut e = Esp32c3Elm::new(0, 0);
+    e.ticks_per_step = ticks;
+    e.load_firmware_bin(app).expect("the application boots");
+    e.dump()
+}
+
+/// Board posts: J1 runs down x = 0, J3 down x = 144, from y = 16.
+const IO2: (i32, i32) = (0, 64);
+const IO3: (i32, i32) = (0, 80);
+const IO4: (i32, i32) = (144, 176);
+const IO5: (i32, i32) = (144, 160);
+const IO6: (i32, i32) = (144, 144);
+const IO7: (i32, i32) = (144, 128);
+
+fn net_left(p: (i32, i32), name: &str) -> String {
+    format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 - 16, p.1)
+}
+
+fn net_right(p: (i32, i32), name: &str) -> String {
+    format!("207 {} {} {} {} 0 {name}", p.0, p.1, p.0 + 16, p.1)
+}
+
+/// Run until the board has printed `lines` whole lines, or `limit` steps.
+fn serial_lines(c: &mut Circuit, lines: usize, limit: u32) -> Vec<String> {
+    let b = c.elm(ElmKind::Esp32c3DevKit);
+    let mut text = String::new();
+    for _ in 0..limit {
+        c.run(1);
+        let out = c.sim.elms[b]
+            .take_serial()
+            .expect("the board has a console");
+        text.push_str(&String::from_utf8(out).unwrap());
+        if text.matches("\r\n").count() >= lines {
+            break;
+        }
+    }
+    text.lines().map(str::to_string).collect()
+}
+
+fn info(c: &Circuit, kind: ElmKind) -> Vec<String> {
+    let mut arr = vec![String::new(); 10];
+    c.sim.elms[c.elm(kind)].get_info(&mut arr);
+    arr
+}
+
+// ---------------------------------------------------------------------------
+// HC-SR04
+// ---------------------------------------------------------------------------
+
+/// The board and an HC-SR04 at (-200, 32) — VCC, TRIG, ECHO, GND down its
+/// left edge — set to `cm`: TRIG from IO3, ECHO to IO2, on labelled nets.
+fn board_and_sonar(ticks: i64, cm: f64, sonar_first: bool) -> String {
+    let mut parts = vec![board(HCSR04, ticks), format!("228 -200 32 -56 80 0 {cm}")];
+    if sonar_first {
+        parts.reverse();
+    }
+    parts.extend([
+        net_left(IO2, "ECHO"),
+        net_left(IO3, "TRIG"),
+        net_left((-200, 48), "TRIG"),
+        net_left((-200, 64), "ECHO"),
+        "R -200 32 -248 32 0 0 40 5 0 0 0.5".to_string(),
+        gnd((-200, 80)),
+    ]);
+    join(&parts)
+}
+
+#[test]
+fn pulsein_on_the_esp32_times_the_echo_inside_one_timestep() {
+    // 100 cm is a 5.8 ms echo. At 1.6 M ticks a step (10 ms) the trigger and
+    // the whole echo are inside one step; at 80 000 (0.5 ms) they span a
+    // dozen. The sonar is listed before or after the board.
+    for (ticks, sonar_first) in [(1_600_000, false), (1_600_000, true), (80_000, false)] {
+        let what = format!("{ticks} ticks a step, sonar first: {sonar_first}");
+        let mut c = Circuit::new(&board_and_sonar(ticks, 100.0, sonar_first));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{what}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let lines = serial_lines(&mut c, 3, 5000);
+        c.assert_clean();
+        assert_eq!(lines.len(), 3, "{what}: {lines:?}");
+        for l in &lines {
+            let mut f = l.split(' ');
+            let us: u32 = f.next().unwrap().parse().unwrap();
+            let cm: u32 = f.next().unwrap().parse().unwrap();
+            // pulseIn counts from the first micros() it sees the pin high,
+            // so it comes out up to a microsecond short: 5799 or 5800.
+            assert!((5798..=5800).contains(&us), "{what}: {us} µs");
+            assert_eq!(cm, us / 58, "{what}: {l}");
+        }
+        assert_eq!(info(&c, ElmKind::Hcsr04)[2], "echo = 5.80 ms", "{what}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DHT22
+// ---------------------------------------------------------------------------
+
+/// The board and a DHT22 at (-200, 32) — VCC, SDA, NC, GND down its left
+/// edge — at `celsius` and `rh`, SDA to IO4 over a labelled net.
+fn board_and_dht(ticks: i64, celsius: f64, rh: f64, dht_first: bool) -> String {
+    let mut parts = vec![
+        board(DHT22, ticks),
+        format!("230 -200 32 -104 80 0 {celsius} {rh}"),
+    ];
+    if dht_first {
+        parts.reverse();
+    }
+    parts.extend([
+        net_right(IO4, "DATA"),
+        net_left((-200, 48), "DATA"),
+        "R -200 32 -248 32 0 0 40 3.3 0 0 0.5".to_string(),
+        gnd((-200, 80)),
+    ]);
+    join(&parts)
+}
+
+#[test]
+fn the_dht_library_reads_the_sensor_on_the_esp32() {
+    // The library's read is about 5 ms of bit timing, inside one 10 ms step
+    // or across ten 0.5 ms ones; it reads at most every 2 s, so two lines
+    // are two real exchanges.
+    for (ticks, dht_first) in [(1_600_000, false), (1_600_000, true), (80_000, false)] {
+        let what = format!("{ticks} ticks a step, sensor first: {dht_first}");
+        let mut c = Circuit::new(&board_and_dht(ticks, -12.5, 61.0, dht_first));
+        let limit = (5 * 160_000_000 / ticks) as u32;
+        let lines = serial_lines(&mut c, 2, limit);
+        c.assert_clean();
+        assert_eq!(lines, ["-12.5 61.0", "-12.5 61.0"], "{what}");
+        assert_eq!(info(&c, ElmKind::Dht22)[3], "replies = 2", "{what}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 74HC165
+// ---------------------------------------------------------------------------
+
+/// The nets that give a chip at `(x, top)` the parallel inputs of `byte`
+/// (D0..D7 down its left edge) from nets HI and LO.
+fn parallel_inputs(x: i32, top: i32, byte: u8) -> Vec<String> {
+    (0..8)
+        .map(|i| {
+            let level = if byte & (1 << i) != 0 { "HI" } else { "LO" };
+            net_left((x, top + 16 * i), level)
+        })
+        .collect()
+}
+
+/// The board and two 74HC165s in a chain, as `shift.rs` wires them to the
+/// Uno: the near chip's Q7 to IO6, the far chip's Q7 into the near chip's
+/// DS, PL (IO5) and CP (IO7) shared. The near chip reads 0xA5, the far one
+/// 0x3C; the chips run from 3.3 V.
+fn hc165_chain(order: [usize; 3]) -> String {
+    let lines = [
+        board(HC165, 1_600_000),
+        "229 -400 0 -304 112 0".to_string(),
+        "229 -400 200 -304 312 0".to_string(),
+    ];
+    let mut parts: Vec<String> = order.iter().map(|&i| lines[i].clone()).collect();
+    parts.extend([
+        net_right(IO5, "LOAD"),
+        net_right(IO6, "DATA"),
+        net_right(IO7, "CLOCK"),
+    ]);
+    for (top, ds, q7, byte) in [(0, "CHAIN", "DATA", 0xA5), (200, "LO", "CHAIN", 0x3C)] {
+        parts.extend(parallel_inputs(-400, top, byte));
+        parts.extend([
+            net_right((-304, top), "LOAD"),
+            net_right((-304, top + 16), "CLOCK"),
+            net_right((-304, top + 32), "LO"),
+            net_right((-304, top + 48), ds),
+            net_right((-304, top + 64), q7),
+            net_right((-304, top + 96), "HI"),
+            net_right((-304, top + 112), "LO"),
+        ]);
+    }
+    parts.extend([
+        "R 400 400 440 400 0 0 40 3.3 0 0 0.5".to_string(),
+        net_left((400, 400), "HI"),
+        gnd((400, 440)),
+        net_left((400, 440), "LO"),
+    ]);
+    join(&parts)
+}
+
+#[test]
+fn shiftin_and_digitalread_on_the_esp32_read_a_chain_of_two_165s() {
+    // All sixteen bits are clocked inside one step: each read has to see the
+    // bit the last clock edge moved into Q7.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+        let mut c = Circuit::new(&hc165_chain(order));
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{order:?}: {:?}",
+            c.sim.bad_connection_list
+        );
+        let lines = serial_lines(&mut c, 3, 100);
+        c.assert_clean();
+        assert_eq!(lines.len(), 3, "{order:?}: {lines:?}");
+        assert!(lines.iter().all(|l| l == "A53C"), "{order:?}: {lines:?}");
+    }
+}

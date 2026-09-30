@@ -22,7 +22,7 @@ node scripts/build-arduino-examples.mjs --check
 
 生成物**故意提交**（同 `tests/fixtures/*.hex`）：没有工具链的人也要能打开例子，两个前端是直接从 `public/circuits/` 里取这些文件的。新增一个例子要动三处：`EXAMPLES`（`scripts/sync-assets.mjs`，菜单名与复制名都在那儿）、`SKETCHES`（生成器；不用 `board.txt` 的话再在 `BOARDS` 里写上它的电路板）、以及 `web-next/src/lib/circuit-zh.ts` 里的中文名（漏了 web-next 的 smoke 会报"每一行电路名都必须含非 ASCII 字符"）。
 
-`sync-assets.mjs` 现在把原版的 330 个电路和这五个例子一起复制进每个前端的 `public/`，并把 `+Arduino` 分组追加到生成的 `setuplist.txt` 末尾；原版检查缺失时例子照样复制，菜单里就只剩它们。
+`sync-assets.mjs` 现在把原版的 330 个电路和本仓库的例子一起复制进每个前端的 `public/`，并把 `+Arduino`、`+ESP32` 两个分组追加到生成的 `setuplist.txt` 末尾；原版检查缺失时例子照样复制，菜单里就只剩它们。例子集合在 `sync-assets.mjs` 的 `EXAMPLE_SETS` 里，每组有自己的目录、文件名前缀、菜单分组名和生成脚本。ESP32-C3 的例子（`assets/esp32/`，`scripts/build-esp32-examples.mjs`）的维护见 `docs/ESP32.md` §5。
 
 行为由 `crates/circuit-core/tests/arduino_examples.rs` 钉住（LED 依次点亮、按钮跟随、串口回显、LCD 问候并数秒、串口文字上屏并换行上卷且按钮清屏，外加"没有坏连接"），所以例子不是文档，是交付物的一部分。
 

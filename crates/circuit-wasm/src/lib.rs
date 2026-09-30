@@ -215,6 +215,15 @@ impl Sim {
         self.s.run(elapsed_ms);
     }
 
+    /// `run` for the animation loop: gives up on the rest of the frame's
+    /// steps once they have taken 100 ms of wall-clock time, so a machine that
+    /// cannot keep up slows the simulation down instead of freezing the page.
+    /// `run` stays exact for callers that need a known number of steps.
+    #[wasm_bindgen(js_name = runFrame)]
+    pub fn run_frame(&mut self, elapsed_ms: f64) {
+        self.s.run_frame(elapsed_ms, &mut js_sys::Date::now);
+    }
+
     #[wasm_bindgen(js_name = setRunning)]
     pub fn set_running(&mut self, r: bool) {
         self.s.set_running(r);
@@ -541,6 +550,15 @@ impl Sim {
     #[wasm_bindgen(js_name = uploadArduinoHex)]
     pub fn upload_arduino_hex(&mut self, i: usize, hex: &str) -> Option<String> {
         self.s.upload_firmware_hex(i, hex).err()
+    }
+
+    /// Load a binary firmware image — an ESP32-C3 `.bin`, either the whole
+    /// flash (`.ino.merged.bin`) or the application alone (`.ino.bin`) — into
+    /// the element at `i`. Returns the error to show, or `undefined` on
+    /// success.
+    #[wasm_bindgen(js_name = uploadFirmwareBin)]
+    pub fn upload_firmware_bin(&mut self, i: usize, bytes: &[u8]) -> Option<String> {
+        self.s.upload_firmware_bin(i, bytes).err()
     }
 
     /// One line about the element's firmware — how many bytes, where they load

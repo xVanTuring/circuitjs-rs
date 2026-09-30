@@ -18,8 +18,7 @@ const GATE_FLAG_SMALL: i32 = 1;
 const GATE_FLAG_SCHMITT: i32 = 2;
 
 /// The original's `static double lastHighVoltage`.
-pub static LAST_HIGH_VOLTAGE: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub static LAST_HIGH_VOLTAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn last_high_voltage_get() -> f64 {
     let bits = LAST_HIGH_VOLTAGE.load(std::sync::atomic::Ordering::Relaxed);
@@ -275,10 +274,7 @@ impl Elm for GateElm {
         if n == self.input_count {
             return self.base.point2;
         }
-        self.in_posts
-            .get(n)
-            .copied()
-            .unwrap_or(self.base.point1)
+        self.in_posts.get(n).copied().unwrap_or(self.base.point1)
     }
 
     fn voltage_source_count(&self) -> usize {
@@ -308,10 +304,18 @@ impl Elm for GateElm {
             if i0 == 0 && self.input_count % 2 == 0 {
                 i0 += 1;
             }
-            self.in_posts[i] =
-                crate::geom::interp_point_offset(self.base.point1, self.base.point2, 0.0, (hs * i0) as f64);
-            self.in_gates[i] =
-                crate::geom::interp_point_offset(self.base.lead1, self.base.lead2, 0.0, (hs * i0) as f64);
+            self.in_posts[i] = crate::geom::interp_point_offset(
+                self.base.point1,
+                self.base.point2,
+                0.0,
+                (hs * i0) as f64,
+            );
+            self.in_gates[i] = crate::geom::interp_point_offset(
+                self.base.lead1,
+                self.base.lead2,
+                0.0,
+                (hs * i0) as f64,
+            );
             self.base.volts[i] = if self.last_output ^ self.is_inverting() {
                 5.0
             } else {
@@ -473,12 +477,8 @@ impl GateElm {
         match self.gate {
             GateKind::And | GateKind::Nand => {
                 let mut poly = crate::geom::Polygon::new();
-                let (tl, bl) = interp_point2(
-                    self.base.lead1,
-                    self.base.lead2,
-                    0.0,
-                    self.hs2 as f64,
-                );
+                let (tl, bl) =
+                    interp_point2(self.base.lead1, self.base.lead2, 0.0, self.hs2 as f64);
                 poly.add_point(tl.x, tl.y);
                 for i in 0..10 {
                     let a = i as f64 * 0.1;
@@ -527,7 +527,11 @@ impl GateElm {
                     let (_pt, pb) = interp_point2(p0, p1, 0.5 + a / 2.0, b * self.hs2 as f64);
                     poly.add_point(pb.x, pb.y);
                 }
-                let ww2 = if self.ww == 0 { dn * 2.0 } else { self.ww as f64 * 2.0 };
+                let ww2 = if self.ww == 0 {
+                    dn * 2.0
+                } else {
+                    self.ww as f64 * 2.0
+                };
                 for i in 0..5 {
                     let a = (i as f64 - 2.0) / 2.0;
                     let b = 4.0 * (1.0 - a * a) - 2.0;
@@ -574,14 +578,16 @@ pub struct InverterElm {
 
 impl InverterElm {
     pub fn new(x: i32, y: i32) -> Self {
-        InverterElm {
+        let mut e = InverterElm {
             base: crate::elm::Base::at(x, y),
             slew_rate: 0.5,
             high_voltage: last_high_voltage_get(),
             last_output_voltage: 0.0,
             gate_poly: crate::geom::Polygon::new(),
             pcircle: Point::new(0, 0),
-        }
+        };
+        e.base.no_diagonal = true;
+        e
     }
 
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Self {
@@ -728,7 +734,10 @@ impl Elm for InverterElm {
 
     fn edit_info(&self, n: usize) -> Option<crate::elm::EditInfo> {
         match n {
-            0 => Some(crate::elm::EditInfo::text("Slew Rate (V/ns)", self.slew_rate)),
+            0 => Some(crate::elm::EditInfo::text(
+                "Slew Rate (V/ns)",
+                self.slew_rate,
+            )),
             1 => Some(crate::elm::EditInfo::text(
                 "High Voltage (V)",
                 self.high_voltage,

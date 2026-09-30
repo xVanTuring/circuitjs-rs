@@ -184,6 +184,7 @@ export const DRAW_MENU: MenuNode[] = [
     label: 'Microcontrollers',
     entries: [
       { className: 'ArduinoUnoElm', label: 'Add Arduino Uno' },
+      { className: 'Esp32c3DevKitElm', label: 'Add ESP32-C3 DevKitM-1' },
       { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
       { className: 'Lcd2004I2cElm', label: 'Add LCD 20x4 (I2C)' },
       { className: 'Lcd1602Elm', label: 'Add LCD 16x2' },
@@ -191,7 +192,12 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'RgbLedElm', label: 'Add RGB LED' },
       { className: 'LedBarGraphElm', label: 'Add LED Bar Graph' },
       { className: 'Hc595Elm', label: 'Add 74HC595 Shift Register' },
+      { className: 'Hc165Elm', label: 'Add 74HC165 Shift Register' },
       { className: 'ServoElm', label: 'Add Servo' },
+      { className: 'StepperMotorElm', label: 'Add Stepper Motor' },
+      { className: 'A4988Elm', label: 'Add A4988 Stepper Driver' },
+      { className: 'Hcsr04Elm', label: 'Add HC-SR04 Ultrasonic Sensor' },
+      { className: 'Dht22Elm', label: 'Add DHT22 Temperature and Humidity Sensor' },
     ],
   },
 ];

@@ -1,0 +1,38 @@
+// Inputs on the ESP32-C3: pulls, digitalRead, a pin interrupt, serial input,
+// and a counter kept in NVS flash across restarts.
+#include <Preferences.h>
+
+volatile int presses = 0;
+
+void IRAM_ATTR onPress() {
+  presses++;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(9, INPUT_PULLUP);
+  pinMode(4, INPUT_PULLDOWN);
+  pinMode(8, OUTPUT);
+  attachInterrupt(digitalPinToInterrupt(9), onPress, FALLING);
+
+  Preferences prefs;
+  prefs.begin("sim", false);
+  int boots = prefs.getInt("boots", 0) + 1;
+  prefs.putInt("boots", boots);
+  prefs.end();
+  Serial.printf("boots=%d\n", boots);
+}
+
+void loop() {
+  static int last = 0;
+  digitalWrite(8, digitalRead(4));
+  if (presses != last) {
+    last = presses;
+    Serial.printf("presses=%d\n", last);
+  }
+  while (Serial.available()) {
+    int c = Serial.read();
+    Serial.printf("echo=%c\n", c);
+  }
+  delay(10);
+}

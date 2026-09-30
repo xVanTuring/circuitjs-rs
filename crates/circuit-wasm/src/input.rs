@@ -15,8 +15,7 @@
 
 use std::collections::HashMap;
 
-use circuit_core::editor::{Editor, MouseMode, POST_GRABSQ};
-use circuit_core::geom::distance_sq;
+use circuit_core::editor::{Editor, MouseMode, MIN_POST_GRAB_SIZE};
 
 use crate::session::{rect_between, Gesture, ScrollSession, ScrollTable, Session};
 
@@ -59,20 +58,88 @@ pub const SHORTCUTS: &[(char, &str)] = &[
 /// transcribed — every name `elm::registry::construct_element` accepts.
 #[cfg(test)]
 pub(crate) const CONSTRUCTIBLE: &[&str] = &[
-    "GroundElm", "ResistorElm", "RailElm", "SwitchElm", "PushSwitchElm", "Switch2Elm", "NTransistorElm",
-    "TransistorElm", "PTransistorElm", "WireElm", "CapacitorElm", "PolarCapacitorElm",
-    "InductorElm", "DCVoltageElm", "VoltageElm", "ACVoltageElm", "ACRailElm", "SquareRailElm",
-    "VarRailElm", "ClockElm", "NoiseElm", "CurrentElm", "ProbeElm", "DiodeElm", "ZenerElm",
-    "LEDElm", "NMosfetElm", "MosfetElm", "PMosfetElm", "InverterElm", "AndGateElm", "NandGateElm",
-    "OrGateElm", "NorGateElm", "XorGateElm", "BoxElm", "TextElm", "LabeledNodeElm",
-    "LogicInputElm", "LogicOutputElm", "OpAmpElm", "OpAmpSwapElm", "AnalogSwitchElm",
-    "AnalogSwitch2Elm", "CC2Elm", "CC2NegElm", "TriStateElm", "SchmittElm", "InvertingSchmittElm",
-    "VCVSElm", "VCCSElm", "CCVSElm", "CCCSElm", "DarlingtonElm", "NPNDarlingtonElm",
-    "PNPDarlingtonElm", "ComparatorElm", "OTAElm", "OptocouplerElm", "OpAmpRealElm",
-    "CustomCompositeElm", "PotElm", "TransformerElm", "TappedTransformerElm", "CustomTransformerElm",
-    "TransLineElm", "RelayElm", "DCMotorElm", "FuseElm", "SparkGapElm", "MemristorElm", "JfetElm",
-    "NJfetElm", "PJfetElm", "VaractorElm", "TunnelDiodeElm", "ThermistorNTCElm", "LDRElm",
-    "LampElm", "OutputElm", "AudioOutputElm", "AudioInputElm",
+    "GroundElm",
+    "ResistorElm",
+    "RailElm",
+    "SwitchElm",
+    "PushSwitchElm",
+    "Switch2Elm",
+    "NTransistorElm",
+    "TransistorElm",
+    "PTransistorElm",
+    "WireElm",
+    "CapacitorElm",
+    "PolarCapacitorElm",
+    "InductorElm",
+    "DCVoltageElm",
+    "VoltageElm",
+    "ACVoltageElm",
+    "ACRailElm",
+    "SquareRailElm",
+    "VarRailElm",
+    "ClockElm",
+    "NoiseElm",
+    "CurrentElm",
+    "ProbeElm",
+    "DiodeElm",
+    "ZenerElm",
+    "LEDElm",
+    "NMosfetElm",
+    "MosfetElm",
+    "PMosfetElm",
+    "InverterElm",
+    "AndGateElm",
+    "NandGateElm",
+    "OrGateElm",
+    "NorGateElm",
+    "XorGateElm",
+    "BoxElm",
+    "TextElm",
+    "LabeledNodeElm",
+    "LogicInputElm",
+    "LogicOutputElm",
+    "OpAmpElm",
+    "OpAmpSwapElm",
+    "AnalogSwitchElm",
+    "AnalogSwitch2Elm",
+    "CC2Elm",
+    "CC2NegElm",
+    "TriStateElm",
+    "SchmittElm",
+    "InvertingSchmittElm",
+    "VCVSElm",
+    "VCCSElm",
+    "CCVSElm",
+    "CCCSElm",
+    "DarlingtonElm",
+    "NPNDarlingtonElm",
+    "PNPDarlingtonElm",
+    "ComparatorElm",
+    "OTAElm",
+    "OptocouplerElm",
+    "OpAmpRealElm",
+    "CustomCompositeElm",
+    "PotElm",
+    "TransformerElm",
+    "TappedTransformerElm",
+    "CustomTransformerElm",
+    "TransLineElm",
+    "RelayElm",
+    "DCMotorElm",
+    "FuseElm",
+    "SparkGapElm",
+    "MemristorElm",
+    "JfetElm",
+    "NJfetElm",
+    "PJfetElm",
+    "VaractorElm",
+    "TunnelDiodeElm",
+    "ThermistorNTCElm",
+    "LDRElm",
+    "LampElm",
+    "OutputElm",
+    "AudioOutputElm",
+    "AudioInputElm",
 ];
 
 /// The character → class table, as the session stores it.
@@ -80,37 +147,60 @@ pub fn shortcut_table() -> HashMap<char, &'static str> {
     SHORTCUTS.iter().copied().collect()
 }
 
-/// The post of `elm` within the pick radius of a circuit coordinate, if any.
+/// The resize handle of `elm` under a circuit coordinate, if it has one there.
 ///
-/// Grabbing a handle resizes. The original only allowed it for elements with
-/// more than one post whose posts were far enough apart to be told apart
-/// (`MINPOSTGRABSIZE`), which is why short elements are moved rather than
-/// stretched when you click near an end.
-fn post_grab(sim: &circuit_core::sim::Simulator, elm: usize, gx: i32, gy: i32) -> Option<usize> {
-    let e = sim.get_elm(elm)?;
-    if e.post_count() <= 1 {
+/// Handles are the element's two defining points, `(x, y)` and `(x2, y2)`
+/// (`CircuitElm.getHandleGrabbedClose`), not its pins: for a transistor or an
+/// op-amp most pins are elsewhere, and treating a pin as a handle dragged the
+/// far point to the pointer and skewed the part. The two points must be far
+/// enough apart to tell apart (`MINPOSTGRABSIZE`), which is why a short part
+/// is moved rather than stretched when clicked near an end, and parts drawn at
+/// a fixed size have none.
+fn handle_under(sim: &circuit_core::sim::Simulator, elm: usize, gx: i32, gy: i32) -> Option<usize> {
+    if !sim.get_elm(elm)?.resizable() {
         return None;
     }
-    let (a, b) = (e.post(0), e.post(1));
-    if distance_sq(a.x, a.y, b.x, b.y) < MIN_POST_GRAB_SIZE {
-        return None;
-    }
-    let mut best = None;
-    let mut best_dist = POST_GRABSQ;
-    for p in 0..e.post_count() {
-        let q = e.post(p);
-        let d = distance_sq(q.x, q.y, gx, gy);
-        if d <= best_dist {
-            best_dist = d;
-            best = Some(p);
-        }
-    }
-    best
+    Editor::handle_at(sim, elm, gx, gy, MIN_POST_GRAB_SIZE)
 }
 
-/// `CirSim.MINPOSTGRABSIZE`: squared distance two posts must exceed to be
-/// grabbable as separate handles.
-const MIN_POST_GRAB_SIZE: i32 = 256;
+/// The element a press or hover at a circuit coordinate is about.
+///
+/// As in `CirSim.mouseSelect`, the element already under the pointer keeps the
+/// pointer while it is on one of its handles, even outside its bounding box;
+/// otherwise the bounding boxes decide. Where no box contains the pointer, the
+/// original still picked an element whose post was within reach; the port
+/// picks one whose handle is, so a handle that sticks out of its part's box
+/// can be grabbed from any side.
+fn pick(s: &Session, gx: i32, gy: i32) -> Option<usize> {
+    s.editor
+        .mouse_elm
+        .filter(|&i| handle_under(&s.sim, i, gx, gy).is_some())
+        .or_else(|| Editor::hit_test(&s.sim, gx, gy))
+        .or_else(|| (0..s.sim.elms.len()).find(|&i| handle_under(&s.sim, i, gx, gy).is_some()))
+}
+
+/// Start resizing `elm` by `handle` from a press at `gx, gy` (`press` is the
+/// same point snapped to the grid). The handle then follows the pointer's
+/// travel since the press in whole grid steps, as `CirSim.dragPost` moved it
+/// by snapped offsets, so grabbing it slightly off-centre does not make it
+/// jump. Measuring from the press, rather than from the last event as the
+/// original did, means a position the part refuses does not leave the handle
+/// lagging behind the pointer afterwards.
+fn begin_resize(s: &mut Session, elm: usize, handle: usize, gx: i32, gy: i32, press: (i32, i32)) {
+    s.editor.begin_drag(&s.sim, Some(elm), gx, gy);
+    let b = s.sim.elms[elm].base();
+    let start = if handle == 0 {
+        (b.x, b.y)
+    } else {
+        (b.x2, b.y2)
+    };
+    s.gesture = Gesture::DragHandle {
+        elm,
+        handle,
+        press,
+        start,
+    };
+}
 
 /// True when nothing but `elm` is selected, which is the original's
 /// `anySelectedButMouse` test.
@@ -140,7 +230,11 @@ pub fn mouse_move(s: &mut Session, x: f64, y: f64) {
     // bounding boxes this uses are the ones the last render computed, so a
     // front-end must render a frame before hovering means anything — the same
     // ordering the original had.
-    s.editor.mouse_elm = Editor::hit_test(&s.sim, gx, gy);
+    s.editor.mouse_elm = pick(s, gx, gy);
+    s.editor.mouse_handle = s
+        .editor
+        .mouse_elm
+        .and_then(|i| handle_under(&s.sim, i, gx, gy));
     s.editor.mouse_post = Editor::post_at(&s.sim, gx, gy);
 }
 
@@ -149,8 +243,9 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
     s.pointer = (gx, gy);
     s.drag_screen = (x, y);
     s.drag_moved = false;
-    let hit = Editor::hit_test(&s.sim, gx, gy);
+    let hit = pick(s, gx, gy);
     s.editor.mouse_elm = hit;
+    s.editor.mouse_handle = hit.and_then(|i| handle_under(&s.sim, i, gx, gy));
 
     // A click on a switch lever flips it, whatever mode we are in. The snapshot
     // is taken first so the flip is one undo step, even though the original
@@ -201,10 +296,13 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
         MouseMode::DragColumn => {
             s.gesture = Gesture::DragColumn(gx_snap);
         }
-        MouseMode::DragPost => match hit.and_then(|i| post_grab(&s.sim, i, gx, gy).map(|p| (i, p))) {
-            Some((elm, post)) => {
-                s.editor.begin_drag(&s.sim, Some(elm), gx, gy);
-                s.gesture = Gesture::DragPost(elm, post);
+        // The original's drag-post mode takes whichever end of the part under
+        // the pointer is nearer, wherever on the part the press lands; a press
+        // that never moves it splits a wire instead (see `mouse_up`).
+        MouseMode::DragPost => match hit.filter(|&i| s.sim.elms[i].resizable()) {
+            Some(elm) => {
+                let handle = Editor::nearest_handle(&s.sim, elm, gx, gy);
+                begin_resize(s, elm, handle, gx, gy, (gx_snap, gy_snap));
             }
             None => s.gesture = Gesture::None,
         },
@@ -224,16 +322,16 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
             s.editor.selected_area = None;
             match hit {
                 Some(i) => {
-                    let grabbed = if only_selected(&s.sim, i) {
-                        post_grab(&s.sim, i, gx, gy)
+                    // `CirSim.onMouseDown`: a handle resizes only a part with
+                    // more than one post, and only when no other part is
+                    // selected (that press drags the selection instead).
+                    let grabbed = if only_selected(&s.sim, i) && s.sim.elms[i].post_count() > 1 {
+                        s.editor.mouse_handle
                     } else {
                         None
                     };
                     match grabbed {
-                        Some(post) => {
-                            s.editor.begin_drag(&s.sim, Some(i), gx, gy);
-                            s.gesture = Gesture::DragPost(i, post);
-                        }
+                        Some(handle) => begin_resize(s, i, handle, gx, gy, (gx_snap, gy_snap)),
                         None => {
                             // Dragging a member of a multi-element selection
                             // moves the whole selection, so only a click on an
@@ -290,14 +388,25 @@ pub fn mouse_drag(s: &mut Session, x: f64, y: f64) {
                 }
             }
         }
-        Gesture::DragPost(elm, post) => {
+        Gesture::DragHandle {
+            elm,
+            handle,
+            press,
+            start,
+        } => {
             if elm < s.sim.elms.len() {
-                let before = s.sim.elms[elm].post(post);
-                Editor::move_post(&mut s.sim, elm, post, gx, gy);
-                if s.sim.elms[elm].post(post) != before {
-                    // A post that actually moved is a post that was dragged;
-                    // a press that never moved one is the original's
-                    // ctrl-click, which splits a wire instead.
+                let pointer = s.snap_at(x, y);
+                let target = (start.0 + pointer.0 - press.0, start.1 + pointer.1 - press.1);
+                let ends = |s: &Session| {
+                    let b = s.sim.elms[elm].base();
+                    (b.x, b.y, b.x2, b.y2)
+                };
+                let before = ends(s);
+                Editor::resize(&mut s.sim, elm, handle, target.0, target.1);
+                if ends(s) != before {
+                    // A part that actually changed shape was resized; a press
+                    // that never changed it is the original's ctrl-click,
+                    // which splits a wire instead.
                     s.drag_moved = true;
                     s.mark_stale();
                 }
@@ -347,7 +456,7 @@ fn drag_line(s: &mut Session, horizontal: bool, line: i32, delta: i32) {
             } else {
                 (ox + delta, oy)
             };
-            Editor::move_post(&mut s.sim, i, post, nx, ny);
+            Editor::move_point(&mut s.sim, i, post, nx, ny);
         }
     }
 }
@@ -360,6 +469,7 @@ pub fn delete_selection(s: &mut Session) {
     // Every index the editor was holding may now name a different element.
     s.editor.mouse_elm = None;
     s.editor.mouse_post = None;
+    s.editor.mouse_handle = None;
     s.editor.selected_area = None;
     s.editor.drag_elm = None;
     s.editor.drag_from = None;
@@ -379,7 +489,7 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
             s.editor.end_drag(&s.sim);
             changed = true;
         }
-        Gesture::DragPost(..) => {
+        Gesture::DragHandle { .. } => {
             // A press that never moved a post is the original's ctrl-click,
             // which splits a wire instead. A press that did move one is a
             // resize, and must not also split.
@@ -420,7 +530,11 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
         s.sim.analyze_circuit();
         s.stale = false;
     }
-    s.editor.mouse_elm = Editor::hit_test(&s.sim, gx, gy);
+    s.editor.mouse_elm = pick(s, gx, gy);
+    s.editor.mouse_handle = s
+        .editor
+        .mouse_elm
+        .and_then(|i| handle_under(&s.sim, i, gx, gy));
 }
 
 /// Wheel over a resistor, capacitor or inductor steps its primary value through
@@ -699,12 +813,142 @@ mod tests {
         let step = 16.0 * s.view.scale();
         mouse_drag(&mut s, sx + step, sy);
         mouse_up(&mut s, sx + step, sy);
-        let moved = s
-            .sim
-            .elms
-            .iter()
-            .any(|e| (e.base().x, e.base().y) == (64, 32) || (e.base().x2, e.base().y2) == (64, 32));
+        let moved = s.sim.elms.iter().any(|e| {
+            (e.base().x, e.base().y) == (64, 32) || (e.base().x2, e.base().y2) == (64, 32)
+        });
         assert!(moved, "a post should have landed on (64,32)");
+    }
+
+    /// Place `class` by dragging from `from` to `to` (circuit coordinates),
+    /// then go back to Select mode with a fresh frame. Returns its index.
+    fn placed(s: &mut Session, class: &str, from: (f64, f64), to: (f64, f64)) -> usize {
+        assert!(s.start_add(class));
+        let (x0, y0) = s.view.to_screen(from.0, from.1);
+        let (x1, y1) = s.view.to_screen(to.0, to.1);
+        mouse_down(s, x0, y0, 0);
+        mouse_drag(s, x1, y1);
+        mouse_up(s, x1, y1);
+        assert!(s.set_mouse_mode("Select"));
+        Editor::clear_selection(&mut s.sim);
+        render(s);
+        s.element_count() - 1
+    }
+
+    fn ends(s: &Session, i: usize) -> (i32, i32, i32, i32) {
+        let b = s.sim.elms[i].base();
+        (b.x, b.y, b.x2, b.y2)
+    }
+
+    /// Move the pointer to a circuit coordinate, then press there.
+    fn press_at(s: &mut Session, x: f64, y: f64) {
+        let (sx, sy) = s.view.to_screen(x, y);
+        mouse_move(s, sx, sy);
+        mouse_down(s, sx, sy, 0);
+    }
+
+    fn drag_to(s: &mut Session, x: f64, y: f64) {
+        let (sx, sy) = s.view.to_screen(x, y);
+        mouse_drag(s, sx, sy);
+    }
+
+    fn release_at(s: &mut Session, x: f64, y: f64) {
+        let (sx, sy) = s.view.to_screen(x, y);
+        mouse_up(s, sx, sy);
+    }
+
+    #[test]
+    fn a_handle_drag_resizes_from_where_it_was_grabbed_and_keeps_a_transistor_straight() {
+        let mut s = session(DIVIDER);
+        let t = placed(&mut s, "NTransistorElm", (320.0, 320.0), (384.0, 320.0));
+        assert_eq!(ends(&s, t), (320, 320, 384, 320));
+        // Grabbing the far handle a few units off-centre moves nothing yet:
+        // the handle follows the pointer's travel, not its absolute position.
+        press_at(&mut s, 386.0, 322.0);
+        drag_to(&mut s, 387.0, 321.0);
+        assert_eq!(ends(&s, t), (320, 320, 384, 320), "no jump on grab");
+        // One grid step right lengthens it by one grid step.
+        drag_to(&mut s, 402.0, 325.0);
+        assert_eq!(ends(&s, t), (320, 320, 400, 320));
+        // Swung mostly downwards it turns vertical instead of skewing, and
+        // every pin stays on the grid where a wire can reach it.
+        drag_to(&mut s, 338.0, 402.0);
+        assert_eq!(ends(&s, t), (320, 320, 320, 400));
+        let e = &s.sim.elms[t];
+        for p in 0..e.post_count() {
+            let q = e.post(p);
+            assert!(
+                q.x % 16 == 0 && q.y % 16 == 0,
+                "pin {p} at {q:?} is off the grid"
+            );
+        }
+        release_at(&mut s, 338.0, 402.0);
+        assert!(s.undo());
+        assert_eq!(
+            ends(&s, t),
+            (320, 320, 384, 320),
+            "the resize is one undo step"
+        );
+    }
+
+    #[test]
+    fn pressing_a_pin_that_is_not_a_handle_moves_the_whole_part() {
+        let mut s = session(DIVIDER);
+        let t = placed(&mut s, "NTransistorElm", (320.0, 320.0), (384.0, 320.0));
+        // The collector sits 16 above the far handle: grabbing it used to drag
+        // the far handle up to the pointer and skew the transistor.
+        let c = s.sim.elms[t].post(1);
+        assert_eq!((c.x, c.y), (384, 304));
+        press_at(&mut s, 384.0, 304.0);
+        drag_to(&mut s, 400.0, 304.0);
+        release_at(&mut s, 400.0, 304.0);
+        assert_eq!(ends(&s, t), (336, 320, 400, 320));
+    }
+
+    #[test]
+    fn the_part_under_the_pointer_shows_its_handles() {
+        let mut s = session(DIVIDER);
+        // The upper resistor, `r 48 0 48 32`, away from both ends.
+        let (sx, sy) = s.view.to_screen(48.0, 16.0);
+        mouse_move(&mut s, sx, sy);
+        render(&mut s);
+        let ops = s.dl.ops();
+        let cyan_squares = [[45.0, -3.0, 7.0, 7.0], [45.0, 29.0, 7.0, 7.0]];
+        for sq in cyan_squares {
+            assert!(
+                ops.windows(5)
+                    .any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == sq),
+                "missing handle {sq:?}"
+            );
+        }
+        // With the pointer on an end, that handle is the grabbed one.
+        let (sx, sy) = s.view.to_screen(48.0, 32.0);
+        mouse_move(&mut s, sx, sy);
+        assert!(s.editor.mouse_handle.is_some());
+        // Nothing hovered, nothing drawn.
+        mouse_move(&mut s, -1000.0, -1000.0);
+        render(&mut s);
+        let ops = s.dl.ops();
+        assert!(!ops
+            .windows(5)
+            .any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == cyan_squares[0]));
+    }
+
+    #[test]
+    fn a_chip_has_no_handles_to_resize_by() {
+        let mut s = session(DIVIDER);
+        let chip = placed(&mut s, "DFlipFlopElm", (320.0, 320.0), (384.0, 320.0));
+        assert_eq!(ends(&s, chip), (320, 320, 384, 320));
+        // Where the far handle would be: pressing there never resizes.
+        press_at(&mut s, 384.0, 320.0);
+        assert!(!matches!(s.gesture, Gesture::DragHandle { .. }));
+        drag_to(&mut s, 432.0, 352.0);
+        release_at(&mut s, 432.0, 352.0);
+        let (x, _, x2, _) = ends(&s, chip);
+        assert_eq!(
+            x2 - x,
+            64,
+            "the chip was moved or left alone, never stretched"
+        );
     }
 
     #[test]

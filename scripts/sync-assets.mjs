@@ -60,31 +60,50 @@ const publicDir = path.join(webRoot, 'public');
 const stampFile = path.join(publicDir, '.sync-stamp.json');
 
 /**
- * This project's own Arduino examples, which live in the repository rather
- * than in the reference checkout: `assets/arduino/<name>.txt` is a circuit
- * carrying a compiled sketch, built by `scripts/build-arduino-examples.mjs`.
+ * This project's own examples, which live in the repository rather than in
+ * the reference checkout: `assets/<dir>/<name>.txt` is a circuit carrying a
+ * compiled sketch, built by `scripts/build-arduino-examples.mjs` (the Uno) or
+ * `scripts/build-esp32-examples.mjs` (the ESP32-C3).
  *
- * They are copied in under an `arduino-` prefix — the menu names *are* the
- * file names, and this way they cannot collide with a reference circuit no
- * matter what the reference grows next — and listed as their own group at the
- * end of `setuplist.txt`. `board.txt` is the template the generator splices
- * firmware into, not a circuit to open, so it stays behind.
+ * Each set is copied in under its own prefix (`arduino-`, `esp32-`) — the menu
+ * names *are* the file names, and this way they cannot collide with a
+ * reference circuit no matter what the reference grows next — and listed as
+ * its own group at the end of `setuplist.txt`. The `board*.txt` files are
+ * templates the generators splice firmware into, not circuits to open, so they
+ * stay behind.
  */
-const examples = path.join(repoRoot, 'assets', 'arduino');
-const EXAMPLE_GROUP = 'Arduino';
-const EXAMPLES = [
-  ['led-chase', 'LED Chaser'],
-  ['button-led', 'Button and LEDs'],
-  ['serial-echo', 'Serial Echo'],
-  ['lcd-hello', 'I2C LCD 16x2'],
-  ['serial-lcd', 'Serial to LCD'],
+const EXAMPLE_SETS = [
+  {
+    dir: 'arduino',
+    prefix: 'arduino-',
+    group: 'Arduino',
+    generator: 'build-arduino-examples.mjs',
+    examples: [
+      ['led-chase', 'LED Chaser'],
+      ['button-led', 'Button and LEDs'],
+      ['serial-echo', 'Serial Echo'],
+      ['lcd-hello', 'I2C LCD 16x2'],
+      ['serial-lcd', 'Serial to LCD'],
+    ],
+  },
+  {
+    dir: 'esp32',
+    prefix: 'esp32-',
+    group: 'ESP32',
+    generator: 'build-esp32-examples.mjs',
+    examples: [['button-lcd', 'ESP32-C3 Button and LCD']],
+  },
 ];
+const EXAMPLE_COUNT = EXAMPLE_SETS.reduce((n, set) => n + set.examples.length, 0);
 
 /** The examples as `setuplist.txt` lines, in the original's menu dialect. */
 function exampleMenu() {
-  const lines = [`+${EXAMPLE_GROUP}`];
-  for (const [name, label] of EXAMPLES) lines.push(`arduino-${name}.txt ${label}`);
-  lines.push('-');
+  const lines = [];
+  for (const set of EXAMPLE_SETS) {
+    lines.push(`+${set.group}`);
+    for (const [name, label] of set.examples) lines.push(`${set.prefix}${name}.txt ${label}`);
+    lines.push('-');
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -124,14 +143,16 @@ function copyExamples() {
   const target = path.join(publicDir, 'circuits');
   fs.mkdirSync(target, { recursive: true });
   let copied = 0;
-  for (const [name] of EXAMPLES) {
-    const from = path.join(examples, `${name}.txt`);
-    if (!fs.existsSync(from)) {
-      warn(`assets/arduino/${name}.txt is missing; run scripts/build-arduino-examples.mjs`);
-      continue;
+  for (const set of EXAMPLE_SETS) {
+    for (const [name] of set.examples) {
+      const from = path.join(repoRoot, 'assets', set.dir, `${name}.txt`);
+      if (!fs.existsSync(from)) {
+        warn(`assets/${set.dir}/${name}.txt is missing; run scripts/${set.generator}`);
+        continue;
+      }
+      fs.copyFileSync(from, path.join(target, `${set.prefix}${name}.txt`));
+      copied++;
     }
-    fs.copyFileSync(from, path.join(target, `arduino-${name}.txt`));
-    copied++;
   }
   return copied;
 }
@@ -167,20 +188,20 @@ function main() {
     fs.existsSync(source) && fs.existsSync(path.join(reference, 'setuplist.txt'));
   if (!haveReference) {
     warn(`reference circuits not found at ${source}`);
-    warn("the Circuits menu will list this project's own Arduino examples only");
+    warn("the Circuits menu will list this project's own examples only");
   }
 
   // Both trees go into the stamp: the examples are part of what was copied, so
   // editing one has to re-run the copy even when the reference has not moved.
   const current = fingerprint(source);
-  const own = fingerprint(examples);
+  const own = { hash: EXAMPLE_SETS.map((set) => fingerprint(path.join(repoRoot, 'assets', set.dir)).hash).join(':') };
   const hash = createHash('sha1').update(`${current.hash}:${own.hash}`).digest('hex');
   const stamp = readStamp();
   if (stamp && stamp.hash === hash) {
     process.stdout.write(
-      `sync-assets: up to date (${current.files} circuits, ${
-        EXAMPLES.length
-      } examples, ${(current.bytes / 1024).toFixed(0)} KiB)\n`,
+      `sync-assets: up to date (${current.files} circuits, ${EXAMPLE_COUNT} examples, ${(
+        current.bytes / 1024
+      ).toFixed(0)} KiB)\n`,
     );
     return;
   }
