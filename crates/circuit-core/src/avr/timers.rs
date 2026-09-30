@@ -154,13 +154,25 @@ fn wr16(data: &mut [u8; DATA_END], lo: usize, v: u16) {
     data[lo + 1] = (v >> 8) as u8;
 }
 
-/// The level a PWM compare unit puts on its pin at counter value `tcnt`:
-/// non-inverting (2) is high below the match, inverting (3) at or above it.
-/// 0 disconnects the pin and 1 (toggle) has no meaning in the PWM modes.
-fn pwm_pin(com: u8, tcnt: u8, ocr: u8) -> Option<bool> {
+/// The level a PWM compare unit puts on its pin at counter value `tcnt`,
+/// with `up` the counting direction in phase-correct mode (`None` in fast
+/// PWM). A compare match changes the pin on the timer clock after the one
+/// the counter equals `OCR` on, so non-inverting (2) fast PWM is high for
+/// `OCR + 1` of `TOP + 1` ticks — `OCR = 0` still gives the one-tick spike
+/// the datasheet describes (ATmega328P 15.7.3) — and phase-correct PWM for
+/// `2 × OCR` of `2 × TOP`, a duty of exactly `OCR / TOP` (15.7.4). Inverting
+/// (3) is the complement; 0 disconnects the pin and 1 (toggle) has no
+/// meaning in the PWM modes.
+fn pwm_pin(com: u8, tcnt: u16, ocr: u16, up: Option<bool>) -> Option<bool> {
+    let high = match up {
+        None => tcnt <= ocr,
+        // Up-counting states run 1..=TOP and down-counting ones TOP-1..=0.
+        Some(true) => tcnt <= ocr,
+        Some(false) => tcnt < ocr,
+    };
     match com {
-        2 => Some(tcnt < ocr),
-        3 => Some(tcnt >= ocr),
+        2 => Some(high),
+        3 => Some(!high),
         _ => None,
     }
 }
@@ -251,10 +263,10 @@ fn tick8(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs8, now: u6
                 if tcnt == ocr_b {
                     tifr |= TIFR_OCF_B;
                 }
-                if let Some(v) = pwm_pin(com_a, tcnt, ocr_a) {
+                if let Some(v) = pwm_pin(com_a, tcnt.into(), ocr_a.into(), None) {
                     st.pin_a = v;
                 }
-                if let Some(v) = pwm_pin(com_b, tcnt, ocr_b) {
+                if let Some(v) = pwm_pin(com_b, tcnt.into(), ocr_b.into(), None) {
                     st.pin_b = v;
                 }
             }
@@ -282,10 +294,11 @@ fn tick8(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs8, now: u6
                 if tcnt == ocr_b {
                     tifr |= TIFR_OCF_B;
                 }
-                if let Some(v) = pwm_pin(com_a, tcnt, ocr_a) {
+                let up = Some(st.up);
+                if let Some(v) = pwm_pin(com_a, tcnt.into(), ocr_a.into(), up) {
                     st.pin_a = v;
                 }
-                if let Some(v) = pwm_pin(com_b, tcnt, ocr_b) {
+                if let Some(v) = pwm_pin(com_b, tcnt.into(), ocr_b.into(), up) {
                     st.pin_b = v;
                 }
             }
@@ -356,10 +369,11 @@ fn tick16(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs16, now: 
             if wgm == 12 && tcnt == icr {
                 tifr |= TIFR_ICF;
             }
-            if let Some(v) = pwm_pin(com_a, tcnt as u8, ocr_a as u8) {
+            let up = Some(st.up);
+            if let Some(v) = pwm_pin(com_a, tcnt, ocr_a, up) {
                 st.pin_a = v;
             }
-            if let Some(v) = pwm_pin(com_b, tcnt as u8, ocr_b as u8) {
+            if let Some(v) = pwm_pin(com_b, tcnt, ocr_b, up) {
                 st.pin_b = v;
             }
         } else if pwm {
@@ -375,10 +389,10 @@ fn tick16(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs16, now: 
             if tcnt == ocr_b {
                 tifr |= TIFR_OCF_B;
             }
-            if let Some(v) = pwm_pin(com_a, tcnt as u8, ocr_a as u8) {
+            if let Some(v) = pwm_pin(com_a, tcnt, ocr_a, None) {
                 st.pin_a = v;
             }
-            if let Some(v) = pwm_pin(com_b, tcnt as u8, ocr_b as u8) {
+            if let Some(v) = pwm_pin(com_b, tcnt, ocr_b, None) {
                 st.pin_b = v;
             }
         } else if ctc {
@@ -649,12 +663,57 @@ mod tests {
         // Tick 1 is BOTTOM+1: the pin was set high at BOTTOM.
         avr.run(1);
         assert!(avr.pin_level(2, 6), "high below the match");
-        avr.run(63); // counter 64: the match clears the pin
+        avr.run(63); // counter 64: the match ...
         assert_eq!(avr.read_data(TIMER0.tcnt), 64);
+        assert!(avr.pin_level(2, 6), "... clears the pin on the next clock");
+        avr.run(1);
         assert!(!avr.pin_level(2, 6), "low from the match to the wrap");
-        avr.run(192); // 256 ticks: the counter wrapped back to BOTTOM
+        avr.run(191); // 256 ticks: the counter wrapped back to BOTTOM
         assert_eq!(avr.read_data(TIMER0.tcnt), 0);
         assert!(avr.pin_level(2, 6), "high again at BOTTOM");
+    }
+
+    /// Ticks the pin is high over one whole period of `period` ticks, with
+    /// timer 0 running at /1 on nothing but NOPs.
+    fn high_ticks(avr: &mut Avr, port: usize, bit: u8, period: u32) -> u32 {
+        let mut high = 0;
+        for _ in 0..period {
+            avr.run(1);
+            high += u32::from(avr.pin_level(port, bit));
+        }
+        high
+    }
+
+    fn timer0_pwm(wgm_a: u8, ocr: u8) -> Avr {
+        let mut avr = prog(&[0x0000; 2000]);
+        avr.write_data(TIMER0.tccr_a, wgm_a | 0x80); // COM0A = 2
+        avr.write_data(TIMER0.tccr_b, 1);
+        avr.write_data(TIMER0.ocr_a, ocr);
+        avr.write_data(DATA_DDR[2], 1 << 6);
+        avr
+    }
+
+    #[test]
+    fn fast_pwm_is_high_for_ocr_plus_one_ticks() {
+        // Datasheet 15.7.3: OCR0A = BOTTOM is a one-tick spike each period,
+        // OCR0A = MAX is steadily high.
+        for (ocr, high) in [(0, 1), (64, 65), (191, 192), (255, 256)] {
+            let mut avr = timer0_pwm(0x03, ocr);
+            avr.run(7); // anywhere in the period
+            assert_eq!(high_ticks(&mut avr, 2, 6, 256), high, "OCR0A = {ocr}");
+        }
+    }
+
+    #[test]
+    fn phase_correct_pwm_is_high_for_twice_ocr_ticks() {
+        // Datasheet 15.7.4: a period is 510 ticks and the duty OCR0A / 255,
+        // so 0 is steadily low and 255 steadily high. This is the mode the
+        // Arduino core's analogWrite() uses on D3, D9, D10 and D11.
+        for (ocr, high) in [(0, 0), (1, 2), (64, 128), (191, 382), (255, 510)] {
+            let mut avr = timer0_pwm(0x01, ocr);
+            avr.run(300); // anywhere in the period, on the way down
+            assert_eq!(high_ticks(&mut avr, 2, 6, 510), high, "OCR0A = {ocr}");
+        }
     }
 
     #[test]
@@ -689,9 +748,9 @@ mod tests {
         avr.write_data(DATA_DDR[0], 1 << 1); // D9 = OC1A is an output
         avr.run(1);
         assert!(avr.pin_level(0, 1), "high below the match");
-        avr.run(63);
+        avr.run(64);
         assert!(!avr.pin_level(0, 1), "low after the match");
-        avr.run(192);
+        avr.run(191);
         assert!(avr.pin_level(0, 1), "high again at BOTTOM");
     }
 

@@ -338,7 +338,8 @@ mod tests {
         }
         for r in &rising {
             let f = falling.iter().find(|&&f| f > *r).expect("it falls again");
-            assert_eq!(f - r, 100, "high while TCNT0 < OCR0A: {edges:?}");
+            // The match clears the pin on the clock after TCNT0 = OCR0A.
+            assert_eq!(f - r, 101, "high while TCNT0 <= OCR0A: {edges:?}");
         }
     }
 

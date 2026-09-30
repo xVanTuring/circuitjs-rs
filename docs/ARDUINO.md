@@ -118,7 +118,10 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 
 **定时器 0/1/2**：预分频（CS=6/7 视为停）、normal/CTC/fast PWM/phase correct、TOP = 0xFF / OCRnA / ICR1、
 比较输出脚 D5/D6/D9/D10/D11/D3、16 位寄存器高字节暂存、`TIFR` 写 1 清零、写 CS 重置预分频相位。
-PWM 引脚电平由**计数位置推导**（`pwm_pin`），所以中途改 `TCNT`/`OCR` 不会翻转反。
+PWM 引脚电平由**计数位置推导**（`pwm_pin`），所以中途改 `TCNT`/`OCR` 不会翻转反。比较匹配在计数等于 `OCR` 的下一个
+定时器时钟才改引脚（数据手册 15.7.3/15.7.4）：fast PWM 一个周期高 `OCR + 1` 个时钟（`OCR = 0` 仍有一个时钟宽的尖脉冲），
+phase correct 高 `2 × OCR` 个时钟、占空比正好 `OCR / 255`（phase correct 要看计数方向）。Arduino 的 `analogWrite()`
+在 D3/D9/D10/D11 用 phase correct，在 D5/D6 用 fast PWM。16 位定时器按完整 16 位比较，不再截成 8 位。
 
 **输入捕获（Timer1）**：ICP1 = PB0 = **D8**，`ICES1` 选边沿，捕获把 `TCNT1` 抄进 `ICR1` 并置
 `TIFR1` 的 bit 5（`ICF1`），向量 10 由此上线。边沿检测复用 `sync_pins` 的"新旧整字节异或"（同 PCINT）。
