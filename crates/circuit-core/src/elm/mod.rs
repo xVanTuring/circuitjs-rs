@@ -278,6 +278,7 @@ pub enum ElmKind {
     IrReceiver,
     Bmp280,
     Bh1750,
+    Ds1307,
     // the Raspberry Pi Pico (also original to this port)
     RaspberryPiPico,
 }
@@ -401,7 +402,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // A receiver module with its remote drawn beside it.
         IrReceiver => CircuitElm,
         // An I²C module, like the MPU-6050.
-        Bmp280 | Bh1750 => CircuitElm,
+        Bmp280 | Bh1750 | Ds1307 => CircuitElm,
     })
 }
 
@@ -582,6 +583,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::IrReceiver,
     ElmKind::Bmp280,
     ElmKind::Bh1750,
+    ElmKind::Ds1307,
     ElmKind::RaspberryPiPico,
 ];
 

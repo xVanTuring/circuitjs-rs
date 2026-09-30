@@ -44,7 +44,7 @@
 | `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵（读引脚跳变记录，发布 DOUT 的记录） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
 | `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`）、PIR 人体红外感应模块、双轴摇杆，都在画布上按 `Elm::press_at` 操作 |
-| `elm/i2c_sensors.rs` | 带器件模型的 I²C 传感器：DS3231 实时时钟、MPU-6050、BMP280（寄存器型）、BH1750（操作码型）（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
+| `elm/i2c_sensors.rs` | 带器件模型的 I²C 传感器：DS3231 与 DS1307 实时时钟、MPU-6050、BMP280（寄存器型）、BH1750（操作码型）（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
 | `elm/buzzer.rs` | 有源/无源蜂鸣器（本仓库新增，按跳变记录量 `tone()` 的频率） |
 | `elm/hx711.rs` | HX711 称重传感器放大器连同称重传感器（本仓库新增，实现 `PinDevice`，按板子的时钟转换与移出数据） |
 | `elm/infrared.rs` | 红外接收头连同遥控器（本仓库新增，实现 `PinDevice`，在画布上按 `Elm::press_at` 操作，NEC 协议） |

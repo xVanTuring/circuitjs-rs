@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! I²C sensors with a device model: the DS3231 real-time clock, the
+//! I²C sensors with a device model: the DS3231 and DS1307 real-time clocks, the
 //! MPU-6050 accelerometer and gyroscope and the BMP280 pressure sensor,
 //! which have register files, and the BH1750 light sensor, which takes
 //! opcodes instead.
@@ -527,6 +527,372 @@ impl Elm for Ds3231Elm {
             RTC_W,
             Color::rgb(20, 80, 150),
             "DS3231",
+            &lines,
+            d,
+            ctx,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DS1307
+// ---------------------------------------------------------------------------
+
+/// Next free after the 28BYJ-48 stepper.
+pub const DS1307_DUMP_TYPE: i32 = 257;
+
+/// Registers 0x00 (seconds) to 0x07 (control), then 56 bytes of RAM; the
+/// pointer wraps from 0x3F to 0x00.
+const DS1307_REGS: usize = 0x40;
+const DS1307_CONTROL: usize = 0x07;
+/// Clock halt: bit 7 of the seconds register.
+const CH: u8 = 0x80;
+
+/// The DS1307 itself (Maxim DS1307 datasheet, rev. 100208): the time, its
+/// clock-halt bit, the day-of-week counter, the control register and the
+/// RAM, and the register pointer.
+#[derive(Clone, Debug)]
+pub struct Ds1307 {
+    /// Seconds since 1970 at simulation time 0, while the clock runs.
+    epoch: f64,
+    /// The time it stopped at, while the oscillator is halted.
+    halted: Option<f64>,
+    /// The day register counts 1..7 at midnight from whatever was written
+    /// last, independent of the date: kept as its offset from the date's
+    /// own weekday.
+    dow_offset: i64,
+    control: u8,
+    ram: [u8; DS1307_REGS - 8],
+    pointer: RegisterPointer,
+    t: f64,
+    powered: bool,
+}
+
+impl Ds1307 {
+    fn new(epoch: f64, running: bool) -> Self {
+        Ds1307 {
+            epoch,
+            halted: (!running).then_some(epoch),
+            dow_offset: 0,
+            // OUT set, square wave off: the datasheet's power-on state.
+            control: 0x03,
+            ram: [0; DS1307_REGS - 8],
+            pointer: RegisterPointer::default(),
+            t: 0.0,
+            powered: false,
+        }
+    }
+
+    /// Seconds since 1970 the clock shows now, with the fraction.
+    fn seconds(&self) -> f64 {
+        self.halted.unwrap_or(self.epoch + self.t)
+    }
+
+    pub fn now(&self) -> DateTime {
+        DateTime::from_seconds(self.seconds().floor() as i64)
+    }
+
+    pub fn running(&self) -> bool {
+        self.halted.is_none()
+    }
+
+    fn weekday(&self) -> u32 {
+        let own = i64::from(self.now().weekday()) - 1;
+        ((own + self.dow_offset).rem_euclid(7) + 1) as u32
+    }
+
+    fn view(&self, reg: usize) -> u8 {
+        let now = self.now();
+        match reg {
+            0 => bcd(now.second) | if self.running() { 0 } else { CH },
+            1 => bcd(now.minute),
+            2 => bcd(now.hour), // 24-hour mode
+            3 => self.weekday() as u8,
+            4 => bcd(now.day),
+            5 => bcd(now.month),
+            6 => bcd(now.year.rem_euclid(100) as u32),
+            DS1307_CONTROL => self.control,
+            r => self.ram[r - 8],
+        }
+    }
+
+    /// Set the time to `d`, keeping `frac` of a second, running or not.
+    fn set_time(&mut self, d: DateTime, frac: f64) {
+        let s = d.to_seconds() as f64 + frac;
+        match self.halted {
+            Some(_) => self.halted = Some(s),
+            None => self.epoch = s - self.t,
+        }
+    }
+
+    fn write(&mut self, reg: u8, v: u8) {
+        let reg = reg as usize;
+        if reg <= 6 {
+            let weekday = self.weekday();
+            let mut d = self.now();
+            match reg {
+                0 => d.second = from_bcd(v & 0x7F).min(59),
+                1 => d.minute = from_bcd(v & 0x7F).min(59),
+                2 => {
+                    d.hour = if v & 0x40 != 0 {
+                        let h = from_bcd(v & 0x1F) % 12;
+                        h + if v & 0x20 != 0 { 12 } else { 0 }
+                    } else {
+                        from_bcd(v & 0x3F).min(23)
+                    };
+                }
+                3 => {}
+                4 => d.day = from_bcd(v & 0x3F).clamp(1, 31),
+                5 => d.month = from_bcd(v & 0x1F).clamp(1, 12),
+                _ => d.year = 2000 + from_bcd(v) as i64,
+            }
+            // Writing the seconds restarts the second.
+            let frac = if reg == 0 {
+                0.0
+            } else {
+                self.seconds().fract()
+            };
+            self.set_time(d, frac);
+            if reg == 0 {
+                match (v & CH != 0, self.halted) {
+                    (true, None) => self.halted = Some(self.seconds()),
+                    (false, Some(s)) => {
+                        self.epoch = s - self.t;
+                        self.halted = None;
+                    }
+                    _ => {}
+                }
+            }
+            // The day counter keeps its own value unless it is written.
+            let want = if reg == 3 {
+                i64::from(v & 7).clamp(1, 7)
+            } else {
+                i64::from(weekday)
+            };
+            let own = i64::from(self.now().weekday());
+            self.dow_offset = want - own;
+        } else if reg == DS1307_CONTROL {
+            self.control = v & 0x93;
+        } else {
+            self.ram[reg - 8] = v;
+        }
+    }
+}
+
+impl I2cTarget for Ds1307 {
+    fn event(&mut self, ev: &I2cEvent) {
+        if let Some((reg, v)) = self.pointer.follow(ev, DS1307_REGS) {
+            if self.powered {
+                self.write(reg, v);
+            }
+        }
+    }
+
+    fn read(&mut self) -> u8 {
+        let byte = self.view(self.pointer.ptr as usize % DS1307_REGS);
+        self.event(&I2cEvent::Read { byte, ack: true });
+        byte
+    }
+
+    fn box_clone(&self) -> Box<dyn I2cTarget> {
+        Box::new(self.clone())
+    }
+}
+
+/// A DS1307 real-time clock module (the "Tiny RTC"): GND, VCC, SDA and SCL
+/// down its left edge, at address 0x68. Its time is the start set in the
+/// edit dialog plus the simulation's time; the dialog also says whether the
+/// oscillator starts running or halted, as a new chip's does.
+pub struct Ds1307Elm {
+    base: Base,
+    seat: Option<I2cSeat>,
+    rtc: Ds1307,
+    /// Whether the clock runs at simulation time 0 (the saved setting).
+    start_running: bool,
+    start: f64,
+}
+
+impl Ds1307Elm {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with(x, y, DEFAULT_START.to_seconds() as f64, true)
+    }
+
+    fn with(x: i32, y: i32, start: f64, running: bool) -> Self {
+        let mut e = Ds1307Elm {
+            base: Base::at(x, y),
+            seat: None,
+            rtc: Ds1307::new(start, running),
+            start_running: running,
+            start,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let start = toks.next_f64().unwrap_or(DEFAULT_START.to_seconds() as f64);
+        let running = toks.next_i32().unwrap_or(1) != 0;
+        let mut e = Ds1307Elm::with(x1, y1, start, running);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn rtc(&self) -> &Ds1307 {
+        &self.rtc
+    }
+}
+
+impl Elm for Ds1307Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Ds1307
+    }
+    fn dump_type(&self) -> i32 {
+        DS1307_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.dump_base(),
+            self.start,
+            u8::from(self.start_running)
+        )
+    }
+    fn post_count(&self) -> usize {
+        RTC_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        post_at(&self.base, n.min(RTC_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = post_at(&self.base, 0);
+        self.base.point2 = post_at(&self.base, RTC_POSTS - 1);
+        self.base.x2 = x + 16 + RTC_W;
+        self.base.y2 = y + (RTC_POSTS as i32 - 1) * PITCH;
+        self.set_bbox(
+            x,
+            y - PITCH / 2,
+            x + 16 + RTC_W,
+            y + (RTC_POSTS as i32 + 1) * PITCH - PITCH / 2,
+        );
+    }
+
+    fn get_current_into_node(&self, _n: usize) -> f64 {
+        0.0
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        stamp_bus(&self.base, RTC_POSTS, st);
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        self.seat = st
+            .i2c
+            .attach(self.base.nodes[SDA], self.base.nodes[SCL], RTC_ADDR);
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        self.rtc.t = st.t;
+        self.rtc.powered = self.base.volts[VCC] - self.base.volts[GND] > MIN_SUPPLY;
+        serve(&mut self.rtc, self.seat, st);
+    }
+
+    fn reset(&mut self) {
+        self.rtc = Ds1307::new(self.start, self.start_running);
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        let n = self.rtc.now();
+        arr[0] = "DS1307 RTC".to_string();
+        arr[1] = format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            n.year, n.month, n.day, n.hour, n.minute, n.second
+        );
+        arr[2] = if self.rtc.running() {
+            "running".to_string()
+        } else {
+            "halted (CH set)".to_string()
+        };
+        if !self.rtc.powered {
+            arr[3] = "unpowered".to_string();
+        }
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        let s = DateTime::from_seconds(self.start.floor() as i64);
+        let field = |name: &str, v: f64| {
+            Some(
+                EditInfo::text(name, v)
+                    .with_dimensionless(true)
+                    .with_no_sliders(true),
+            )
+        };
+        match n {
+            0 => field("Start year", s.year as f64),
+            1 => field("Start month", s.month as f64),
+            2 => field("Start day", s.day as f64),
+            3 => field("Start hour", s.hour as f64),
+            4 => field("Start minute", s.minute as f64),
+            5 => field("Start second", s.second as f64),
+            6 => Some(EditInfo::choice(
+                "At power-up the clock is",
+                vec!["Running".into(), "Halted (a new chip)".into()],
+                i32::from(!self.start_running),
+            )),
+            _ => None,
+        }
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 6 {
+            self.start_running = ei.selected() == 0;
+            self.rtc = Ds1307::new(self.start, self.start_running);
+            return;
+        }
+        if !ei.value.is_finite() {
+            return;
+        }
+        let mut s = DateTime::from_seconds(self.start.floor() as i64);
+        let v = ei.value.round() as i64;
+        match n {
+            0 => s.year = v.clamp(2000, 2099),
+            1 => s.month = v.clamp(1, 12) as u32,
+            2 => s.day = v.clamp(1, 31) as u32,
+            3 => s.hour = v.clamp(0, 23) as u32,
+            4 => s.minute = v.clamp(0, 59) as u32,
+            5 => s.second = v.clamp(0, 59) as u32,
+            _ => return,
+        }
+        self.start = s.to_seconds() as f64;
+        self.rtc = Ds1307::new(self.start, self.start_running);
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let n = self.rtc.now();
+        let lines = [
+            format!("{:02}:{:02}:{:02}", n.hour, n.minute, n.second),
+            format!("{:04}-{:02}-{:02}", n.year, n.month, n.day),
+        ];
+        draw_module(
+            &self.base,
+            &RTC_LABELS,
+            RTC_W,
+            Color::rgb(30, 110, 60),
+            "DS1307",
             &lines,
             d,
             ctx,
@@ -1854,8 +2220,15 @@ pub const OWNED_TYPES: &[i32] = &[
     MPU6050_DUMP_TYPE,
     BMP280_DUMP_TYPE,
     BH1750_DUMP_TYPE,
+    DS1307_DUMP_TYPE,
 ];
-pub const OWNED_CLASSES: &[&str] = &["Ds3231Elm", "Mpu6050Elm", "Bmp280Elm", "Bh1750Elm"];
+pub const OWNED_CLASSES: &[&str] = &[
+    "Ds3231Elm",
+    "Mpu6050Elm",
+    "Bmp280Elm",
+    "Bh1750Elm",
+    "Ds1307Elm",
+];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -1864,6 +2237,7 @@ pub fn is_ported(tint: i32) -> bool {
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         DS3231_DUMP_TYPE => Some(ElmKind::Ds3231),
+        DS1307_DUMP_TYPE => Some(ElmKind::Ds1307),
         MPU6050_DUMP_TYPE => Some(ElmKind::Mpu6050),
         BMP280_DUMP_TYPE => Some(ElmKind::Bmp280),
         BH1750_DUMP_TYPE => Some(ElmKind::Bh1750),
@@ -1879,6 +2253,7 @@ pub fn construct_element(
 ) -> Option<Box<dyn Elm>> {
     match name {
         "Ds3231Elm" => Some(Box::new(Ds3231Elm::new(x1, y1))),
+        "Ds1307Elm" => Some(Box::new(Ds1307Elm::new(x1, y1))),
         "Mpu6050Elm" => Some(Box::new(Mpu6050Elm::new(x1, y1))),
         "Bmp280Elm" => Some(Box::new(Bmp280Elm::new(x1, y1))),
         "Bh1750Elm" => Some(Box::new(Bh1750Elm::new(x1, y1))),
@@ -1902,6 +2277,7 @@ pub fn create_ce(
 ) -> Option<Box<dyn Elm>> {
     match tint {
         DS3231_DUMP_TYPE => Some(Box::new(Ds3231Elm::undump(x1, y1, x2, y2, f, toks)?)),
+        DS1307_DUMP_TYPE => Some(Box::new(Ds1307Elm::undump(x1, y1, x2, y2, f, toks)?)),
         MPU6050_DUMP_TYPE => Some(Box::new(Mpu6050Elm::undump(x1, y1, x2, y2, f, toks)?)),
         BMP280_DUMP_TYPE => Some(Box::new(Bmp280Elm::undump(x1, y1, x2, y2, f, toks)?)),
         BH1750_DUMP_TYPE => Some(Box::new(Bh1750Elm::undump(x1, y1, x2, y2, f, toks)?)),
@@ -1939,6 +2315,76 @@ mod tests {
         };
         assert_eq!(oct.weekday(), 5);
         assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    fn ds1307_at(t: f64, running: bool) -> Ds1307 {
+        let mut c = Ds1307::new(DEFAULT_START.to_seconds() as f64, running);
+        c.powered = true;
+        c.t = t;
+        c
+    }
+
+    #[test]
+    fn the_ds1307_runs_and_halts_with_its_ch_bit() {
+        let mut c = ds1307_at(3725.5, true);
+        let regs: Vec<u8> = (0..8).map(|r| c.view(r)).collect();
+        // 2026-01-01 was a Thursday: day 5; control 0x03 out of reset.
+        assert_eq!(regs, [0x05, 0x02, 0x13, 5, 0x01, 0x01, 0x26, 0x03]);
+        // Setting CH with the seconds stops the clock there.
+        c.write(0, CH | 0x30);
+        c.t = 4000.0;
+        assert_eq!(c.view(0), CH | 0x30, "halted at 30 s");
+        assert_eq!(c.view(1), 0x02);
+        // Clearing it starts the clock again from where it stood.
+        c.write(0, 0x30);
+        c.t = 4010.0;
+        assert_eq!(c.view(0), 0x40);
+        assert!(c.running());
+        // A new chip comes up halted.
+        let fresh = ds1307_at(100.0, false);
+        assert_eq!(fresh.view(0), CH, "stopped at 12:00:00");
+    }
+
+    #[test]
+    fn the_ds1307_day_counter_keeps_the_value_written() {
+        let mut c = ds1307_at(0.0, true);
+        // A sketch that counts Monday as 1 writes 4 on a Thursday.
+        c.write(3, 4);
+        assert_eq!(c.view(3), 4);
+        // At midnight it counts on from there, past 7 back to 1.
+        c.t = 12.0 * 3600.0;
+        assert_eq!(c.view(3), 5);
+        c.t += 3.0 * 86_400.0;
+        assert_eq!(c.view(3), 1);
+        // Setting the date leaves the counter alone.
+        c.write(4, 0x15);
+        assert_eq!(c.view(3), 1);
+    }
+
+    #[test]
+    fn the_ds1307_ram_holds_bytes_and_the_pointer_wraps_at_0x3f() {
+        let mut c = ds1307_at(0.0, true);
+        c.write(0x08, 0xAB);
+        c.write(0x3F, 0xCD);
+        assert_eq!((c.view(0x08), c.view(0x3F)), (0xAB, 0xCD));
+        // The address byte, pointer 0x3F, then a read of 0x3F and one of
+        // 0x00: the pointer wraps.
+        c.event(&I2cEvent::Addressed {
+            addr: RTC_ADDR,
+            read: false,
+            ack: true,
+        });
+        c.event(&I2cEvent::Written(0x3F));
+        c.event(&I2cEvent::Addressed {
+            addr: RTC_ADDR,
+            read: true,
+            ack: true,
+        });
+        assert_eq!(c.read(), 0xCD);
+        assert_eq!(c.read(), 0x00, "the seconds, running from 12:00:00");
+        // The control register keeps only OUT, SQWE and RS1/RS0.
+        c.write(0x07, 0xFF);
+        assert_eq!(c.view(0x07), 0x93);
     }
 
     #[test]

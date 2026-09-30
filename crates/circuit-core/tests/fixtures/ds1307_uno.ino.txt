@@ -1,0 +1,77 @@
+// A DS1307 on A4/A5, driven with plain Wire calls. setup() checks the
+// clock-halt bit and, if the oscillator is stopped (a new chip), sets the
+// time to 2030-02-28 23:59:58 with CH clear, which starts it; it stores a
+// byte in the battery-backed RAM and reads it back. loop() prints the time
+// every second.
+#include <Wire.h>
+
+const byte RTC = 0x68;
+
+byte bcd2dec(byte b) { return (b >> 4) * 10 + (b & 0x0F); }
+
+void two(byte v) {
+  if (v < 10) Serial.print('0');
+  Serial.print(v);
+}
+
+byte readReg(byte reg) {
+  Wire.beginTransmission(RTC);
+  Wire.write(reg);
+  Wire.endTransmission();
+  Wire.requestFrom(RTC, (byte)1);
+  return Wire.read();
+}
+
+void printTime() {
+  Wire.beginTransmission(RTC);
+  Wire.write(0);
+  Wire.endTransmission();
+  Wire.requestFrom(RTC, (byte)7);
+  byte s = bcd2dec(Wire.read() & 0x7F);
+  byte m = bcd2dec(Wire.read());
+  byte h = bcd2dec(Wire.read() & 0x3F);
+  Wire.read();  // day of the week
+  byte d = bcd2dec(Wire.read());
+  byte mo = bcd2dec(Wire.read() & 0x1F);
+  byte y = bcd2dec(Wire.read());
+  Serial.print("20");
+  two(y);
+  Serial.print('-');
+  two(mo);
+  Serial.print('-');
+  two(d);
+  Serial.print(' ');
+  two(h);
+  Serial.print(':');
+  two(m);
+  Serial.print(':');
+  two(s);
+  Serial.println();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  if (readReg(0) & 0x80) {
+    Serial.println("halted");
+    Wire.beginTransmission(RTC);
+    Wire.write(0);
+    const byte t[] = {0x58, 0x59, 0x23, 0x05, 0x28, 0x02, 0x30};
+    Wire.write(t, 7);
+    Wire.endTransmission();
+  } else {
+    Serial.println("running");
+  }
+  Wire.beginTransmission(RTC);
+  Wire.write(0x08);
+  Wire.write(0x5A);
+  Wire.endTransmission();
+  Serial.print("ram ");
+  Serial.println(readReg(0x08), HEX);
+  printTime();
+}
+
+void loop() {
+  delay(1000);
+  printTime();
+}

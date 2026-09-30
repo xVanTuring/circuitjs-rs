@@ -82,6 +82,53 @@ fn a_sketch_reads_sets_and_keeps_reading_the_ds3231() {
     assert!(info[1].starts_with("2030-03-01 00:00:0"), "{}", info[1]);
 }
 
+const DS1307_HEX: &str = include_str!("fixtures/ds1307_uno.hex");
+
+#[test]
+fn a_sketch_starts_a_halted_ds1307_and_uses_its_ram() {
+    // A new chip: halted at 2026-10-01 08:30:15.
+    let start = 1_790_843_415.0;
+    let module = format!("257 400 64 528 112 0 {start} 0");
+    let mut c = Circuit::with_options(OPTIONS, &with_module(DS1307_HEX, &module));
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = printed(&mut c, 2500);
+    c.assert_clean();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "halted",
+            "ram 5A",
+            "2030-02-28 23:59:58",
+            "2030-02-28 23:59:59",
+            "2030-03-01 00:00:00",
+        ],
+        "{text:?}"
+    );
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Ds1307)].get_info(&mut info);
+    assert_eq!(info[2], "running");
+}
+
+#[test]
+fn a_running_ds1307_keeps_its_time() {
+    let start = 1_790_843_415.0;
+    let module = format!("257 400 64 528 112 0 {start} 1");
+    let mut c = Circuit::with_options(OPTIONS, &with_module(DS1307_HEX, &module));
+    let text = printed(&mut c, 1500);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "running",
+            "ram 5A",
+            "2026-10-01 08:30:15",
+            "2026-10-01 08:30:16"
+        ],
+        "{text:?}"
+    );
+}
+
 #[test]
 fn a_ds3231_with_sda_unwired_answers_nothing() {
     // Nothing acknowledges and Wire has no bytes to hand over; the sketch

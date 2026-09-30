@@ -267,6 +267,7 @@ const BY_CLASS: Record<string, string> = {
   IrReceiverElm: 'chip',
   Bmp280Elm: 'chip',
   Bh1750Elm: 'chip',
+  Ds1307Elm: 'chip',
   AmmeterElm: 'meter',
   ProbeElm: 'probe',
   TestPointElm: 'test-point',

@@ -1030,6 +1030,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     // Another I²C sensor.
     ElmKind::Bmp280,
     ElmKind::Bh1750,
+    ElmKind::Ds1307,
     // The Raspberry Pi Pico, like the other boards.
     ElmKind::RaspberryPiPico,
 ];

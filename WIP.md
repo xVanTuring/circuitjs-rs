@@ -16,7 +16,9 @@ Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602
 | `62576f8` | 合并 `pico` |
 | `80012c9` | Pico 的 UART 接入板间串口、I²C 主机把事件登记到总线（Uno ↔ Pico 串口、Pico 读 MPU-6050 两个寄存器的测试） |
 
-下一个空闲 dump type 是 **257**。
+之后：DS1307 实时时钟（257，CH 停振位、独立的星期计数、56 字节 RAM）。
+
+下一个空闲 dump type 是 **258**。
 
 最后一次完整验证（`80012c9`）：核心 1475 个测试、wasm 78 个、clippy 0 警告、两个前端 typecheck 与 smoke、
 Arduino / ESP32 / Pico 示例用各自的 `--check` 可重新生成。
