@@ -977,6 +977,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     // The Uno and the display it drives: both show what they are doing on the
     // canvas and in the info panel, but neither measures the circuit.
     ElmKind::ArduinoUno,
+    ElmKind::ArduinoNano,
     ElmKind::Lcd1602I2c,
     ElmKind::Lcd2004I2c,
     ElmKind::Lcd1602,

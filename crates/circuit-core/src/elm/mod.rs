@@ -238,6 +238,8 @@ pub enum ElmKind {
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
+    // the Uno's chip on the Nano's headers
+    ArduinoNano,
     // addressable LEDs, decoded from a board's pin trace
     Ws2812Strip,
     // parts worked by hand on the canvas
@@ -343,7 +345,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
-        ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
+        ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
         // The ESP32-C3 board, for the same reasons as the Uno.
         Esp32c3DevKit | Esp32c3SuperMini => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
@@ -497,6 +499,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::DataRecorder,
     ElmKind::StopTrigger,
     ElmKind::ArduinoUno,
+    ElmKind::ArduinoNano,
     ElmKind::Lcd1602I2c,
     ElmKind::Lcd2004I2c,
     ElmKind::Lcd1602,

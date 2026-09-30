@@ -293,6 +293,13 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
 引脚电阻：驱动 1 Ω / 输入上拉 40 kΩ / 释放 1e8 Ω / RESET 20 kΩ 上拉；逻辑阈值 2.5 V。
 `cycles_per_step` 默认 80（= 16 MHz × 默认 5 µs）。RESET 低于 1 V 时保持并重新武装 CPU。
 **5V/3V3/VIN/IOREF 是被动端点，不输出电压**——外接器件要自己的电源。
+
+**Nano 元件**：同一个元件换一份板型描述（`elm/arduino.rs` 的 `Board`；Uno 是 `UNO`，Nano 是 `NANO`），
+dump type **245**、类名 `ArduinoNanoElm`、30 排针，USB 朝上：左列 TX(D1)、RX(D0)、RST、GND、D2..D12，
+右列 D13、3V3、AREF、A0..A7、5V、RST、GND、VIN。驱动集合和端口位与 Uno 完全相同（ATmega328P），
+只是排针位置不同；A6、A7 是只能做模拟输入的被动端点，接到 ADC 的 6、7 通道；两个 RST 端点在板上相连
+（元件里用 1 Ω 接在一起），拉低任何一个都会让芯片保持复位。固件用 `arduino:avr:nano` 编译即可，
+测试 `tests/arduino.rs` 的 Nano 一节：读 A6/A7、两个 RST、保存重载。
 A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
 线路格式：`217 x1 y1 x2 y2 flags cycles_per_step image_start base64|-`（固件用 URL-safe base64：
 分词器 delim 含 `+`，标准 base64 会被切断）。
@@ -504,7 +511,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **245** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234–239 留给 `parts` 分支的常用元件，240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器）；分配前先
+新的 dump type 从 **246** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234–239 留给 `parts` 分支的常用元件，240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）

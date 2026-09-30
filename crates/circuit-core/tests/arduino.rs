@@ -633,3 +633,97 @@ fn a_watched_pin_reports_every_edge_inside_a_timestep_with_its_cycle() {
     );
     assert!((traces[2][0].seconds(width) - 1e-3).abs() < 25e-6);
 }
+
+// ---------------------------------------------------------------------------
+// Arduino Nano
+// ---------------------------------------------------------------------------
+
+/// `nano_analog.ino.txt`, compiled by arduino-cli for
+/// `arduino:avr:nano:cpu=atmega328` (1.8.8, avr-gcc
+/// 7.3.0-atmel3.6.1-arduino7): A6, A7 and D2 printed every 50 ms.
+const NANO_ANALOG_HEX: &str = include_str!("fixtures/nano_analog.hex");
+
+/// A Nano at (0, 0) running `hex` at 16 000 cycles (1 ms) a step. Its
+/// left column is TX, RX, RST, GND, D2..D12 from (0, 16) down; the right
+/// column D13, 3V3, AREF, A0..A7, 5V, RST, GND, VIN from (128, 16) down.
+fn nano_line(hex: &str) -> String {
+    let mut e = ArduinoElm::new_board(&circuit_core::elm::arduino::NANO, 0, 0);
+    e.cycles_per_step = 16_000;
+    e.set_firmware_hex(hex).expect("the fixture loads");
+    e.dump()
+}
+
+const NANO_A6: (i32, i32) = (128, 160);
+const NANO_A7: (i32, i32) = (128, 176);
+const NANO_D2: (i32, i32) = (0, 80);
+const NANO_RST_LEFT: (i32, i32) = (0, 48);
+const NANO_RST_RIGHT: (i32, i32) = (128, 208);
+
+fn nano_printed(c: &mut Circuit, steps: u32) -> String {
+    let b = c.elm(ElmKind::ArduinoNano);
+    let mut text = String::new();
+    for _ in 0..steps {
+        c.run(1);
+        let out = c.sim.elms[b].take_serial().expect("a console");
+        text.push_str(&String::from_utf8(out).unwrap());
+    }
+    text
+}
+
+#[test]
+fn the_nano_reads_its_analog_only_pins_a6_and_a7() {
+    // 2.5 V on A6 and 1.25 V on A7 against the 5 V reference: 512 and 256.
+    // D2 is grounded through 1 Ω, so its pull-up reads low.
+    let body = join(&[
+        nano_line(NANO_ANALOG_HEX),
+        format!("R {} {} 176 160 0 0 40 2.5 0 0 0.5", NANO_A6.0, NANO_A6.1),
+        format!("R {} {} 176 176 0 0 40 1.25 0 0 0.5", NANO_A7.0, NANO_A7.1),
+        res(NANO_D2, (-32, 80), 1.0),
+        gnd((-32, 80)),
+    ]);
+    let mut c = Circuit::new(&body);
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = nano_printed(&mut c, 200);
+    c.assert_clean();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() >= 3, "{text:?}");
+    assert!(lines.iter().all(|l| *l == "512 256 0"), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[0].get_info(&mut info);
+    assert_eq!(info[0], "Arduino Nano");
+}
+
+#[test]
+fn either_of_the_nanos_reset_pins_holds_it() {
+    for rst in [NANO_RST_LEFT, NANO_RST_RIGHT] {
+        let body = join(&[
+            nano_line(NANO_ANALOG_HEX),
+            res(rst, (rst.0 + 32, rst.1), 1.0),
+            gnd((rst.0 + 32, rst.1)),
+        ]);
+        let mut c = Circuit::new(&body);
+        assert_eq!(nano_printed(&mut c, 200), "", "held by {rst:?}");
+        // Both RESET posts are the same net on the board.
+        assert!(c.v(NANO_RST_LEFT.0, NANO_RST_LEFT.1) < 0.1);
+        assert!(c.v(NANO_RST_RIGHT.0, NANO_RST_RIGHT.1) < 0.1);
+    }
+    // Left alone, the reset pull-up holds both high and the sketch runs.
+    let mut c = Circuit::new(&nano_line(NANO_ANALOG_HEX));
+    assert!(!nano_printed(&mut c, 200).is_empty());
+    assert!(c.v(NANO_RST_RIGHT.0, NANO_RST_RIGHT.1) > 4.9);
+}
+
+#[test]
+fn the_nano_is_its_own_kind_with_thirty_posts_and_survives_reload() {
+    let line = nano_line(NANO_ANALOG_HEX);
+    assert!(line.starts_with("245 0 0 128 256 0 16000 "), "{line}");
+    let mut c = Circuit::new(&line);
+    let e = &c.sim.elms[0];
+    assert_eq!(e.kind(), ElmKind::ArduinoNano);
+    assert_eq!(e.post_count(), 30);
+    assert_eq!((e.post(29).x, e.post(29).y), (128, 240), "VIN");
+    c.reload();
+    assert_eq!(c.sim.elms[0].kind(), ElmKind::ArduinoNano);
+    assert!(nano_printed(&mut c, 100).contains("\r\n"));
+    assert!(registry::construct_element("ArduinoNanoElm", 0, 0).is_some());
+}

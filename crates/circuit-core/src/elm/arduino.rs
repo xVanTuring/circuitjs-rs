@@ -45,17 +45,110 @@ use crate::sim::State;
 /// never used it; new types must not reuse an existing code, and this one is
 /// free on both sides.
 pub const ARDUINO_UNO_DUMP_TYPE: i32 = 217;
+/// The first code free after the parts and boards of 2026-10 (243, 244).
+pub const ARDUINO_NANO_DUMP_TYPE: i32 = 245;
 
 /// Uno header pins, in element order: the 14 digital pins on the left edge,
 /// then the analog and power pins on the right edge (matching the physical
 /// board's two long headers).
 pub const POST_COUNT: usize = 28;
 /// Driven pins: the 20 I/O pins plus RESET's pull-up. Each owns one voltage
-/// source and one internal node.
+/// source and one internal node. Every board here has the same set.
 const N_DRIVE: usize = 21;
 const PITCH: i32 = 16;
-const BOARD_W: i32 = 176;
-const BOARD_H: i32 = 240;
+
+/// What sets one ATmega328P board apart from another: its headers. The
+/// chip, and so the drive set and its port bits ([`DRIVE_IO`]), is the same.
+pub struct Board {
+    pub dump_type: i32,
+    pub class_name: &'static str,
+    pub kind: ElmKind,
+    pub name: &'static str,
+    /// Posts down each side: the left column is posts `0..rows`.
+    rows: usize,
+    width: i32,
+    labels: &'static [&'static str],
+    /// Which post each drive pin sits on: D0..D13, A0..A5, then RESET.
+    drive_post: [usize; N_DRIVE],
+    aref_post: usize,
+    /// Analog-only inputs (the Nano's A6 and A7): ADC channel and post.
+    adc_only: &'static [(usize, usize)],
+    /// A second RESET post, tied to the first on the board.
+    reset_twin: Option<usize>,
+}
+
+impl Board {
+    fn post_count(&self) -> usize {
+        self.labels.len()
+    }
+
+    fn height(&self) -> i32 {
+        PITCH * (self.rows as i32 + 1)
+    }
+
+    /// A4 (PC4/SDA) and A5 (PC5/SCL): the two-wire bus is keyed by these
+    /// posts, so a display has to be wired to them to hear anything. See
+    /// [`crate::i2c`].
+    fn sda_post(&self) -> usize {
+        self.drive_post[18]
+    }
+
+    fn scl_post(&self) -> usize {
+        self.drive_post[19]
+    }
+}
+
+/// The Uno R3: the digital header down the left, the analog and power
+/// headers down the right.
+pub static UNO: Board = Board {
+    dump_type: ARDUINO_UNO_DUMP_TYPE,
+    class_name: "ArduinoUnoElm",
+    kind: ElmKind::ArduinoUno,
+    name: "Arduino Uno",
+    rows: 14,
+    width: 176,
+    labels: &[
+        "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13",
+        "AREF", "A0", "A1", "A2", "A3", "A4", "A5", "IOREF", "RST", "3V3", "5V", "GND", "GND",
+        "VIN",
+    ],
+    drive_post: [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22,
+    ],
+    aref_post: 14,
+    adc_only: &[],
+    reset_twin: None,
+};
+
+/// The Arduino Nano (ATmega328P), USB at the top: TX, RX, RST, GND and
+/// D2..D12 down the left; D13, 3V3, AREF, A0..A7, 5V, RST, GND and VIN down
+/// the right. A6 and A7 are analog inputs only. The two RST pins are the
+/// same net.
+pub static NANO: Board = Board {
+    dump_type: ARDUINO_NANO_DUMP_TYPE,
+    class_name: "ArduinoNanoElm",
+    kind: ElmKind::ArduinoNano,
+    name: "Arduino Nano",
+    rows: 15,
+    width: 128,
+    labels: &[
+        "TX", "RX", "RST", "GND", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11",
+        "D12", "D13", "3V3", "AREF", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "5V", "RST",
+        "GND", "VIN",
+    ],
+    drive_post: [
+        1, 0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 23, 2,
+    ],
+    aref_post: 17,
+    adc_only: &[(6, 24), (7, 25)],
+    reset_twin: Some(27),
+};
+
+/// The ATmega328P boards this family builds.
+static BOARDS: [&Board; 2] = [&UNO, &NANO];
+
+/// The tie between the Nano's two RESET posts.
+const R_RESET_TWIN: f64 = 1.0;
 
 /// `5V` logic level, as everywhere in the simulator's digital family.
 const HIGH_V: f64 = 5.0;
@@ -100,13 +193,6 @@ const DRIVE_IO: [(usize, u8); N_DRIVE - 1] = [
     (1, 5), // A5  PC5
 ];
 
-/// Which header post each drive pin sits on (drive 20 is RESET, the 23rd
-/// post). All other posts are passive (power/AREF/IOREF/VIN) and not wired
-/// into the model yet.
-const DRIVE_POST: [usize; N_DRIVE] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 22,
-];
-
 /// What I/O pin `p` (an index into [`DRIVE_IO`]) does, as the core's
 /// registers have it.
 fn board_drive(avr: &Avr, p: usize) -> PinDrive {
@@ -116,18 +202,6 @@ fn board_drive(avr: &Avr, p: usize) -> PinDrive {
         avr.pin_level(port, bit),
     )
 }
-
-/// The two-wire bus: A4 is PC4/SDA and A5 is PC5/SCL, as they are on the
-/// board. The posts are what the bus is keyed by — a display has to be wired
-/// to these two to hear anything. See [`crate::i2c`].
-const SDA_POST: usize = 19;
-const SCL_POST: usize = 20;
-
-/// Post order: 14 digital pins, then the right-hand headers.
-const PIN_LABELS: [&str; POST_COUNT] = [
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "AREF",
-    "A0", "A1", "A2", "A3", "A4", "A5", "IOREF", "RST", "3V3", "5V", "GND", "GND", "VIN",
-];
 
 /// One header pin's drawn geometry, recomputed by [`ArduinoElm::set_points`].
 #[derive(Clone, Copy)]
@@ -140,6 +214,8 @@ struct PinGeom {
 /// An Arduino Uno carrying an ATmega328P.
 pub struct ArduinoElm {
     pub base: Base,
+    /// Which board this is.
+    board: &'static Board,
     pub avr: Avr,
     /// The firmware as carried in the circuit file: raw program bytes and
     /// the flash byte address they load at. `dump` writes this verbatim, so
@@ -163,9 +239,10 @@ pub struct ArduinoElm {
 }
 
 impl ArduinoElm {
-    pub fn new(x: i32, y: i32) -> Self {
+    fn blank(board: &'static Board, base: Base) -> Self {
         let mut e = ArduinoElm {
-            base: Base::at(x, y),
+            base,
+            board,
             avr: Avr::new(),
             image: Vec::new(),
             image_start: 0,
@@ -176,7 +253,7 @@ impl ArduinoElm {
                     stub: Point { x: 0, y: 0 },
                     label: Point { x: 0, y: 0 }
                 };
-                POST_COUNT
+                board.post_count()
             ],
             drive_vs: [-1; N_DRIVE],
             drive_current: [0.0; N_DRIVE],
@@ -185,35 +262,38 @@ impl ArduinoElm {
             pin_drive: [PinDrive::Released; N_DRIVE - 1],
         };
         e.base.no_diagonal = true;
+        e
+    }
+
+    /// An Uno anchored at (`x`, `y`).
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::new_board(&UNO, x, y)
+    }
+
+    pub fn new_board(board: &'static Board, x: i32, y: i32) -> Self {
+        let mut e = Self::blank(board, Base::at(x, y));
         e.avr.reset_cpu();
         e.set_points();
         e.alloc_nodes();
         e
     }
 
-    #[allow(clippy::too_many_arguments)] // mirrors the original's argument list
+    /// An Uno from its dump line.
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
-        let mut e = ArduinoElm {
-            base: Base::at_points(x1, y1, x2, y2, f),
-            avr: Avr::new(),
-            image: Vec::new(),
-            image_start: 0,
-            cycles_per_step: DEFAULT_CYCLES_PER_STEP,
-            pins: vec![
-                PinGeom {
-                    post: Point { x: 0, y: 0 },
-                    stub: Point { x: 0, y: 0 },
-                    label: Point { x: 0, y: 0 }
-                };
-                POST_COUNT
-            ],
-            drive_vs: [-1; N_DRIVE],
-            drive_current: [0.0; N_DRIVE],
-            drive_curcount: [0.0; N_DRIVE],
-            in_reset: false,
-            pin_drive: [PinDrive::Released; N_DRIVE - 1],
-        };
-        e.base.no_diagonal = true;
+        Self::undump_board(&UNO, x1, y1, x2, y2, f, toks)
+    }
+
+    #[allow(clippy::too_many_arguments)] // `undump` plus the board
+    pub fn undump_board(
+        board: &'static Board,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        toks: &mut Tokens,
+    ) -> Option<Self> {
+        let mut e = Self::blank(board, Base::at_points(x1, y1, x2, y2, f));
         // Tail fields, each optional: older or hand-trimmed lines fall back
         // to the defaults instead of skipping the element.
         if let Some(c) = toks.next_i32() {
@@ -299,7 +379,7 @@ impl ArduinoElm {
     /// on the wire.
     fn run_core(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
         let budget = self.cycles_per_step as u64;
-        let board_nodes: Vec<NodeRef> = DRIVE_POST[..N_DRIVE - 1]
+        let board_nodes: Vec<NodeRef> = self.board.drive_post[..N_DRIVE - 1]
             .iter()
             .map(|&p| self.base.nodes[p])
             .collect();
@@ -316,7 +396,7 @@ impl ArduinoElm {
             watch[port] |= 1 << bit;
         }
         let settled: Vec<bool> = (0..N_DRIVE - 1)
-            .map(|i| self.post_volts(DRIVE_POST[i]) > THRESHOLD)
+            .map(|i| self.post_volts(self.board.drive_post[i]) > THRESHOLD)
             .collect();
         let mut first = true;
 
@@ -367,7 +447,10 @@ impl ArduinoElm {
     fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
         let changes = self.avr.take_pin_changes();
         let watched: Vec<usize> = (0..N_DRIVE - 1)
-            .filter(|&i| st.pin_traces.watched(self.base.nodes[DRIVE_POST[i]]))
+            .filter(|&i| {
+                st.pin_traces
+                    .watched(self.base.nodes[self.board.drive_post[i]])
+            })
             .collect();
         let mut traces: Vec<PinTrace> = watched
             .iter()
@@ -405,7 +488,8 @@ impl ArduinoElm {
         }
 
         for (trace, i) in traces.into_iter().zip(watched) {
-            st.pin_traces.publish(self.base.nodes[DRIVE_POST[i]], trace);
+            st.pin_traces
+                .publish(self.base.nodes[self.board.drive_post[i]], trace);
         }
     }
 }
@@ -420,11 +504,11 @@ impl Elm for ArduinoElm {
     }
 
     fn kind(&self) -> ElmKind {
-        ElmKind::ArduinoUno
+        self.board.kind
     }
 
     fn dump_type(&self) -> i32 {
-        ARDUINO_UNO_DUMP_TYPE
+        self.board.dump_type
     }
 
     fn dump(&self) -> String {
@@ -442,7 +526,7 @@ impl Elm for ArduinoElm {
     }
 
     fn post_count(&self) -> usize {
-        POST_COUNT
+        self.board.post_count()
     }
 
     fn resizable(&self) -> bool {
@@ -464,10 +548,11 @@ impl Elm for ArduinoElm {
     fn set_points(&mut self) {
         let x = self.base.x;
         let y = self.base.y;
-        for i in 0..POST_COUNT {
-            let side = (i / 14) as i32; // 0 = left column, 1 = right column
-            let row = (i % 14) as i32;
-            let px = x + side * BOARD_W;
+        let b = self.board;
+        for i in 0..b.post_count() {
+            let side = (i / b.rows) as i32; // 0 = left column, 1 = right column
+            let row = (i % b.rows) as i32;
+            let px = x + side * b.width;
             let py = y + PITCH + row * PITCH;
             let into = if side == 0 { 1 } else { -1 };
             self.pins[i] = PinGeom {
@@ -483,10 +568,10 @@ impl Elm for ArduinoElm {
             };
         }
         self.base.point1 = self.pins[0].post;
-        self.base.point2 = self.pins[POST_COUNT - 1].post;
-        self.base.x2 = x + BOARD_W;
-        self.base.y2 = y + BOARD_H;
-        self.set_bbox(x + 8, y, x + BOARD_W - 8, y + BOARD_H);
+        self.base.point2 = self.pins[b.post_count() - 1].post;
+        self.base.x2 = x + b.width;
+        self.base.y2 = y + b.height();
+        self.set_bbox(x + 8, y, x + b.width - 8, y + b.height());
     }
 
     /// Drive pins always own their sources; the analyzer numbers them in
@@ -502,11 +587,11 @@ impl Elm for ArduinoElm {
     }
 
     fn has_ground_connection(&self, n1: usize) -> bool {
-        DRIVE_POST.contains(&n1)
+        self.board.drive_post.contains(&n1)
     }
 
     fn get_current_into_node(&self, n: usize) -> f64 {
-        match DRIVE_POST.iter().position(|&p| p == n) {
+        match self.board.drive_post.iter().position(|&p| p == n) {
             Some(i) => self.drive_current[i],
             None => 0.0,
         }
@@ -528,41 +613,47 @@ impl Elm for ArduinoElm {
         // Every drive pin: a voltage source from ground into the internal
         // node, marked as changing so the simplifier leaves the rows alone.
         let vs = self.drive_vs;
+        let posts = self.board.post_count();
         for (i, &vs) in vs.iter().enumerate() {
             if vs < 0 {
                 continue;
             }
-            let post = DRIVE_POST[i];
-            st.stamp_voltage_source_dynamic(0, self.base.nodes[POST_COUNT + i], vs as usize);
-            st.stamp_non_linear(self.base.nodes[POST_COUNT + i]);
+            let post = self.board.drive_post[i];
+            st.stamp_voltage_source_dynamic(0, self.base.nodes[posts + i], vs as usize);
+            st.stamp_non_linear(self.base.nodes[posts + i]);
             st.stamp_non_linear(self.base.nodes[post]);
+        }
+        // A board with two RESET posts ties them together.
+        if let Some(twin) = self.board.reset_twin {
+            let reset = self.board.drive_post[N_DRIVE - 1];
+            st.stamp_resistor(self.base.nodes[reset], self.base.nodes[twin], R_RESET_TWIN);
         }
     }
 
     fn do_step(&mut self, st: &mut State) {
-        for i in 0..N_DRIVE {
-            let (v, r) = if i < N_DRIVE - 1 {
-                let (port, bit) = DRIVE_IO[i];
-                let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
-                // `pin_level` folds in a timer/counter compare output, so a
-                // sketch's analogWrite() reaches the wire as a square wave.
-                let high = self.avr.pin_level(port, bit);
-                if ddr {
-                    (if high { HIGH_V } else { 0.0 }, R_DRIVE)
-                } else if high {
-                    (HIGH_V, R_PULLUP) // input with the AVR pull-up enabled
-                } else {
-                    (0.0, R_FLOAT)
+        let board = self.board;
+        for (i, &post) in board.drive_post.iter().enumerate() {
+            let (v, r) = match DRIVE_IO.get(i) {
+                Some(&(port, bit)) => {
+                    let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+                    // `pin_level` folds in a timer/counter compare output, so a
+                    // sketch's analogWrite() reaches the wire as a square wave.
+                    let high = self.avr.pin_level(port, bit);
+                    if ddr {
+                        (if high { HIGH_V } else { 0.0 }, R_DRIVE)
+                    } else if high {
+                        (HIGH_V, R_PULLUP) // input with the AVR pull-up enabled
+                    } else {
+                        (0.0, R_FLOAT)
+                    }
                 }
-            } else {
-                (HIGH_V, R_RESET_PULLUP) // RESET: weak pull-up, always
+                None => (HIGH_V, R_RESET_PULLUP), // RESET: weak pull-up, always
             };
             let vs = self.drive_vs[i];
             if vs < 0 {
                 continue;
             }
-            let post = DRIVE_POST[i];
-            let internal = self.base.nodes[POST_COUNT + i];
+            let internal = self.base.nodes[board.post_count() + i];
             st.update_voltage_source(0, internal, vs as usize, v);
             st.stamp_resistor(internal, self.base.nodes[post], r);
         }
@@ -571,7 +662,7 @@ impl Elm for ArduinoElm {
     fn start_iteration(&mut self, st: &mut State) {
         // Every I/O pin's trace is published every step (for whoever watches
         // it), so a reader can wait for it rather than read the voltage.
-        for &post in &DRIVE_POST[..N_DRIVE - 1] {
+        for &post in &self.board.drive_post[..N_DRIVE - 1] {
             st.pin_traces.announce(self.base.nodes[post]);
         }
     }
@@ -588,9 +679,8 @@ impl Elm for ArduinoElm {
         // pins it releases are part of the span.
         let from = self.avr.cycle_stamp();
         // Sample the solver's pin voltages into the port input registers.
-        for i in 0..N_DRIVE - 1 {
-            let (port, bit) = DRIVE_IO[i];
-            let post = DRIVE_POST[i];
+        let board = self.board;
+        for (&(port, bit), &post) in DRIVE_IO.iter().zip(board.drive_post.iter()) {
             if self.post_volts(post) > THRESHOLD {
                 let cur = self.avr.read_data(crate::avr::DATA_PIN[port]);
                 self.avr.sync_pins(port, cur | (1 << bit));
@@ -600,16 +690,20 @@ impl Elm for ArduinoElm {
             }
         }
         // The ADC sees the same header pins as analog inputs: A0..A5 are
-        // the first six right-hand pins (drive 14..19), and AREF is the
-        // passive post 14. AVcc is the board's logic level.
+        // drive pins 14..19, a Nano's A6 and A7 are analog-only posts, and
+        // AREF is passive. AVcc is the board's logic level.
         let mut adc = [0.0; 8];
         for (ch, i) in (14..N_DRIVE - 1).enumerate() {
-            adc[ch] = self.post_volts(DRIVE_POST[i]);
+            adc[ch] = self.post_volts(self.board.drive_post[i]);
         }
-        self.avr.set_adc_inputs(HIGH_V, self.post_volts(14), adc);
+        for &(ch, post) in self.board.adc_only {
+            adc[ch] = self.post_volts(post);
+        }
+        self.avr
+            .set_adc_inputs(HIGH_V, self.post_volts(self.board.aref_post), adc);
         // The reset line: hold the core while it is driven below 1 V, and
         // re-arm it on the falling edge exactly as the chip's RESET does.
-        let held = self.post_volts(DRIVE_POST[N_DRIVE - 1]) < 1.0;
+        let held = self.post_volts(self.board.drive_post[N_DRIVE - 1]) < 1.0;
         if held && !self.in_reset {
             self.avr.reset_cpu();
             self.in_reset = true;
@@ -621,8 +715,8 @@ impl Elm for ArduinoElm {
         // slaves afterwards. The core deals only in addresses and bytes — the
         // nodes stay here. [`crate::i2c`] explains why the protocol travels
         // this way instead of on SDA and SCL themselves.
-        let sda = self.base.nodes[SDA_POST];
-        let scl = self.base.nodes[SCL_POST];
+        let sda = self.base.nodes[self.board.sda_post()];
+        let scl = self.base.nodes[self.board.scl_post()];
         self.avr.set_twi_bus(st.i2c.snapshot(sda, scl));
 
         if self.firmware_loaded() && !held && self.cycles_per_step > 0 {
@@ -663,17 +757,19 @@ impl Elm for ArduinoElm {
         let hl = ctx.needs_highlight(self.base.selected);
         let x = self.base.x;
         let y = self.base.y;
+        let b = self.board;
+        let (bw, bh) = (b.width, b.height());
 
         // The PCB.
         d.set_color(&crate::color::Color::rgb(0, 104, 138));
-        d.fill_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.fill_rect(x + 8, y, bw - 16, bh);
         let c = if hl {
             ctx.s.select_color.clone()
         } else {
             ctx.s.light_gray_color.clone()
         };
         d.set_color(&c);
-        d.draw_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.draw_rect(x + 8, y, bw - 16, bh);
 
         // Header stubs, current dots, posts and labels.
         let curcounts = self.drive_curcount;
@@ -681,7 +777,7 @@ impl Elm for ArduinoElm {
             let col = ctx.voltage_color(self.post_volts(i), hl);
             d.set_color(&col);
             crate::elm::draw_thick_line(d, g.stub, g.post);
-            if let Some(di) = DRIVE_POST.iter().position(|&p| p == i) {
+            if let Some(di) = self.board.drive_post.iter().position(|&p| p == i) {
                 let cur = self.drive_current[di];
                 self.drive_curcount[di] = crate::elm::dot_count_add(cur, curcounts[di], ctx.s);
             }
@@ -689,22 +785,17 @@ impl Elm for ArduinoElm {
             d.set_color(&white);
             crate::elm::draw_post(d, g.post, &white);
             d.set_font(9.0, false);
-            let w = ctx.measure(PIN_LABELS[i], 9.0, false);
+            let w = ctx.measure(b.labels[i], 9.0, false);
             let lx = g.label.x - (w / 2.0) as i32;
-            d.draw_string(PIN_LABELS[i], lx, g.label.y + 3);
+            d.draw_string(b.labels[i], lx, g.label.y + 3);
         }
 
         // Driven outputs get a marker at the board edge.
-        for i in 0..N_DRIVE - 1 {
-            let (high, driven) = {
-                let (port, bit) = DRIVE_IO[i];
-                (
-                    self.avr.pin_level(port, bit),
-                    self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0,
-                )
-            };
+        for (&(port, bit), &post) in DRIVE_IO.iter().zip(b.drive_post.iter()) {
+            let high = self.avr.pin_level(port, bit);
+            let driven = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
             if driven && high {
-                let g = self.pins[DRIVE_POST[i]];
+                let g = self.pins[post];
                 d.set_color(&crate::color::Color::RED);
                 d.fill_rect(g.post.x - 2, g.post.y - 2, 4, 4);
             }
@@ -714,14 +805,16 @@ impl Elm for ArduinoElm {
         let white = ctx.s.white_color.clone();
         d.set_color(&white);
         d.set_font(12.0, true);
-        d.draw_string("Arduino Uno", x + BOARD_W / 2 - 38, y + BOARD_H / 2 - 8);
+        let w = ctx.measure(b.name, 12.0, true) as i32;
+        d.draw_string(b.name, x + (bw - w) / 2, y + bh / 2 - 8);
         d.set_font(9.0, false);
         let status = if self.firmware_loaded() {
             format!("{} B firmware", self.image.len())
         } else {
             "no firmware".to_string()
         };
-        d.draw_string(&status, x + BOARD_W / 2 - 30, y + BOARD_H / 2 + 8);
+        let w = ctx.measure(&status, 9.0, false) as i32;
+        d.draw_string(&status, x + (bw - w) / 2, y + bh / 2 + 8);
     }
 
     fn load_firmware_hex(&mut self, hex: &str) -> Result<(), String> {
@@ -752,7 +845,7 @@ impl Elm for ArduinoElm {
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
-        arr[0] = "Arduino Uno".to_string();
+        arr[0] = self.board.name.to_string();
         arr[1] = if self.firmware_loaded() {
             format!(
                 "firmware: {} bytes @ {:#06x}",
@@ -772,10 +865,10 @@ impl Elm for ArduinoElm {
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[ARDUINO_UNO_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[ARDUINO_UNO_DUMP_TYPE, ARDUINO_NANO_DUMP_TYPE];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["ArduinoUnoElm"];
+pub const OWNED_CLASSES: &[&str] = &["ArduinoUnoElm", "ArduinoNanoElm"];
 
 /// Does this module build `tint`?
 pub fn is_ported(tint: i32) -> bool {
@@ -784,7 +877,7 @@ pub fn is_ported(tint: i32) -> bool {
 
 /// Kind for a type code this module owns.
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
-    (tint == ARDUINO_UNO_DUMP_TYPE).then_some(ElmKind::ArduinoUno)
+    BOARDS.iter().find(|b| b.dump_type == tint).map(|b| b.kind)
 }
 
 #[allow(clippy::too_many_arguments)] // mirrors the original's argument list
@@ -799,10 +892,8 @@ pub fn create_ce(
     _models: &mut ModelStore,
     _grid_size: i32,
 ) -> Option<Box<dyn Elm>> {
-    if tint != ARDUINO_UNO_DUMP_TYPE {
-        return None;
-    }
-    let e = ArduinoElm::undump(x1, y1, x2, y2, f, toks)?;
+    let board = BOARDS.iter().find(|b| b.dump_type == tint)?;
+    let e = ArduinoElm::undump_board(board, x1, y1, x2, y2, f, toks)?;
     Some(Box::new(e))
 }
 
@@ -812,10 +903,8 @@ pub fn construct_element(
     y1: i32,
     _models: &mut ModelStore,
 ) -> Option<Box<dyn Elm>> {
-    if name != "ArduinoUnoElm" {
-        return None;
-    }
-    Some(Box::new(ArduinoElm::new(x1, y1)))
+    let board = BOARDS.iter().find(|b| b.class_name == name)?;
+    Some(Box::new(ArduinoElm::new_board(board, x1, y1)))
 }
 
 // ---------------------------------------------------------------------------

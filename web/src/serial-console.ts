@@ -45,6 +45,7 @@ interface Board {
 /** Element kinds that carry firmware and a console, and what each is called. */
 const BOARD_NAMES: Record<string, string> = {
   ArduinoUno: 'Arduino Uno',
+  ArduinoNano: 'Arduino Nano',
   Esp32c3DevKit: 'ESP32-C3',
   Esp32c3SuperMini: 'ESP32-C3 Super Mini',
 };

@@ -1,0 +1,16 @@
+// For the Arduino Nano (ATmega328P): every 50 ms, print analogRead of A6
+// and A7 -- the two analog-only inputs the Uno does not bring out -- and
+// digitalRead of D2 (pull-up on), separated by spaces.
+void setup() {
+  Serial.begin(115200);
+  pinMode(2, INPUT_PULLUP);
+}
+
+void loop() {
+  Serial.print(analogRead(A6));
+  Serial.print(' ');
+  Serial.print(analogRead(A7));
+  Serial.print(' ');
+  Serial.println(digitalRead(2));
+  delay(50);
+}
