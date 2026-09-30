@@ -56,12 +56,13 @@ fn run_ms(chip: &mut Rp2040, ms: u64) {
     }
 }
 
-/// The times, in microseconds, at which `pin` went high or low.
-fn edges(changes: &[PadChange], pin: usize, hz: u64) -> Vec<(u64, PadDrive)> {
+/// The times, in microseconds, at which `pin` went high or low (changes are
+/// stamped in nanoseconds).
+fn edges(changes: &[PadChange], pin: usize) -> Vec<(u64, PadDrive)> {
     changes
         .iter()
         .filter(|c| c.pad == pin && matches!(c.drive, PadDrive::High | PadDrive::Low))
-        .map(|c| (c.tick * 1_000_000 / hz, c.drive))
+        .map(|c| (c.tick / 1000, c.drive))
         .collect()
 }
 
@@ -73,10 +74,8 @@ fn blink_runs_at_200_mhz_and_toggles_every_100_ms() {
     // arduino-pico's main() raises clk_sys to its default F_CPU of 200 MHz.
     assert_eq!(chip.clk_sys_hz(), 200_000_000);
     let changes = chip.take_pad_changes();
-    // Cycle stamps are only convertible at one rate; the edges all come
-    // after the switch to 200 MHz, so measure them from the first one.
-    let led = edges(&changes, 25, 200_000_000);
-    let gp15 = edges(&changes, 15, 200_000_000);
+    let led = edges(&changes, 25);
+    let gp15 = edges(&changes, 15);
     let levels: Vec<PadDrive> = led.iter().map(|e| e.1).collect();
     // pinMode(OUTPUT) drives low, then HIGH, and delay(100) between toggles.
     assert_eq!(
@@ -108,7 +107,7 @@ fn the_default_usb_stack_does_not_hold_up_the_sketch() {
     run_ms(&mut chip, 250);
     assert_eq!(chip.halt(), None);
     let changes = chip.take_pad_changes();
-    assert!(edges(&changes, 25, 200_000_000).len() >= 4, "{changes:?}");
+    assert!(edges(&changes, 25).len() >= 4, "{changes:?}");
 }
 
 #[test]

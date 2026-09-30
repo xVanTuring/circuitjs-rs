@@ -53,6 +53,24 @@ fn main() {
     if let (Some(pin), Some(level)) = (flag("--level", 0), flag("--level", 1)) {
         chip.set_pad_levels((level as u32 & 1) << pin);
     }
+    // `--volts N V`: V volts on ADC input N (GP26 + N).
+    let volts_at = |k: usize| -> Option<f64> {
+        args.iter()
+            .position(|a| a == "--volts")
+            .and_then(|i| args.get(i + 1 + k))
+            .and_then(|s| s.parse().ok())
+    };
+    if let (Some(n), Some(v)) = (volts_at(0), volts_at(1)) {
+        let mut volts = [0.0; 4];
+        volts[(n as usize).min(3)] = v;
+        chip.set_adc_volts(volts);
+    }
+    // `--input TEXT`: typed into the console after 100 ms.
+    let input = args
+        .iter()
+        .position(|a| a == "--input")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     let mut pad_changes: BTreeMap<usize, Vec<PadChange>> = BTreeMap::new();
     let started = std::time::Instant::now();
     let mut recent_calls: VecDeque<(u32, u32)> = VecDeque::new();
@@ -92,6 +110,15 @@ fn main() {
         for c in chip.take_pad_changes() {
             pad_changes.entry(c.pad).or_default().push(c);
         }
+        let out = chip.take_console();
+        if !out.is_empty() {
+            print!("{}", String::from_utf8_lossy(&out));
+        }
+        if t == 100 {
+            if let Some(text) = &input {
+                chip.console_input(text.as_bytes());
+            }
+        }
         if let Some(h) = chip.halt() {
             eprintln!("\n[{t} ms] halted: {h}");
             break;
@@ -123,13 +150,7 @@ fn main() {
         let first: Vec<String> = list
             .iter()
             .take(4)
-            .map(|c| {
-                format!(
-                    "{:?}@{:.3}ms",
-                    c.drive,
-                    c.tick as f64 * 1e3 / chip.clk_sys_hz() as f64
-                )
-            })
+            .map(|c| format!("{:?}@{:.3}ms", c.drive, c.tick as f64 * 1e-6))
             .collect();
         eprintln!("GP{pin}: {} changes, first {}", list.len(), first.join(" "));
     }

@@ -8,8 +8,8 @@
 //! `GPIOn_CTRL.FUNCSEL` selects (SIO for `digitalWrite`, or a peripheral
 //! that reports its outputs through [`Gpio::set_function_output`]), through
 //! the OUTOVER/OEOVER overrides and the pad's output disable. Every change
-//! of what a pad drives is logged with its cycle, as the Uno's and the
-//! ESP32-C3's pins are.
+//! of what a pad drives is logged with its time in nanoseconds, as the
+//! Uno's and the ESP32-C3's pins are logged with their clock cycles.
 //!
 //! Model choices:
 //!
@@ -65,9 +65,11 @@ impl PadDrive {
     }
 }
 
-/// One change to what the pads drive, stamped with its cycle.
+/// One change to what the pads drive, stamped with its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadChange {
+    /// Nanoseconds since power-on (the chip passes its own time in; unlike
+    /// clock cycles, it keeps one scale while firmware changes `clk_sys`).
     pub tick: u64,
     pub pad: usize,
     pub drive: PadDrive,

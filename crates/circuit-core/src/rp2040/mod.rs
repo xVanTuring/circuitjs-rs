@@ -39,28 +39,34 @@
 //! the same flash contents and the same inputs replay the same instruction
 //! sequence on every platform.
 
+pub mod adc;
 pub mod clock;
 pub mod fpmath;
 pub mod gpio;
+pub mod pwm;
 mod rom;
 mod rom_float;
 pub mod sio;
 pub mod ssi;
 pub mod system;
 pub mod timer;
+pub mod uart;
 pub mod uf2;
 
 pub use gpio::{PadChange, PadDrive};
 pub use rom::{crc32_mpeg2, RomFn};
 
 use crate::armv6m::{Bus, BusFault, Core, Stop, Wait, Width};
+use adc::Adc;
 use clock::Clock;
 use gpio::Gpio;
+use pwm::Pwm;
 use sio::Sio;
 use ssi::Ssi;
 use std::collections::BTreeMap;
 use system::System;
 use timer::Timer;
+use uart::Uart;
 
 pub const ROM_END: u32 = rom::ROM_SIZE as u32;
 pub const XIP_BASE: u32 = 0x1000_0000;
@@ -75,8 +81,15 @@ pub const FLASH_SIZE: usize = uf2::FLASH_SIZE;
 
 /// Interrupt numbers (datasheet §2.3.2, `intctrl.h`).
 pub const IRQ_TIMER_0: u32 = 0;
+pub const IRQ_PWM_WRAP: u32 = 4;
 pub const IRQ_IO_BANK0: u32 = 13;
 pub const IRQ_SIO_PROC0: u32 = 15;
+pub const IRQ_UART0: u32 = 20;
+pub const IRQ_ADC_FIFO: u32 = 22;
+
+/// The UART TX pins (function 2): UART0 on GP0/12/16/28, UART1 on
+/// GP4/8/20/24 (datasheet §2.19.2).
+const UART_TX_PINS: [[usize; 4]; 2] = [[0, 12, 16, 28], [4, 8, 20, 24]];
 
 /// Why the chip stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +149,12 @@ pub struct SocBus {
     pub sio: Sio,
     pub timer: Timer,
     pub ssi: Ssi,
+    pub uart: [Uart; 2],
+    pub adc: Adc,
+    pub pwm: Pwm,
     pub clock: Clock,
+    /// What the UARTs have sent, until the host collects it.
+    console: Vec<u8>,
     /// `clk_sys` cycles since power-on.
     pub now: u64,
     /// The earliest cycle a peripheral has something to do.
@@ -165,7 +183,7 @@ impl SocBus {
     fn new(flash: Vec<u8>) -> Self {
         let system = System::after_bootrom();
         let clock = Clock::new(system.clk_sys_hz());
-        SocBus {
+        let mut bus = SocBus {
             rom: rom::image(),
             sram: vec![0; SRAM_SIZE],
             flash,
@@ -176,14 +194,20 @@ impl SocBus {
             sio: Sio::default(),
             timer: Timer::new(),
             ssi: Ssi::default(),
+            uart: [Uart::default(), Uart::default()],
+            adc: Adc::new(),
+            pwm: Pwm::default(),
             clock,
+            console: Vec::new(),
             now: 0,
             next_event: 0,
             lines: 0,
             reset_request: None,
             fallback: BTreeMap::new(),
             unmodelled: BTreeMap::new(),
-        }
+        };
+        bus.retime();
+        bus
     }
 
     pub fn unmodelled(&self) -> &BTreeMap<u32, Unmodelled> {
@@ -203,17 +227,41 @@ impl SocBus {
     /// Bring the timed blocks up to now, recompute the interrupt lines, and
     /// work out when to look again.
     pub fn service(&mut self) {
+        let now = self.now;
         let us = self.micros();
         self.timer.update(us);
         if self.system.watchdog_deadline_us().is_some_and(|d| d <= us) {
             self.reset_request = Some(ResetKind::Watchdog(true));
         }
+        for u in &mut self.uart {
+            u.update(now);
+        }
+        for u in &mut self.uart {
+            self.console.extend(u.take_sent());
+        }
+        self.adc.update(now);
+        self.pwm.update(now);
+        for (tick, pin, level) in self.pwm.take_edges() {
+            let ns = self.clock.ns_at(tick);
+            self.gpio
+                .set_function_output(gpio::FUNC_PWM, pin, level, true, ns);
+        }
         self.sync_interrupts();
         let timer = self.timer.next_event_us();
         let wd = self.system.watchdog_deadline_us();
         let next_us = timer.into_iter().chain(wd).min();
-        self.next_event =
-            next_us.map_or(u64::MAX, |us| self.clock.cycle_at_us(us).max(self.now + 1));
+        let from_us = next_us.map(|us| self.clock.cycle_at_us(us));
+        let cycles = self
+            .uart
+            .iter()
+            .filter_map(|u| u.next_event())
+            .chain(self.adc.next_event())
+            .chain(self.pwm.next_event());
+        self.next_event = from_us
+            .into_iter()
+            .chain(cycles)
+            .min()
+            .map_or(u64::MAX, |c| c.max(now + 1));
     }
 
     fn sync_interrupts(&mut self) {
@@ -221,22 +269,33 @@ impl SocBus {
         for n in 0..4 {
             lines |= (self.timer.irq(n) as u32) << (IRQ_TIMER_0 + n as u32);
         }
+        lines |= (self.pwm.irq() as u32) << IRQ_PWM_WRAP;
         lines |= (self.gpio.irq(0) as u32) << IRQ_IO_BANK0;
         lines |= (self.sio.irq(0) as u32) << IRQ_SIO_PROC0;
+        lines |= (self.uart[0].irq() as u32) << IRQ_UART0;
+        lines |= (self.uart[1].irq() as u32) << (IRQ_UART0 + 1);
+        lines |= (self.adc.irq() as u32) << IRQ_ADC_FIFO;
         self.lines = lines;
     }
 
-    /// `clk_sys` may have changed: follow it from now on.
+    /// `clk_sys` may have changed: follow it from now on, and tell the
+    /// peripherals that time themselves from clocks.
     fn retime(&mut self) {
         let hz = self.system.clk_sys_hz();
         if hz != 0 {
             self.clock.set_hz(self.now, hz);
         }
+        let sys = self.clock.hz();
+        let peri = self.system.clk_peri_hz();
+        for u in &mut self.uart {
+            u.set_clocks(peri, sys);
+        }
+        self.adc.set_clocks(sys, self.system.clk_adc_hz());
     }
 
-    /// Put blocks into reset, or take them out of it.
+    /// Put blocks into reset.
     fn apply_resets(&mut self, asserted: u32) {
-        let now = self.now;
+        let now = self.nanos();
         if asserted & system::RESET_TIMER != 0 {
             self.timer = Timer::new();
         }
@@ -245,6 +304,49 @@ impl SocBus {
         }
         if asserted & system::RESET_PADS_BANK0 != 0 {
             self.gpio.reset_pads(now);
+        }
+        for (n, bit) in [system::RESET_UART0, system::RESET_UART1]
+            .into_iter()
+            .enumerate()
+        {
+            if asserted & bit != 0 {
+                let sent = self.uart[n].drain();
+                self.console.extend(sent);
+                self.uart[n] = Uart::default();
+                self.update_uart_pins(n);
+            }
+        }
+        if asserted & system::RESET_ADC != 0 {
+            let inputs = self.adc.clone();
+            self.adc = Adc::new();
+            self.adc.take_inputs_from(&inputs);
+        }
+        if asserted & system::RESET_PWM != 0 {
+            self.pwm = Pwm::default();
+            for pin in 0..30 {
+                self.gpio
+                    .set_function_output(gpio::FUNC_PWM, pin, false, true, now);
+            }
+        }
+        self.retime();
+    }
+
+    /// A UART's TX pins idle high while it transmits.
+    fn update_uart_pins(&mut self, n: usize) {
+        let on = self.uart[n].tx_active();
+        let ns = self.nanos();
+        for &pin in &UART_TX_PINS[n] {
+            self.gpio
+                .set_function_output(gpio::FUNC_UART, pin, true, on, ns);
+        }
+    }
+
+    /// The UART the console talks to: UART0 unless only UART1 is enabled.
+    fn console_uart(&self) -> usize {
+        if !self.uart[0].tx_active() && self.uart[1].tx_active() {
+            1
+        } else {
+            0
         }
     }
 
@@ -258,6 +360,15 @@ impl SocBus {
             gpio::PADS_BANK0_BASE => self.gpio.read_pads(off),
             timer::BASE => self.timer.read(off, now_ns / 1000),
             ssi::BASE => self.ssi.read(off),
+            uart::UART0_BASE | uart::UART1_BASE => {
+                let n = (base == uart::UART1_BASE) as usize;
+                let v = self.uart[n].read(off, self.now);
+                // Reading the receive FIFO can drop the interrupt.
+                self.sync_interrupts();
+                v
+            }
+            adc::BASE => self.adc.read(off),
+            pwm::BASE => self.pwm.read(off, self.now),
             _ => self.system.read(base, off, now_ns),
         };
         if let Some(v) = modelled {
@@ -274,10 +385,20 @@ impl SocBus {
         let base = reg & !0x3FFF;
         let off = reg & 0x3FFF;
         let modelled = match base {
-            gpio::IO_BANK0_BASE => self.gpio.write_io(off, v, now),
-            gpio::PADS_BANK0_BASE => self.gpio.write_pads(off, v, now),
+            gpio::IO_BANK0_BASE => self.gpio.write_io(off, v, now_ns),
+            gpio::PADS_BANK0_BASE => self.gpio.write_pads(off, v, now_ns),
             timer::BASE => self.timer.write(off, v, now_ns / 1000),
             ssi::BASE => self.ssi.write(off, v, &self.flash),
+            uart::UART0_BASE | uart::UART1_BASE => {
+                let n = (base == uart::UART1_BASE) as usize;
+                let done = self.uart[n].write(off, v, now);
+                if off == 0x030 {
+                    self.update_uart_pins(n);
+                }
+                done
+            }
+            adc::BASE => self.adc.write(off, v, now),
+            pwm::BASE => self.pwm.write(off, v, now),
             _ => match self.system.write(base, off, v, now_ns) {
                 Some(fx) => {
                     if fx.clocks {
@@ -356,8 +477,8 @@ impl SocBus {
     fn sio_write(&mut self, addr: u32, v: u32) -> Result<(), BusFault> {
         let gpio_changed = self.sio.write(0, addr & 0xFFF, v).ok_or(BusFault)?;
         if gpio_changed {
-            self.gpio
-                .set_sio(self.sio.gpio_out, self.sio.gpio_oe, self.now);
+            let ns = self.nanos();
+            self.gpio.set_sio(self.sio.gpio_out, self.sio.gpio_oe, ns);
         }
         self.sync_interrupts();
         Ok(())
@@ -534,8 +655,15 @@ impl Rp2040 {
         // stands, at the ring oscillator's rate.
         bus.clock = self.bus.clock.clone();
         bus.clock.set_hz(bus.now, bus.system.clk_sys_hz());
-        // What the circuit presents on the pins survives.
+        // What the circuit presents on the pins survives, and so does what
+        // the UARTs had sent or still had queued (let out rather than cut a
+        // last line short) and what the host was still typing.
         bus.gpio.set_levels(self.bus.gpio.levels());
+        bus.adc.take_inputs_from(&self.bus.adc);
+        bus.console = std::mem::take(&mut self.bus.console);
+        for u in &mut self.bus.uart {
+            bus.console.extend(u.drain());
+        }
         if let Some(ResetKind::Watchdog(timer)) = why {
             bus.system.carry_over_watchdog(&self.bus.system, timer);
         }
@@ -644,33 +772,49 @@ impl Rp2040 {
         }
     }
 
-    /// Run for `cycles` with parts that answer the program inside the run
-    /// ([`crate::pin_device`]) watching the pins in `watch`, as
-    /// [`crate::esp32c3::Esp32c3::run_attended`] does. `wake` is called
+    /// Run until `ns` nanoseconds of firmware time have passed since power-on
+    /// (or a watched pin changes), following any change of `clk_sys` the
+    /// firmware makes on the way.
+    pub fn run_until_ns(&mut self, ns: u64) {
+        while self.bus.nanos() < ns && self.halt.is_none() {
+            // The target cycle at the present rate; if the firmware changes
+            // `clk_sys` on the way, the loop goes round again.
+            let target = self.bus.clock.cycle_at_ns(ns);
+            let before = self.bus.now;
+            self.run(target.saturating_sub(before).max(1));
+            if self.bus.now < target {
+                // A watched pin ended the run early.
+                break;
+            }
+        }
+    }
+
+    /// Run until firmware time `until_ns` with parts that answer the program
+    /// inside the run ([`crate::pin_device`]) watching the pins in `watch`,
+    /// as [`crate::esp32c3::Esp32c3::run_attended`] does. Times here are
+    /// nanoseconds since power-on, the unit of [`PadChange::tick`], so they
+    /// stay comparable while the firmware changes `clk_sys`. `wake` is called
     /// before the first instruction, after every change to a watched pin
-    /// (with the changes since its last call), and at the cycle it last
+    /// (with the changes since its last call), and at the time it last
     /// asked for; it returns when it next wants to be woken.
     pub fn run_attended(
         &mut self,
-        cycles: u64,
+        until_ns: u64,
         watch: u32,
         mut wake: impl FnMut(&mut Rp2040, &[PadChange]) -> Option<u64>,
-    ) -> u64 {
-        let start = self.bus.now;
-        let end = start + cycles;
+    ) {
         self.bus.gpio.set_watch(watch);
         let mut mark = self.bus.gpio.change_mark();
         let mut next = wake(self, &[]);
-        while self.bus.now < end {
-            let now = self.bus.now;
-            let until = next.map_or(end, |n| n.clamp(now + 1, end));
-            self.run(until - now);
+        while self.bus.nanos() < until_ns && self.halt.is_none() {
+            let now = self.bus.nanos();
+            let until = next.map_or(until_ns, |n| n.clamp(now + 1, until_ns));
+            self.run_until_ns(until);
             let changes = self.bus.gpio.changes_since(mark).to_vec();
             mark = self.bus.gpio.change_mark();
             next = wake(self, &changes);
         }
         self.bus.gpio.set_watch(0);
-        self.bus.now - start
     }
 
     /// Present the circuit's logic levels on the pins (bit n is GPIOn).
@@ -692,6 +836,26 @@ impl Rp2040 {
     /// `clk_sys` now, in Hz.
     pub fn clk_sys_hz(&self) -> u64 {
         self.bus.clock.hz()
+    }
+
+    /// Collect what the console has received since the last call: the
+    /// UARTs' output.
+    pub fn take_console(&mut self) -> Vec<u8> {
+        self.bus.service();
+        std::mem::take(&mut self.bus.console)
+    }
+
+    /// Send bytes to the console UART's receiver, as a terminal would.
+    pub fn console_input(&mut self, bytes: &[u8]) {
+        let n = self.bus.console_uart();
+        let now = self.bus.now;
+        self.bus.uart[n].receive(bytes, now);
+        self.bus.service();
+    }
+
+    /// Present the voltages on GP26..GP29 to the ADC.
+    pub fn set_adc_volts(&mut self, volts: [f64; 4]) {
+        self.bus.adc.set_volts(volts);
     }
 }
 

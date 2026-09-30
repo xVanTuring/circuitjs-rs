@@ -104,6 +104,15 @@ const N_DRIVE: usize = GPIO_POSTS.len() + 1;
 
 /// The on-board LED.
 const LED_GPIO: usize = 25;
+/// Pin traces and the parts attending a run count nanoseconds of firmware
+/// time: the chip stamps pin changes that way ([`crate::rp2040::PadChange`]),
+/// so the stamps stay on one scale when the firmware changes `clk_sys`.
+const TRACE_HZ: u64 = 1_000_000_000;
+/// GP24 reads VBUS through a divider: high while USB powers the board.
+const VBUS_SENSE_GPIO: usize = 24;
+/// VSYS on USB power: 5 V less the Schottky diode's drop (Pico datasheet
+/// §4.4, about 0.3 V).
+const VSYS: f64 = 4.7;
 
 #[derive(Clone, Copy)]
 struct PinGeom {
@@ -251,7 +260,7 @@ impl PicoElm {
     /// Hand each watched header GPIO its trace from `from` to `to`.
     fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
         let changes = self.chip.take_pad_changes();
-        let hz = self.chip.clk_sys_hz();
+        let hz = TRACE_HZ;
         let watched: Vec<usize> = (0..GPIO_POSTS.len())
             .filter(|&k| st.pin_traces.watched(self.base.nodes[GPIO_POSTS[k].1]))
             .collect();
@@ -291,23 +300,17 @@ impl PicoElm {
     /// answer on the board's pins ([`crate::pin_device`]).
     fn run_chip(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
         self.target_ns += self.ns_per_step as u64;
-        let now_ns = self.chip.bus.nanos();
-        if self.target_ns <= now_ns {
+        let target = self.target_ns;
+        if target <= self.chip.bus.nanos() {
             return;
         }
-        let cycles = self
-            .chip
-            .bus
-            .clock
-            .cycle_at_ns(self.target_ns)
-            .saturating_sub(self.chip.bus.now);
         let board_nodes: Vec<NodeRef> = GPIO_POSTS
             .iter()
             .map(|&(_, post)| self.base.nodes[post])
             .collect();
         let Some(mut wiring) = Wiring::new(&board_nodes, devices, |n| st.pin_traces.canonical(n))
         else {
-            self.chip.run(cycles);
+            self.chip.run_until_ns(target);
             return;
         };
         let pins = wiring.board_pins();
@@ -315,9 +318,11 @@ impl PicoElm {
         let settled = self.levels;
         let mut levels = self.levels;
         let mut first = true;
-        self.chip.run_attended(cycles, watch, |chip, changes| {
-            let now = chip.bus.now;
-            let hz = chip.clk_sys_hz();
+        // Parts see time in nanoseconds (pin changes are stamped so), which
+        // stays one scale while the firmware changes clk_sys.
+        let hz = TRACE_HZ;
+        self.chip.run_attended(target, watch, |chip, changes| {
+            let now = chip.bus.nanos();
             if std::mem::take(&mut first) {
                 for &k in &pins {
                     let drive = pin_drive(chip.pad_drive(GPIO_POSTS[k].0));
@@ -504,8 +509,9 @@ impl Elm for PicoElm {
     }
 
     fn run_firmware(&mut self, st: &mut State, devices: &mut [&mut dyn PinDevice]) {
-        let from = self.chip.bus.now;
-        let mut levels = 0u32;
+        let from = self.chip.bus.nanos();
+        // GP24 senses VBUS: the board is taken to be on USB power.
+        let mut levels = 1u32 << VBUS_SENSE_GPIO;
         for &(gpio, post) in &GPIO_POSTS {
             if self.post_volts(post) > THRESHOLD {
                 levels |= 1 << gpio;
@@ -515,6 +521,10 @@ impl Elm for PicoElm {
             self.levels = levels;
             self.chip.set_pad_levels(levels);
         }
+        // GP26..GP28 are ADC0..2 on the header; ADC3 (GP29) reads VSYS/3.
+        let adc = |p: usize| self.post_volts(p);
+        self.chip
+            .set_adc_volts([adc(29), adc(28), adc(26), VSYS / 3.0]);
         let held = self.post_volts(RUN_POST) < THRESHOLD;
         if held {
             self.in_reset = true;
@@ -530,7 +540,7 @@ impl Elm for PicoElm {
             // starts from where the chip stands.
             self.target_ns = self.chip.bus.nanos();
         }
-        let to = self.chip.bus.now;
+        let to = self.chip.bus.nanos();
         self.publish_pin_traces(st, from, to);
     }
 
@@ -652,7 +662,11 @@ impl Elm for PicoElm {
     }
 
     fn take_serial(&mut self) -> Option<Vec<u8>> {
-        Some(Vec::new())
+        Some(self.chip.take_console())
+    }
+
+    fn serial_input(&mut self, bytes: &[u8]) {
+        self.chip.console_input(bytes);
     }
 
     fn firmware_info(&self) -> Option<String> {
