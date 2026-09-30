@@ -84,6 +84,9 @@ const EXAMPLE_SETS = [
       ['serial-echo', 'Serial Echo'],
       ['lcd-hello', 'I2C LCD 16x2'],
       ['serial-lcd', 'Serial to LCD'],
+      ['neopixel-rainbow', 'WS2812 Rainbow'],
+      ['keypad-serial', 'Keypad to Serial'],
+      ['encoder-serial', 'Rotary Encoder'],
     ],
   },
   {

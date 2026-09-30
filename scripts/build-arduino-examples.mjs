@@ -39,7 +39,16 @@ const repoRoot = path.resolve(here, '..');
 const assets = path.join(repoRoot, 'assets', 'arduino');
 
 /** Sketches, in the order the byte-count report lists them. */
-const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello', 'serial-lcd'];
+const SKETCHES = [
+  'led-chase',
+  'button-led',
+  'serial-echo',
+  'lcd-hello',
+  'serial-lcd',
+  'neopixel-rainbow',
+  'keypad-serial',
+  'encoder-serial',
+];
 
 /**
  * The board a sketch runs in, when it is not the shared `board.txt`. A sketch
@@ -49,6 +58,9 @@ const SKETCHES = ['led-chase', 'button-led', 'serial-echo', 'lcd-hello', 'serial
 const BOARDS = {
   'lcd-hello': 'board-lcd.txt',
   'serial-lcd': 'board-serial-lcd.txt',
+  'neopixel-rainbow': 'board-neopixel.txt',
+  'keypad-serial': 'board-keypad.txt',
+  'encoder-serial': 'board-encoder.txt',
 };
 
 /** The FQBN the examples are built for; the element emulates this board. */

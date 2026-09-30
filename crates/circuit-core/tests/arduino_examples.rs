@@ -25,6 +25,9 @@ const BUTTON_LED: &str = include_str!("../../../assets/arduino/button-led.txt");
 const SERIAL_ECHO: &str = include_str!("../../../assets/arduino/serial-echo.txt");
 const LCD_HELLO: &str = include_str!("../../../assets/arduino/lcd-hello.txt");
 const SERIAL_LCD: &str = include_str!("../../../assets/arduino/serial-lcd.txt");
+const NEOPIXEL_RAINBOW: &str = include_str!("../../../assets/arduino/neopixel-rainbow.txt");
+const KEYPAD_SERIAL: &str = include_str!("../../../assets/arduino/keypad-serial.txt");
+const ENCODER_SERIAL: &str = include_str!("../../../assets/arduino/encoder-serial.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -318,4 +321,90 @@ fn the_serial_lcd_example_shows_what_is_typed_and_the_button_clears_it() {
     c.assert_clean();
     assert_eq!(lcd_lines(&c, lcd), vec![blank, blank]);
     assert_eq!(serial_out(&mut c, uno), "cleared\r\n");
+}
+
+/// The strip's colour line, "LED 0-7: RRGGBB …".
+fn strip_colours(c: &Circuit) -> Vec<String> {
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Ws2812Strip)].get_info(&mut info);
+    info[3]
+        .trim_start_matches("LED 0-7: ")
+        .split(' ')
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_rainbow_example_turns_the_colours_round_the_strip() {
+    // 32 000 cycles (2 ms) a step: a frame every 10 steps.
+    let mut c = Circuit::from_text(NEOPIXEL_RAINBOW);
+    assert_wiring_is_clean(&c);
+    c.run(30);
+    c.assert_clean();
+    let first = strip_colours(&c);
+    assert_eq!(first.len(), 8);
+    assert!(first.iter().all(|p| p != "-" && p != "000000"), "{first:?}");
+    let distinct: std::collections::BTreeSet<&String> = first.iter().collect();
+    assert!(
+        distinct.len() >= 6,
+        "the LEDs are spread round the wheel: {first:?}"
+    );
+    c.run(100);
+    assert_ne!(strip_colours(&c), first, "and they move on");
+}
+
+/// Where to press key (row, column) of the example's keypad, anchored at
+/// (-240, 48): keys start 40 right of it and 4 above it, 28 apart.
+fn keypad_key(r: i32, col: i32) -> (i32, i32) {
+    (-240 + 40 + 28 * col + 12, 48 - 4 + 28 * r + 12)
+}
+
+#[test]
+fn the_keypad_example_prints_each_key_clicked() {
+    let mut c = Circuit::from_text(KEYPAD_SERIAL);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    c.run(100);
+    assert_eq!(serial_out(&mut c, uno), "Click a key on the keypad.\r\n");
+    let mut ed = Editor::new();
+    for (r, col, legend) in [(0, 2, '3'), (2, 1, '8'), (3, 2, '#')] {
+        let (x, y) = keypad_key(r, col);
+        assert!(ed.press_part(&mut c.sim, x, y));
+        c.run(60);
+        assert!(ed.release_part(&mut c.sim));
+        c.run(60);
+        assert_eq!(serial_out(&mut c, uno), format!("Key: {legend}\r\n"));
+    }
+    c.assert_clean();
+}
+
+/// The knob of the example's encoder, anchored at (-200, 48).
+const EXAMPLE_KNOB: (i32, i32) = (-200 + 72, 48 - 8 + 40);
+
+#[test]
+fn the_encoder_example_counts_clicks_and_a_push_resets_it() {
+    let mut c = Circuit::from_text(ENCODER_SERIAL);
+    assert_wiring_is_clean(&c);
+    let uno = c.elm(ElmKind::ArduinoUno);
+    c.run(100);
+    assert_eq!(serial_out(&mut c, uno), "Turn or push the knob.\r\n");
+    let mut ed = Editor::new();
+    let mut click = |c: &mut Circuit, p: (i32, i32)| {
+        assert!(ed.press_part(&mut c.sim, p.0, p.1));
+        c.run(40);
+        ed.release_part(&mut c.sim);
+        c.run(40);
+    };
+    let right = (EXAMPLE_KNOB.0 + 15, EXAMPLE_KNOB.1);
+    let left = (EXAMPLE_KNOB.0 - 15, EXAMPLE_KNOB.1);
+    click(&mut c, right);
+    click(&mut c, right);
+    click(&mut c, left);
+    click(&mut c, EXAMPLE_KNOB);
+    click(&mut c, left);
+    c.assert_clean();
+    assert_eq!(
+        serial_out(&mut c, uno),
+        "Position: 1\r\nPosition: 2\r\nPosition: 1\r\nReset to 0\r\nPosition: -1\r\n"
+    );
 }

@@ -2,13 +2,16 @@
 
 从 `AGENTS.md` 拆出来的 `assets/arduino/` 维护流程，改示例草图/电路板或新增示例时查。
 
-菜单里那五个 Arduino 例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）是**本仓库自己的资产**，不在原版 330 个电路里：
+菜单里那八个 Arduino 例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏 / WS2812 彩虹灯带 / 矩阵键盘 / 旋转编码器）是**本仓库自己的资产**，不在原版 330 个电路里：
 
 ```
 assets/arduino/<name>.ino               草图（手写，唯一的事实来源）
 assets/arduino/board.txt                它运行的电路板：Uno 元件（固件处留 "-"）+ 六个 LED + 一个按钮
 assets/arduino/board-lcd.txt            LCD 例子自己的电路板：Uno + A4/A5 上的 LCD1602 I2C + 5 V 电源
 assets/arduino/board-serial-lcd.txt     serial-lcd 的电路板：board-lcd.txt 再加 A0 到地的一个按钮开关（松手弹起）
+assets/arduino/board-neopixel.txt       neopixel-rainbow 的电路板：Uno（每步 32000 周期）+ D6 上的 8 颗 WS2812 灯带 + 5 V 电源
+assets/arduino/board-keypad.txt         keypad-serial 的电路板：Uno + 4×4 键盘，R1..R4 经标签接 D9..D6、C1..C4 接 D5..D2
+assets/arduino/board-encoder.txt        encoder-serial 的电路板：Uno + KY-040 编码器，CLK/DT/SW 经标签接 D2/D3/D4，+ 接 5 V 电源
 assets/arduino/<name>.txt               生成物：board.txt 把固件塞进 Uno 那一行 —— 提交进仓库
 ```
 

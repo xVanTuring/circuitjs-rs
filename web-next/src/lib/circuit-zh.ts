@@ -425,6 +425,21 @@ const PART9: Record<string, CircuitZh> = {
     name: '串口显示到液晶屏',
     desc: '在串口面板输入的字符逐个显示在 LCD1602 I2C 屏上：一行满 16 个字符或按回车换行，第二行之后整屏上移一行。A0 上的按钮按下即清屏（鼠标按住时闭合、松开弹起）。',
   },
+  'arduino-neopixel-rainbow.txt': {
+    en: 'WS2812 Rainbow',
+    name: 'WS2812 彩虹灯带',
+    desc: '八颗 WS2812 灯珠的灯带接在 D6 上，用 Adafruit NeoPixel 库每 20 ms 把每颗灯沿色环往前推一点，相邻两颗相差八分之一圈。',
+  },
+  'arduino-keypad-serial.txt': {
+    en: 'Keypad to Serial',
+    name: '矩阵键盘',
+    desc: '4×4 键盘的行接 D9～D6（片内上拉），列接 D5～D2，逐列拉低扫描。用鼠标点键盘上的键，按下的键会打印到串口面板。',
+  },
+  'arduino-encoder-serial.txt': {
+    en: 'Rotary Encoder',
+    name: '旋转编码器',
+    desc: 'KY-040 旋转编码器的 CLK、DT、SW 接 D2、D3、D4。点旋钮右半边顺时针转一格、左半边逆时针转一格，位置打印到串口面板；点中间是按下旋钮，位置清零。',
+  },
 };
 
 // ---- ESP32 单片机 ----
