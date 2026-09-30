@@ -48,6 +48,7 @@ pub mod pico;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
+pub mod sensor_module;
 pub mod sensors;
 pub mod servo;
 pub mod shift;
@@ -258,6 +259,8 @@ pub enum ElmKind {
     L298n,
     // a 28BYJ-48 stepper on its ULN2003 board (also original to this port)
     Uln2003Stepper,
+    // the kits' analog sensor boards with AO and DO (also original to this port)
+    SensorModule,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
@@ -396,7 +399,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Tm1637 | Max7219 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
         Buzzer => CircuitElm,
-        L298n | Uln2003Stepper => CircuitElm,
+        L298n | Uln2003Stepper | SensorModule => CircuitElm,
         // A sensor module drawn whole, like the HC-SR04.
         Hx711 => CircuitElm,
         // A receiver module with its remote drawn beside it.
@@ -569,6 +572,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Buzzer,
     ElmKind::L298n,
     ElmKind::Uln2003Stepper,
+    ElmKind::SensorModule,
     ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,

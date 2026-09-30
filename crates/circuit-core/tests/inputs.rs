@@ -425,3 +425,81 @@ fn a_sketch_reads_the_joystick_on_a0_a1_and_d2() {
     ed.release_part(&mut c.sim);
     c.assert_clean();
 }
+
+// ---------------------------------------------------------------------------
+// Sensor modules with AO and DO
+// ---------------------------------------------------------------------------
+
+/// A module at (0, 0) — VCC, GND, DO, AO down its left edge — on a 5 V rail:
+/// an MQ-2 reading 20 % against a 50 % threshold.
+const SENSOR: &str = "258 0 0 128 48 0 0 0.2 0.5 1";
+/// The sensor head, where a press is a strong stimulus.
+const SENSOR_HEAD: (i32, i32) = (102, 24);
+const SENSOR_DO: (i32, i32) = (0, 32);
+const SENSOR_AO: (i32, i32) = (0, 48);
+
+#[test]
+fn a_sensor_module_puts_its_reading_on_ao_and_the_comparison_on_do() {
+    let body = join(&[
+        SENSOR.to_string(),
+        "R 0 0 -40 0 0 0 40 5 0 0 0.5".to_string(),
+        gnd((0, 16)),
+    ]);
+    let mut c = Circuit::new(&body);
+    c.run(2);
+    assert_close(c.v(SENSOR_AO.0, SENSOR_AO.1), 1.0, 1e-6, "AO at 20 %");
+    // The 10 kΩ pull-up against the comparator's 1 GΩ off state.
+    assert_close(
+        c.v(SENSOR_DO.0, SENSOR_DO.1),
+        5.0,
+        1e-4,
+        "DO high below the threshold",
+    );
+    let mut ed = Editor::new();
+    assert!(ed.press_part(&mut c.sim, SENSOR_HEAD.0, SENSOR_HEAD.1));
+    c.run(2);
+    // The lower half of the divider bottoms out at 1 GΩ, not open.
+    assert_close(c.v(SENSOR_AO.0, SENSOR_AO.1), 5.0, 1e-4, "AO at full scale");
+    // The comparator's 100 Ω against the pull-up.
+    assert_close(
+        c.v(SENSOR_DO.0, SENSOR_DO.1),
+        5.0 * 100.0 / 10_100.0,
+        1e-6,
+        "DO low",
+    );
+    assert!(max_kcl_residual(&c) < 1e-9, "{:?}", kcl_residual(&c));
+    ed.release_part(&mut c.sim);
+    c.run(2);
+    assert_close(c.v(SENSOR_AO.0, SENSOR_AO.1), 1.0, 1e-6, "back to 20 %");
+    c.assert_clean();
+    assert!(!ed.can_undo(), "a stimulus is not an edit");
+}
+
+#[test]
+fn a_sketch_reads_a_sensor_modules_ao_and_do() {
+    // The joystick sketch prints A0, A1 and D2: AO on A0 and A1, DO on D2.
+    let right = |y: i32, name: &str| format!("207 176 {y} 192 {y} 0 {name}");
+    let at = |y: i32| (400, y);
+    let body = join(&[
+        uno(JOYSTICK_HEX, 16_000),
+        SENSOR.replace("258 0 0 128 48", "258 400 0 528 48"),
+        "R 400 0 360 0 0 0 40 5 0 0 0.5".to_string(),
+        gnd(at(16)),
+        net(at(32), "DO"),
+        net(at(48), "AO"),
+        right(32, "AO"),
+        right(48, "AO"),
+        net(d(2), "DO"),
+    ]);
+    let mut c = Circuit::with_options("$ 1 0.001 10.20027730826997 50 5 50 0.00000000005", &body);
+    assert!(c.sim.bad_connection_list.is_empty());
+    let last_line = |text: &str| text.lines().last().unwrap_or("").to_string();
+    // 1 V of 5 V: 204.6 counts.
+    let quiet = last_line(&run_printing(&mut c, 50));
+    assert_eq!(quiet, "204 204 1");
+    let mut ed = Editor::new();
+    assert!(ed.press_part(&mut c.sim, 400 + SENSOR_HEAD.0, SENSOR_HEAD.1));
+    let alarm = last_line(&run_printing(&mut c, 50));
+    assert_eq!(alarm, "1023 1023 0");
+    c.assert_clean();
+}

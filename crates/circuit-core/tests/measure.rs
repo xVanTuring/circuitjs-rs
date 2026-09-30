@@ -1008,6 +1008,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::L298n,
     // A stepper shows its angle, like the bipolar one.
     ElmKind::Uln2003Stepper,
+    // A sensor module reports its reading to the firmware.
+    ElmKind::SensorModule,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

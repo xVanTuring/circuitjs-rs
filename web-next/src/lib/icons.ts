@@ -259,6 +259,7 @@ const BY_CLASS: Record<string, string> = {
   RotaryEncoderElm: 'pot',
   PirElm: 'chip',
   JoystickElm: 'chip',
+  SensorModuleElm: 'chip',
   L298nElm: 'chip',
   Uln2003StepperElm: 'chip',
   Ds3231Elm: 'chip',
