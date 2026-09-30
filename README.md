@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), an HX711 load-cell amplifier with its load cell (`248`) an IR receiver with its remote (`249`; `250` is left unused) and a BMP280 pressure and temperature sensor (`251`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), an HX711 load-cell amplifier with its load cell (`248`) an IR receiver with its remote (`249`; `250` is left unused) a BMP280 pressure and temperature sensor (`251`) and a BH1750 light sensor (`252`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -365,7 +365,10 @@ way: chip id, soft reset, the datasheet example's trimming parameters,
 forced and normal mode with the typical conversion time on the simulation's
 clock, and raw readings worked back from the temperature and pressure in
 its dialog so that the datasheet's own 32-bit compensation formulas give
-those values again.
+those values again. A **BH1750 light sensor** (`252`) has no registers: its
+model takes each byte written as an opcode (power, reset, the continuous
+and one-time H, H2 and L modes, MTreg) and a read returns the count, lux ×
+1.2 × MTreg / 69, after the typical measurement time.
 
 The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `231`), which
 runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes

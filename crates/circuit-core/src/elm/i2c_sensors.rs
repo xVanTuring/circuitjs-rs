@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! I²C devices with a register file: the DS3231 real-time clock, the
-//! MPU-6050 accelerometer and gyroscope and the BMP280 pressure sensor.
+//! I²C sensors with a device model: the DS3231 real-time clock, the
+//! MPU-6050 accelerometer and gyroscope and the BMP280 pressure sensor,
+//! which have register files, and the BH1750 light sensor, which takes
+//! opcodes instead.
 //!
 //! CircuitJS1 has none of them; these are additions for the microcontroller
 //! boards, modelled on the Maxim DS3231 datasheet (rev. 10), InvenSense's
-//! "MPU-6000/MPU-6050 Register Map and Descriptions" (rev. 4.2) and Bosch
-//! Sensortec's BMP280 datasheet (BST-BMP280-DS001), not ports.
+//! "MPU-6000/MPU-6050 Register Map and Descriptions" (rev. 4.2), Bosch
+//! Sensortec's BMP280 datasheet (BST-BMP280-DS001) and ROHM's BH1750FVI
+//! datasheet, not ports.
 //! Both sit on the transaction-level bus ([`crate::i2c`]) with a device
 //! model ([`I2cTarget`]): the first byte written after the address sets the
 //! register pointer, later bytes land in registers, reads come from the
@@ -1452,11 +1455,407 @@ impl Elm for Bmp280Elm {
 }
 
 // ---------------------------------------------------------------------------
+// BH1750
+// ---------------------------------------------------------------------------
+
+/// The BH1750 module, the last of the second batch of parts (248–252).
+pub const BH1750_DUMP_TYPE: i32 = 252;
+
+/// MTreg at power-on, and the range the datasheet allows it.
+pub const BH_DEFAULT_MT: u8 = 69;
+const BH_MT_RANGE: (u8, u8) = (31, 254);
+/// The typical measurement times at MTreg 69: 120 ms in the
+/// high-resolution modes, 16 ms in the low one.
+const BH_TIME_H: f64 = 0.120;
+const BH_TIME_L: f64 = 0.016;
+
+/// A measurement mode, as its opcode selects it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BhMode {
+    ContinuousH,
+    ContinuousH2,
+    ContinuousL,
+    OnceH,
+    OnceH2,
+    OnceL,
+}
+
+impl BhMode {
+    /// The mode an opcode starts, if it is a measurement opcode.
+    pub fn from_opcode(op: u8) -> Option<BhMode> {
+        Some(match op {
+            0x10 => BhMode::ContinuousH,
+            0x11 => BhMode::ContinuousH2,
+            0x13 => BhMode::ContinuousL,
+            0x20 => BhMode::OnceH,
+            0x21 => BhMode::OnceH2,
+            0x23 => BhMode::OnceL,
+            _ => return None,
+        })
+    }
+
+    fn one_time(self) -> bool {
+        matches!(self, BhMode::OnceH | BhMode::OnceH2 | BhMode::OnceL)
+    }
+
+    fn low(self) -> bool {
+        matches!(self, BhMode::ContinuousL | BhMode::OnceL)
+    }
+
+    /// High-resolution mode 2: half a lux a count.
+    fn half(self) -> bool {
+        matches!(self, BhMode::ContinuousH2 | BhMode::OnceH2)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            BhMode::ContinuousH => "continuous H",
+            BhMode::ContinuousH2 => "continuous H2",
+            BhMode::ContinuousL => "continuous L",
+            BhMode::OnceH => "one-time H",
+            BhMode::OnceH2 => "one-time H2",
+            BhMode::OnceL => "one-time L",
+        }
+    }
+}
+
+/// The BH1750 itself. It has no registers: each byte written is an opcode,
+/// and a read returns the last measurement, high byte first.
+#[derive(Clone, Debug)]
+pub struct Bh1750 {
+    /// The illuminance it sees, lx.
+    pub lux: f64,
+    /// MTreg as written.
+    mt: u8,
+    /// Powered on by opcode (as against the supply).
+    on: bool,
+    mode: Option<BhMode>,
+    /// The measurement under way began at this time.
+    since: f64,
+    /// The data register.
+    pub data: u16,
+    /// Bytes read so far in the current read.
+    byte: u8,
+    /// Simulation time as of the last step.
+    t: f64,
+    pub measurements: u64,
+    powered: bool,
+}
+
+impl Bh1750 {
+    pub fn new(lux: f64) -> Self {
+        Bh1750 {
+            lux,
+            mt: BH_DEFAULT_MT,
+            on: false,
+            mode: None,
+            since: 0.0,
+            data: 0,
+            byte: 0,
+            t: 0.0,
+            measurements: 0,
+            powered: false,
+        }
+    }
+
+    /// MTreg as the measurement uses it, inside the datasheet's range.
+    pub fn mtreg(&self) -> u8 {
+        self.mt.clamp(BH_MT_RANGE.0, BH_MT_RANGE.1)
+    }
+
+    /// The typical time a measurement in `mode` takes, in proportion to
+    /// MTreg.
+    pub fn measure_time(&self, mode: BhMode) -> f64 {
+        let base = if mode.low() { BH_TIME_L } else { BH_TIME_H };
+        base * self.mtreg() as f64 / BH_DEFAULT_MT as f64
+    }
+
+    /// The count a measurement in `mode` gives: lux × 1.2 × MTreg / 69
+    /// (datasheet: "(1 / 1.2) × (69 / X)" lx a count at MTreg X), twice
+    /// that in mode 2; the low-resolution mode sees the illuminance in 4 lx
+    /// steps. Rounded down, at most 65535.
+    pub fn count(&self, mode: BhMode) -> u16 {
+        let mut lux = self.lux.max(0.0);
+        if mode.low() {
+            lux = (lux / 4.0).floor() * 4.0;
+        }
+        let per_lux = 1.2 * self.mtreg() as f64 / BH_DEFAULT_MT as f64;
+        let c = lux * per_lux * if mode.half() { 2.0 } else { 1.0 };
+        c.floor().clamp(0.0, 65535.0) as u16
+    }
+
+    /// Let the measurements due by the current time finish.
+    pub fn update(&mut self) {
+        let Some(mode) = self.mode else {
+            return;
+        };
+        let dt = self.measure_time(mode);
+        if self.t < self.since + dt {
+            return;
+        }
+        self.data = self.count(mode);
+        self.measurements += 1;
+        if mode.one_time() {
+            // One measurement, then power down.
+            self.mode = None;
+            self.on = false;
+        } else {
+            let n = ((self.t - self.since) / dt).floor();
+            self.since += n * dt;
+        }
+    }
+
+    /// A measurement under way starts again from now.
+    fn restart(&mut self) {
+        if self.mode.is_some() {
+            self.since = self.t;
+        }
+    }
+
+    /// Carry out one opcode.
+    pub fn opcode(&mut self, op: u8) {
+        match op {
+            0x00 => {
+                self.on = false;
+                self.mode = None;
+            }
+            0x01 => self.on = true,
+            // Reset clears the data register, and only when powered on.
+            0x07 => {
+                if self.on {
+                    self.data = 0;
+                }
+            }
+            0x40..=0x47 => {
+                self.mt = (self.mt & 0x1F) | ((op & 7) << 5);
+                self.restart();
+            }
+            0x60..=0x7F => {
+                self.mt = (self.mt & 0xE0) | (op & 0x1F);
+                self.restart();
+            }
+            _ => {
+                if let Some(mode) = BhMode::from_opcode(op) {
+                    self.on = true;
+                    self.mode = Some(mode);
+                    self.since = self.t;
+                }
+            }
+        }
+    }
+}
+
+impl I2cTarget for Bh1750 {
+    fn event(&mut self, ev: &I2cEvent) {
+        match *ev {
+            I2cEvent::Addressed { .. } => self.byte = 0,
+            I2cEvent::Written(op) => {
+                if self.powered {
+                    self.opcode(op);
+                }
+            }
+            I2cEvent::Read { .. } => self.byte = self.byte.saturating_add(1),
+            I2cEvent::Stopped => {}
+        }
+    }
+
+    fn read(&mut self) -> u8 {
+        let byte = match self.byte {
+            0 => (self.data >> 8) as u8,
+            1 => self.data as u8,
+            _ => crate::i2c::RELEASED,
+        };
+        self.event(&I2cEvent::Read { byte, ack: true });
+        byte
+    }
+
+    fn box_clone(&self) -> Box<dyn I2cTarget> {
+        Box::new(self.clone())
+    }
+}
+
+const BH_POSTS: usize = 5;
+const ADDR: usize = 4;
+const BH_LABELS: [&str; BH_POSTS] = ["GND", "VCC", "SDA", "SCL", "ADDR"];
+const BH_W: i32 = 112;
+
+/// A BH1750 module (GY-302): GND, VCC, SDA, SCL and ADDR down its left
+/// edge, at 0x23, or 0x5C with ADDR high. It sees the illuminance set in its
+/// edit dialog.
+pub struct Bh1750Elm {
+    base: Base,
+    seat: Option<I2cSeat>,
+    bh: Bh1750,
+    /// ADDR as last seen.
+    addr_high: bool,
+}
+
+impl Bh1750Elm {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with(x, y, 250.0)
+    }
+
+    fn with(x: i32, y: i32, lux: f64) -> Self {
+        let mut e = Bh1750Elm {
+            base: Base::at(x, y),
+            seat: None,
+            bh: Bh1750::new(lux),
+            addr_high: false,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let lux = toks.next_f64().unwrap_or(250.0);
+        let mut e = Bh1750Elm::with(x1, y1, lux);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    fn address(&self) -> u8 {
+        if self.addr_high {
+            0x5C
+        } else {
+            0x23
+        }
+    }
+
+    pub fn sensor(&self) -> &Bh1750 {
+        &self.bh
+    }
+}
+
+impl Elm for Bh1750Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Bh1750
+    }
+    fn dump_type(&self) -> i32 {
+        BH1750_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!("{} {}", self.dump_base(), self.bh.lux)
+    }
+    fn post_count(&self) -> usize {
+        BH_POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        post_at(&self.base, n.min(BH_POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = post_at(&self.base, 0);
+        self.base.point2 = post_at(&self.base, BH_POSTS - 1);
+        self.base.x2 = x + 16 + BH_W;
+        self.base.y2 = y + (BH_POSTS as i32 - 1) * PITCH;
+        self.set_bbox(
+            x,
+            y - PITCH / 2,
+            x + 16 + BH_W,
+            y + (BH_POSTS as i32 + 1) * PITCH - PITCH / 2,
+        );
+    }
+
+    fn get_current_into_node(&self, _n: usize) -> f64 {
+        0.0
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        stamp_bus(&self.base, BH_POSTS, st);
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        let gnd = self.base.volts[GND];
+        let powered = self.base.volts[VCC] - gnd > MIN_SUPPLY;
+        if !powered && self.bh.powered {
+            let lux = self.bh.lux;
+            self.bh = Bh1750::new(lux);
+        }
+        self.bh.powered = powered;
+        self.bh.t = st.t;
+        // The address follows ADDR as this step solved it (see MPU-6050).
+        self.addr_high = self.base.volts[ADDR] - gnd > THRESHOLD;
+        self.seat = st
+            .i2c
+            .attach(self.base.nodes[SDA], self.base.nodes[SCL], self.address());
+        let Some(seat) = self.seat else {
+            return;
+        };
+        for ev in st.i2c.take_inbox(seat) {
+            self.bh.event(&ev);
+        }
+        self.bh.update();
+        st.i2c.set_target(seat, Box::new(self.bh.clone()));
+    }
+
+    fn reset(&mut self) {
+        let lux = self.bh.lux;
+        self.bh = Bh1750::new(lux);
+        self.base.volts.fill(0.0);
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        let b = &self.bh;
+        arr[0] = format!("BH1750 at {:#04x}", self.address());
+        arr[1] = format!("E = {} lx", b.lux);
+        arr[2] = match b.mode {
+            Some(m) => m.name().to_string(),
+            None if b.on => "powered on".to_string(),
+            None => "powered down".to_string(),
+        };
+        arr[3] = format!("MTreg = {}", b.mtreg());
+        arr[4] = format!("count = {}", b.data);
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        (n == 0).then(|| EditInfo::text("Illuminance (lx)", self.bh.lux))
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 && ei.value.is_finite() {
+            self.bh.lux = ei.value.clamp(0.0, 100_000.0);
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let lines = [format!("{} lx", self.bh.lux)];
+        draw_module(
+            &self.base,
+            &BH_LABELS,
+            BH_W,
+            Color::rgb(30, 110, 110),
+            "BH1750",
+            &lines,
+            d,
+            ctx,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
-pub const OWNED_TYPES: &[i32] = &[DS3231_DUMP_TYPE, MPU6050_DUMP_TYPE, BMP280_DUMP_TYPE];
-pub const OWNED_CLASSES: &[&str] = &["Ds3231Elm", "Mpu6050Elm", "Bmp280Elm"];
+pub const OWNED_TYPES: &[i32] = &[
+    DS3231_DUMP_TYPE,
+    MPU6050_DUMP_TYPE,
+    BMP280_DUMP_TYPE,
+    BH1750_DUMP_TYPE,
+];
+pub const OWNED_CLASSES: &[&str] = &["Ds3231Elm", "Mpu6050Elm", "Bmp280Elm", "Bh1750Elm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -1467,6 +1866,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         DS3231_DUMP_TYPE => Some(ElmKind::Ds3231),
         MPU6050_DUMP_TYPE => Some(ElmKind::Mpu6050),
         BMP280_DUMP_TYPE => Some(ElmKind::Bmp280),
+        BH1750_DUMP_TYPE => Some(ElmKind::Bh1750),
         _ => None,
     }
 }
@@ -1481,6 +1881,7 @@ pub fn construct_element(
         "Ds3231Elm" => Some(Box::new(Ds3231Elm::new(x1, y1))),
         "Mpu6050Elm" => Some(Box::new(Mpu6050Elm::new(x1, y1))),
         "Bmp280Elm" => Some(Box::new(Bmp280Elm::new(x1, y1))),
+        "Bh1750Elm" => Some(Box::new(Bh1750Elm::new(x1, y1))),
         _ => None,
     }
 }
@@ -1503,6 +1904,7 @@ pub fn create_ce(
         DS3231_DUMP_TYPE => Some(Box::new(Ds3231Elm::undump(x1, y1, x2, y2, f, toks)?)),
         MPU6050_DUMP_TYPE => Some(Box::new(Mpu6050Elm::undump(x1, y1, x2, y2, f, toks)?)),
         BMP280_DUMP_TYPE => Some(Box::new(Bmp280Elm::undump(x1, y1, x2, y2, f, toks)?)),
+        BH1750_DUMP_TYPE => Some(Box::new(Bh1750Elm::undump(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }
@@ -1786,12 +2188,98 @@ mod tests {
         assert_eq!(b.read_reg(BMP_ID), BMP280_CHIP_ID);
     }
 
+    /// A BH1750 on its supply at `lux`.
+    fn bh(lux: f64) -> Bh1750 {
+        let mut b = Bh1750::new(lux);
+        b.powered = true;
+        b
+    }
+
+    #[test]
+    fn a_bh1750_count_is_lux_times_1_2_scaled_by_mtreg() {
+        // 250 lx: 300 counts at MTreg 69 (datasheet: 1/1.2 lx a count),
+        // twice that in mode 2 or at MTreg 138; the low-resolution mode sees
+        // 248 lx (4 lx steps): 248 × 1.2 = 297.6 → 297.
+        let mut b = bh(250.0);
+        assert_eq!(b.count(BhMode::ContinuousH), 300);
+        assert_eq!(b.count(BhMode::OnceH2), 600);
+        assert_eq!(b.count(BhMode::ContinuousL), 297);
+        // MTreg 138 = 0b1000_1010: 0x40 | 0b100, 0x60 | 0b01010.
+        b.opcode(0x44);
+        b.opcode(0x6A);
+        assert_eq!(b.mtreg(), 138);
+        assert_eq!(b.count(BhMode::ContinuousH), 600);
+        assert!((b.measure_time(BhMode::ContinuousH) - 0.240).abs() < 1e-12);
+        // Outside 31..254 the measurement keeps to the range.
+        b.opcode(0x40);
+        b.opcode(0x60);
+        assert_eq!(b.mtreg(), 31);
+        // Saturates at 16 bits.
+        let big = bh(100_000.0);
+        assert_eq!(big.count(BhMode::ContinuousH2), 65535);
+    }
+
+    #[test]
+    fn continuous_h_mode_measures_every_120_ms() {
+        let mut b = bh(250.0);
+        b.opcode(0x01);
+        b.opcode(0x10);
+        b.t = 0.119;
+        b.update();
+        assert_eq!((b.data, b.measurements), (0, 0), "not done yet");
+        b.t = 0.121;
+        b.update();
+        assert_eq!((b.data, b.measurements), (300, 1));
+        b.lux = 100.0;
+        b.t = 0.239;
+        b.update();
+        assert_eq!(b.data, 300, "the next one is still under way");
+        b.t = 0.241;
+        b.update();
+        assert_eq!(b.data, 120);
+        assert_eq!(b.mode, Some(BhMode::ContinuousH));
+    }
+
+    #[test]
+    fn a_one_time_measurement_powers_down_and_reset_needs_power() {
+        // One-time L: 16 ms, then powered down; a reset is not taken while
+        // powered down, and is once powered on.
+        let mut b = bh(250.0);
+        b.opcode(0x23);
+        b.t = 0.017;
+        b.update();
+        assert_eq!(b.data, 297);
+        assert!(!b.on && b.mode.is_none());
+        b.opcode(0x07);
+        assert_eq!(b.data, 297);
+        b.opcode(0x01);
+        b.opcode(0x07);
+        assert_eq!(b.data, 0);
+    }
+
+    #[test]
+    fn a_bh1750_read_is_the_count_high_byte_first() {
+        let mut b = bh(250.0);
+        b.data = 0x012C;
+        b.event(&I2cEvent::Addressed {
+            addr: 0x23,
+            read: true,
+            ack: true,
+        });
+        assert_eq!((b.read(), b.read(), b.read()), (0x01, 0x2C, 0xFF));
+        // Opcodes only land with the supply up.
+        let mut off = Bh1750::new(250.0);
+        off.event(&I2cEvent::Written(0x10));
+        assert_eq!(off.mode, None);
+    }
+
     #[test]
     fn they_are_their_own_kinds_reached_by_menu_and_file() {
         for (class, tint, kind) in [
             ("Ds3231Elm", DS3231_DUMP_TYPE, ElmKind::Ds3231),
             ("Mpu6050Elm", MPU6050_DUMP_TYPE, ElmKind::Mpu6050),
             ("Bmp280Elm", BMP280_DUMP_TYPE, ElmKind::Bmp280),
+            ("Bh1750Elm", BH1750_DUMP_TYPE, ElmKind::Bh1750),
         ] {
             let e = registry::construct_element(class, 0, 0).expect("constructible");
             assert_eq!(e.kind(), kind);

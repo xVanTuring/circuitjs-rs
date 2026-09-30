@@ -1023,6 +1023,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::IrReceiver,
     // Another I²C sensor.
     ElmKind::Bmp280,
+    ElmKind::Bh1750,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

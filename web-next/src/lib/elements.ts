@@ -214,6 +214,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'Hx711Elm', label: 'Add HX711 Load Cell Amplifier' },
       { className: 'IrReceiverElm', label: 'Add IR Receiver and Remote' },
       { className: 'Bmp280Elm', label: 'Add BMP280 Pressure Sensor' },
+      { className: 'Bh1750Elm', label: 'Add BH1750 Light Sensor' },
     ],
   },
 ];

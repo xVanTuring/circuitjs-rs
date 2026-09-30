@@ -1,0 +1,65 @@
+// A BH1750 light sensor on A4/A5 at 0x23 (ADDR low), driven with plain Wire
+// calls as the ROHM datasheet describes it: one-byte opcodes, no registers.
+// Power on (0x01), reset (0x07), continuous high-resolution mode (0x10),
+// then two bytes read back, big-endian: the count, lux x 1.2 x MTreg / 69.
+// MTreg is changed with 0x40|MT[7:5] and 0x60|MT[4:0]; 0x23 is a one-time
+// low-resolution measurement, after which the chip powers down (and a
+// reset, which it only takes when powered on, does nothing); 0x11 is
+// continuous high-resolution mode 2 (half a lux a count). The waits are
+// the datasheet's maximum measurement times (180 ms and 24 ms at MTreg 69,
+// in proportion to MTreg). No BH1750 library is installed.
+#include <Wire.h>
+
+const byte BH = 0x23;
+
+void command(byte op) {
+  Wire.beginTransmission(BH);
+  Wire.write(op);
+  Wire.endTransmission();
+}
+
+unsigned int readCount() {
+  Wire.requestFrom(BH, (byte)2);
+  unsigned int hi = Wire.read();
+  unsigned int lo = Wire.read();
+  return (hi << 8) | lo;
+}
+
+void setMTreg(byte mt) {
+  command(0x40 | (mt >> 5));
+  command(0x60 | (mt & 0x1F));
+}
+
+void show(const char *what) {
+  Serial.print(what);
+  Serial.print(' ');
+  Serial.println(readCount());
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  command(0x01);
+  command(0x07);
+  command(0x10);
+  delay(180);
+  show("H");
+
+  setMTreg(138);
+  delay(360);
+  show("H138");
+
+  command(0x23);
+  delay(48);
+  show("L");
+  command(0x07);
+  show("L");
+
+  setMTreg(69);
+  command(0x11);
+  delay(180);
+  show("H2");
+}
+
+void loop() {
+}

@@ -238,3 +238,50 @@ fn sdo_high_moves_the_bmp280_to_0x77() {
     c.sim.elms[c.elm(ElmKind::Bmp280)].get_info(&mut info);
     assert_eq!(info[0], "BMP280 at 0x77");
 }
+
+const BH1750_HEX: &str = include_str!("fixtures/bh1750_uno.hex");
+
+/// A BH1750 module at (400, 64) — GND, VCC, SDA, SCL, ADDR — seeing `lux`.
+fn bh1750(lux: f64) -> String {
+    format!("252 400 64 528 128 0 {lux}")
+}
+
+#[test]
+fn a_sketch_drives_the_bh1750_by_opcodes() {
+    // 250 lx. Continuous H at MTreg 69: 250 × 1.2 = 300 counts, ready 120 ms
+    // after the command (the sketch waits the 180 ms maximum). MTreg 138
+    // doubles it to 600 and the measurement time to 240 ms (the sketch
+    // waits 360). One-time L at MTreg 138 sees 248 lx (4 lx steps):
+    // 248 × 1.2 × 2 = 595.2 → 595, then powers down, so the reset the
+    // sketch sends next is not taken and the count stays. H2 at MTreg 69:
+    // 250 × 1.2 × 2 = 600.
+    let mut c = Circuit::with_options(OPTIONS, &with_module(BH1750_HEX, &bh1750(250.0)));
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = printed(&mut c, 1000);
+    c.assert_clean();
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        ["H 300", "H138 600", "L 595", "L 595", "H2 600"],
+        "{text:?}"
+    );
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Bh1750)].get_info(&mut info);
+    assert_eq!(info[0], "BH1750 at 0x23");
+    assert_eq!(info[3], "MTreg = 69");
+}
+
+#[test]
+fn addr_high_moves_the_bh1750_to_0x5c() {
+    // The sketch talks to 0x23 and reads the released bus: 0xFFFF.
+    let body = join(&[
+        with_module(BH1750_HEX, &bh1750(250.0)),
+        wire((400, 128), (360, 128)),
+        "R 360 128 320 128 0 0 40 5 0 0 0.5".to_string(),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 300);
+    assert!(text.starts_with("H 65535"), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Bh1750)].get_info(&mut info);
+    assert_eq!(info[0], "BH1750 at 0x5c");
+}

@@ -20,6 +20,7 @@ use circuit_core::sim::Simulator;
 /// menu.
 const MENU_CLASSES: &[&str] = &[
     "A4988Elm",
+    "Bh1750Elm",
     "Bmp280Elm",
     "BuzzerElm",
     "Dht22Elm",
@@ -153,6 +154,7 @@ const MENU_CLASSES: &[&str] = &[
 const PORT_ONLY: &[&str] = &[
     "A4988Elm",
     "ArduinoUnoElm",
+    "Bh1750Elm",
     "Bmp280Elm",
     "BuzzerElm",
     "Dht22Elm",
