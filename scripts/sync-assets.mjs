@@ -62,10 +62,11 @@ const stampFile = path.join(publicDir, '.sync-stamp.json');
 /**
  * This project's own examples, which live in the repository rather than in
  * the reference checkout: `assets/<dir>/<name>.txt` is a circuit carrying a
- * compiled sketch, built by `scripts/build-arduino-examples.mjs` (the Uno) or
- * `scripts/build-esp32-examples.mjs` (the ESP32-C3).
+ * compiled sketch, built by `scripts/build-arduino-examples.mjs` (the Uno),
+ * `scripts/build-esp32-examples.mjs` (the ESP32-C3) or
+ * `scripts/build-pico-examples.mjs` (the Raspberry Pi Pico).
  *
- * Each set is copied in under its own prefix (`arduino-`, `esp32-`) — the menu
+ * Each set is copied in under its own prefix (`arduino-`, `esp32-`, `pico-`) — the menu
  * names *are* the file names, and this way they cannot collide with a
  * reference circuit no matter what the reference grows next — and listed as
  * its own group at the end of `setuplist.txt`. The `board*.txt` files are
@@ -92,6 +93,13 @@ const EXAMPLE_SETS = [
     group: 'ESP32',
     generator: 'build-esp32-examples.mjs',
     examples: [['button-lcd', 'ESP32-C3 Button and LCD']],
+  },
+  {
+    dir: 'pico',
+    prefix: 'pico-',
+    group: 'Raspberry Pi Pico',
+    generator: 'build-pico-examples.mjs',
+    examples: [['button-lcd', 'Pico Button, Pot and LCD']],
   },
 ];
 const EXAMPLE_COUNT = EXAMPLE_SETS.reduce((n, set) => n + set.examples.length, 0);

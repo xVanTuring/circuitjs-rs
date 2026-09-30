@@ -1154,6 +1154,55 @@ async function main() {
     JSON.stringify(espEchoed.slice(-40)),
   );
 
+  // ---- Raspberry Pi Pico: .uf2/.bin upload and its console --------------------
+  // The third board: a bare Pico at half a millisecond of firmware a timestep,
+  // the core's `serial` end-to-end sketch uploaded as its raw .bin (the upload
+  // accepts .uf2 too), and a run long enough to boot and print the greeting
+  // and the float results on UART0 (Serial1).
+  const picoCircuit =
+    '$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005\n' + '240 0 0 160 336 0 500000 -\n';
+  await page.evaluate((text) => window.__sim.loadText(text, 'pico-serial'), picoCircuit);
+  const picoPanel = await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('[data-testid="serial-out"]').length === 1 &&
+        (document.querySelector('.console .title')?.textContent ?? '').includes('Raspberry Pi Pico'),
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true, () => false);
+  const picoAccept = await page.evaluate(
+    () => document.querySelector('[data-testid="serial-upload"]')?.getAttribute('accept') ?? '',
+  );
+  check('a Pico board gets its own console panel that takes .uf2', picoPanel && picoAccept === '.uf2,.bin', picoAccept);
+  await page.setInputFiles(
+    '[data-testid="serial-upload"]',
+    path.join(webRoot, '..', 'crates', 'circuit-core', 'tests', 'fixtures', 'rp2040', 'serial.bin'),
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('.console .firmware')?.textContent ?? '').includes('KiB'),
+    null,
+    { timeout: 10000 },
+  );
+  await page.evaluate(() => window.__sim.sim.run(300));
+  await page.evaluate(() => window.__sim.step(0));
+  const picoOut = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    'the Pico console shows what the uploaded firmware printed',
+    picoOut.startsWith('hello from pico\nsqrtf=1.414214'),
+    JSON.stringify(picoOut.slice(0, 60)),
+  );
+  await page.fill('[data-testid="serial-input"]', 'hi');
+  await page.press('[data-testid="serial-input"]', 'Enter');
+  await page.evaluate(() => window.__sim.sim.run(100));
+  await page.evaluate(() => window.__sim.step(0));
+  const picoEchoed = await page.evaluate(() => document.querySelector('[data-testid="serial-out"]').textContent);
+  check(
+    'the Pico sketch reads what is typed into the console',
+    picoEchoed.includes('echo=h\necho=i'),
+    JSON.stringify(picoEchoed.slice(-40)),
+  );
+
   // Opening a circuit without a board removes the panel. Its log element goes with
   // it, and the per-frame autoscroll once read `scrollHeight` off the null that
   // `bind:this` leaves behind — every frame after the switch threw, and the page

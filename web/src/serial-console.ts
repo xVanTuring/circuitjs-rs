@@ -7,7 +7,8 @@
  *
  * A sketch on the Arduino Uno element talks to the world through USART0 (on the
  * ESP32-C3 board, UART0, or its USB Serial/JTAG port once the sketch opens
- * `Serial` there), which the core captures: `takeArduinoSerial` hands
+ * `Serial` there; on the Raspberry Pi Pico, UART0 — `Serial1` on GP0/GP1), which
+ * the core captures: `takeArduinoSerial` hands
  * out what it printed since the last call and `arduinoSerialInput` feeds it
  * what the keyboard typed. Without
  * this panel those bytes have nowhere to go, which makes every interactive
@@ -43,15 +44,28 @@ interface Board {
 }
 
 /** Element kinds that carry firmware and a console. */
-const BOARD_KINDS = ['ArduinoUno', 'Esp32c3DevKit'];
+const BOARD_KINDS = ['ArduinoUno', 'Esp32c3DevKit', 'RaspberryPiPico'];
 
-/** The ESP32-C3 board takes a binary image; the Uno takes Intel HEX. */
+/** The ESP32-C3 and the Pico take binary images; the Uno takes Intel HEX. */
 function isBinaryBoard(kind: string): boolean {
-  return kind === 'Esp32c3DevKit';
+  return kind === 'Esp32c3DevKit' || kind === 'RaspberryPiPico';
 }
 
 function boardName(board: Board): string {
-  return `${isBinaryBoard(board.kind) ? 'ESP32-C3' : 'Arduino Uno'} #${board.index}`;
+  const name =
+    board.kind === 'RaspberryPiPico'
+      ? 'Raspberry Pi Pico'
+      : board.kind === 'Esp32c3DevKit'
+        ? 'ESP32-C3'
+        : 'Arduino Uno';
+  return `${name} #${board.index}`;
+}
+
+/** What the upload button offers for a board: the tooltip and file types. */
+function uploadKind(kind: string): { title: string; accept: string } {
+  if (kind === 'RaspberryPiPico') return { title: 'Upload firmware (.uf2)', accept: '.uf2,.bin' };
+  if (kind === 'Esp32c3DevKit') return { title: 'Upload firmware (.bin)', accept: '.bin' };
+  return { title: 'Upload a sketch (.hex)', accept: '.hex,.txt' };
 }
 
 /** The wasm module's optional firmware surface; absent on an older `pkg/`. */
@@ -243,11 +257,11 @@ export class SerialConsole {
     const upload = document.createElement('label');
     upload.className = 'console-button';
     upload.textContent = t('Upload');
-    const binary = isBinaryBoard(board.kind);
-    upload.title = binary ? t('Upload firmware (.bin)') : t('Upload a sketch (.hex)');
+    const offer = uploadKind(board.kind);
+    upload.title = t(offer.title);
     const file = document.createElement('input');
     file.type = 'file';
-    file.accept = binary ? '.bin' : '.hex,.txt';
+    file.accept = offer.accept;
     file.dataset.testid = 'serial-upload';
     file.addEventListener('change', () => void this.upload(board.index, file));
     upload.appendChild(file);

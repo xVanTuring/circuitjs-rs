@@ -1967,6 +1967,47 @@ p 48 32 48 48 1 0 0
         assert!(s.upload_firmware_bin(9999, ESP32C3_BLINK).is_err());
     }
 
+    /// `serial.ino` built for the Raspberry Pi Pico (see circuit-core's
+    /// `tests/pico.rs`): a greeting on Serial1, float results, then the
+    /// uptime every 100 ms. Uploaded as a UF2 file, as a user would.
+    const PICO_SERIAL: &[u8] =
+        include_bytes!("../../circuit-core/tests/fixtures/rp2040/serial.bin");
+
+    #[test]
+    fn a_pico_takes_a_uf2_upload_and_prints_to_the_host() {
+        // An empty board at half a millisecond of firmware per step.
+        let mut s = session("240 0 0 160 336 0 500000 -\n");
+        s.set_running(true);
+        let i = (0..s.element_count())
+            .find(|&i| s.sim.elms[i].kind() == ElmKind::RaspberryPiPico)
+            .expect("the board");
+        assert_eq!(s.firmware_info(i), None, "nothing loaded yet");
+        assert!(s.upload_firmware_bin(i, b"not an image").is_err());
+        let uf2 = circuit_core::rp2040::uf2::build(PICO_SERIAL);
+        assert_eq!(s.upload_firmware_bin(i, &uf2), Ok(()));
+        assert!(s.firmware_info(i).is_some());
+        assert!(s.upload_firmware_hex(i, ":00000001FF\n").is_err());
+        let mut text = String::new();
+        for _ in 0..400 {
+            s.run(20.0);
+            text.push_str(&s.take_arduino_serial(i).expect("a console"));
+            if text.contains("100\r\n") {
+                break;
+            }
+        }
+        assert!(text.starts_with("hello from pico\r\n"), "{text:?}");
+        s.arduino_serial_input(i, "q");
+        let mut echo = String::new();
+        for _ in 0..40 {
+            s.run(20.0);
+            echo.push_str(&s.take_arduino_serial(i).unwrap());
+            if echo.contains("echo=q") {
+                break;
+            }
+        }
+        assert!(echo.contains("echo=q\r\n"), "{echo:?}");
+    }
+
     #[test]
     fn data_recorder_text_is_the_payload_the_original_downloaded() {
         let mut s = session(PROBE_AND_RECORDER);
