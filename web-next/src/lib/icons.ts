@@ -216,6 +216,7 @@ const BY_CLASS: Record<string, string> = {
   TFlipFlopElm: 'chip',
   SevenSegElm: 'chip',
   SevenSegDecoderElm: 'chip',
+  Tm1637Elm: 'chip',
   MultiplexerElm: 'chip',
   DeMultiplexerElm: 'chip',
   SipoShiftElm: 'chip',

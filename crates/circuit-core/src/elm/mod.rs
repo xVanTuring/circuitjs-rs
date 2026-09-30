@@ -30,6 +30,7 @@ pub mod digital;
 pub mod discrete;
 pub mod display;
 pub mod esp32c3;
+pub mod ledmodules;
 pub mod leds;
 pub mod logic;
 pub mod magnetics;
@@ -237,6 +238,8 @@ pub enum ElmKind {
     Ds18b20,
     // an OLED module on the I²C bus (also original to this port)
     Ssd1306,
+    // LED display modules with a driver chip (also original to this port)
+    Tm1637,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
 }
@@ -347,6 +350,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ds18b20 => CircuitElm,
+        // Display modules drawn as a whole, not as a chip's pin array.
+        Tm1637 => CircuitElm,
     })
 }
 
@@ -507,6 +512,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Dht22,
     ElmKind::Ds18b20,
     ElmKind::Ssd1306,
+    ElmKind::Tm1637,
     ElmKind::Esp32c3DevKit,
 ];
 

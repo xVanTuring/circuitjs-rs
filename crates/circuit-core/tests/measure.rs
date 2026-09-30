@@ -996,6 +996,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Hcsr04,
     ElmKind::Dht22,
     ElmKind::Ds18b20,
+    // Display modules show what the firmware sent them.
+    ElmKind::Tm1637,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.
