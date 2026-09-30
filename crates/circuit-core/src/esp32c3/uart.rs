@@ -120,6 +120,11 @@ impl Uart {
         u
     }
 
+    /// Bits a second at the current clock and divider.
+    pub fn baud(&self) -> f64 {
+        TICKS_PER_SECOND as f64 * 16.0 / self.bit_time16().max(1) as f64
+    }
+
     /// One bit, in sixteenths of a tick.
     fn bit_time16(&self) -> u128 {
         let clk = self.reg(CLK_CONF);

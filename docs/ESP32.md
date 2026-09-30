@@ -95,7 +95,7 @@ MD5、CRC32、eFuse 的 SPI 配置、内部 I²C（`rom_i2c_*`，模拟模块的
 | 定时器组 ×2 | `timg.rs` | T0 定时器、看门狗（超时真的复位芯片，复位原因照实报告）、RTC 慢时钟校准 |
 | RTC 控制器 | `rtc_cntl.rs` | RTC 定时器、复位原因、STORE 寄存器（复位后保留） |
 | eFuse | `efuse.rs` | 出厂熔丝：MAC 02:C3:00:00:00:01（本地管理地址）、芯片版本 v0.4、ADC 校准（校准点在模型 ADC 的直线上） |
-| UART ×2 | `uart.rs` | FIFO、按波特率计时的帧、电平/锁存中断；UART0 是控制台 |
+| UART ×2 | `uart.rs` | FIFO、按波特率计时的帧、电平/锁存中断；UART0 是控制台。两个 UART 都接到 `crate::uart` 的字节级总线：发完的字节贴到 TX 引脚所在的节点，RX 引脚所在节点上收到的字节送进接收 FIFO（引脚按 GPIO 矩阵找，UART0 在 IO MUX 默认功能时是 GPIO21/GPIO20），所以 `Serial1.begin(…, rx, tx)` 能和 Uno 等其他板子互发；不在引脚上画波形 |
 | USB Serial/JTAG | `usj.rs` | 接着一台 USB 主机：每毫秒一个帧起始标志（`SOF` 中断位、`FRAM_NUM`），交出的包按全速总线上一次传输的时长取走，输入按包送进 OUT 端点；程序打开接收中断（Arduino 的 `HWCDC`）后，控制台改用这个口（见 §2） |
 | SPI0/SPI1 + flash 芯片 | `spi_mem.rs`、`flash_chip.rs` | SPI1 执行用户命令与内建命令；flash 芯片照 JEDEC 命令编程/擦除（瞬时完成），NVS 因此可用 |
 | GPIO + IO MUX | `gpio.rs` | 22 个引脚、矩阵输出选择、上下拉、开漏、边沿/电平中断、带 tick 戳的跳变日志 |

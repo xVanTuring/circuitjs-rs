@@ -52,6 +52,7 @@ pub mod rng;
 pub mod rv32;
 pub mod scope;
 pub mod sim;
+pub mod uart;
 pub mod units;
 
 pub use color::Color;

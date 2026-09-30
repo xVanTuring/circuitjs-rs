@@ -232,6 +232,12 @@ The one **addition** with no Java counterpart is the **Arduino Uno**
   status, `2` — which is what firmware sees when the chip it wants is
   missing. `SPM` is a no-op, so a bootloader, or a sketch that writes its own
   flash, is the one thing this element cannot run.
+- **Boards talk to each other over serial.** With the transmitter on, D1
+  carries the real frames bit by bit (start bit, data LSB first, stop bit);
+  the bytes themselves travel on a byte-level line (`uart.rs`) keyed by the
+  node D1 sits on, and a board whose D0 is on that node — another Uno, or an
+  ESP32-C3's `Serial1` RX pad — receives them if its baud rate is within 5%.
+  Otherwise the receiver counts framing errors in its info panel.
 
 The second addition is the **16×2 I²C character LCD** (`elm/display.rs`), the
 module sold everywhere as "LCD 1602 I2C": a PCF8574 backpack in front of an

@@ -161,6 +161,10 @@ pub struct State {
     /// Where a board hands the cycle-stamped edges of its pins to the
     /// elements wired to them — see [`crate::pin_trace`].
     pub pin_traces: crate::pin_trace::PinTraces,
+
+    /// Where serial transmitters post their bytes for the receivers wired
+    /// to them — see [`crate::uart`].
+    pub uart: crate::uart::UartBus,
 }
 
 impl Default for State {
@@ -212,6 +216,7 @@ impl Default for State {
             stop_message: None,
             i2c: crate::i2c::I2cBus::default(),
             pin_traces: crate::pin_trace::PinTraces::default(),
+            uart: crate::uart::UartBus::default(),
         }
     }
 }
@@ -615,6 +620,7 @@ impl Simulator {
         // handed out again.
         self.st.pin_traces.clear();
         self.st.i2c.clear_joins();
+        self.st.uart.clear();
         self.post_count_map = HashMap::new();
 
         self.calculate_wire_closure();
@@ -1307,6 +1313,9 @@ impl Simulator {
             // The same for pin traces: watchers watch again in
             // `start_iteration`, boards publish in `step_finished`.
             self.st.pin_traces.begin_step();
+            // Serial bytes are kept for the step they were sent in and the
+            // next.
+            self.st.uart.begin_step();
 
             for i in 0..self.elms.len() {
                 let mut st = std::mem::take(&mut self.st);

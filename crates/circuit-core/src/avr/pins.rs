@@ -142,14 +142,18 @@ impl Avr {
 
     /// Does a store to `addr` possibly change what a pin presents?
     pub(super) fn is_pin_register(addr: usize) -> bool {
-        DATA_PORT.contains(&addr) || DATA_DDR.contains(&addr) || Self::is_compare_control(addr)
+        DATA_PORT.contains(&addr)
+            || DATA_DDR.contains(&addr)
+            || Self::is_compare_control(addr)
+            // The USART takes TxD and RxD over when it is switched on.
+            || addr == super::usart::UCSR0B
     }
 
     /// Log every port whose pins differ from what was last logged.
     pub(super) fn note_pins(&mut self) {
         let stamp = self.cycle_stamp();
-        for (port, ddr) in DATA_DDR.into_iter().enumerate() {
-            let now = (self.data[ddr], self.port_levels(port));
+        for port in 0..DATA_DDR.len() {
+            let now = (self.pin_ddr(port), self.port_levels(port));
             let last = self.pins.last[port];
             if now == last {
                 continue;

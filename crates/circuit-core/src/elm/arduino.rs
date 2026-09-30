@@ -32,7 +32,7 @@
 //! load, deep links, undo and clipboard all carry the sketch's machine code
 //! through the one existing file-format path.
 
-use crate::avr::{self, Avr, HexImage, DATA_DDR};
+use crate::avr::{self, Avr, HexImage};
 use crate::draw::{DisplayList, DrawCtx};
 use crate::elm::{Base, Elm, ElmKind, NodeRef, Point};
 use crate::models::ModelStore;
@@ -198,7 +198,7 @@ const DRIVE_IO: [(usize, u8); N_DRIVE - 1] = [
 fn board_drive(avr: &Avr, p: usize) -> PinDrive {
     let (port, bit) = DRIVE_IO[p];
     PinDrive::from_bits(
-        avr.read_data(DATA_DDR[port]) & (1 << bit) != 0,
+        avr.pin_ddr(port) & (1 << bit) != 0,
         avr.pin_level(port, bit),
     )
 }
@@ -236,6 +236,10 @@ pub struct ArduinoElm {
     /// What each I/O pin was doing when the core's pin log was last replayed,
     /// in drive order: where the next published trace starts.
     pin_drive: [PinDrive; N_DRIVE - 1],
+    /// Where this board has read the serial line on D0 up to
+    /// ([`crate::uart`]), and the frames it could not make out.
+    uart_cursor: u64,
+    framing_errors: u32,
 }
 
 impl ArduinoElm {
@@ -260,6 +264,8 @@ impl ArduinoElm {
             drive_curcount: [0.0; N_DRIVE],
             in_reset: false,
             pin_drive: [PinDrive::Released; N_DRIVE - 1],
+            uart_cursor: 0,
+            framing_errors: 0,
         };
         e.base.no_diagonal = true;
         e
@@ -344,7 +350,7 @@ impl ArduinoElm {
         let mut out = [(false, false); N_DRIVE];
         for i in 0..N_DRIVE - 1 {
             let (port, bit) = DRIVE_IO[i];
-            let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+            let ddr = self.avr.pin_ddr(port) & (1 << bit) != 0;
             let high = self.avr.pin_level(port, bit);
             out[i] = (high, ddr);
         }
@@ -635,7 +641,7 @@ impl Elm for ArduinoElm {
         for (i, &post) in board.drive_post.iter().enumerate() {
             let (v, r) = match DRIVE_IO.get(i) {
                 Some(&(port, bit)) => {
-                    let ddr = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+                    let ddr = self.avr.pin_ddr(port) & (1 << bit) != 0;
                     // `pin_level` folds in a timer/counter compare output, so a
                     // sketch's analogWrite() reaches the wire as a square wave.
                     let high = self.avr.pin_level(port, bit);
@@ -719,6 +725,19 @@ impl Elm for ArduinoElm {
         let scl = self.base.nodes[self.board.scl_post()];
         self.avr.set_twi_bus(st.i2c.snapshot(sda, scl));
 
+        // The serial line on D0 (RxD): bytes a transmitter wired to it
+        // posted since the last look, at this board's baud rate
+        // ([`crate::uart`]). They join whatever the console typed.
+        let baud = self.avr.usart_baud(F_CPU);
+        let rxd = st
+            .pin_traces
+            .canonical(self.base.nodes[self.board.drive_post[0]]);
+        let got = st.uart.receive(rxd, baud, &mut self.uart_cursor);
+        self.framing_errors += got.framing_errors;
+        if !got.bytes.is_empty() && self.avr.usart_receiving() {
+            self.avr.serial_write_in(&got.bytes);
+        }
+
         if self.firmware_loaded() && !held && self.cycles_per_step > 0 {
             self.run_core(st, devices);
         }
@@ -726,6 +745,14 @@ impl Elm for ArduinoElm {
         let traffic = self.avr.take_twi_traffic();
         if !traffic.is_empty() {
             st.i2c.deliver(sda, scl, &traffic);
+        }
+
+        // What went out on D1 (TxD), for the receivers wired to it.
+        let txd = st
+            .pin_traces
+            .canonical(self.base.nodes[self.board.drive_post[1]]);
+        for byte in self.avr.take_sent() {
+            st.uart.send(txd, byte, baud);
         }
 
         // Everything the pins did while the core ran, for whatever is wired
@@ -793,7 +820,7 @@ impl Elm for ArduinoElm {
         // Driven outputs get a marker at the board edge.
         for (&(port, bit), &post) in DRIVE_IO.iter().zip(b.drive_post.iter()) {
             let high = self.avr.pin_level(port, bit);
-            let driven = self.avr.read_data(DATA_DDR[port]) & (1 << bit) != 0;
+            let driven = self.avr.pin_ddr(port) & (1 << bit) != 0;
             if driven && high {
                 let g = self.pins[post];
                 d.set_color(&crate::color::Color::RED);
@@ -857,6 +884,12 @@ impl Elm for ArduinoElm {
         };
         arr[2] = format!("cycles: {}", self.avr.cycles);
         arr[3] = format!("PC {:#06x} SP {:#05x}", self.avr.pc, self.avr.sp());
+        if self.framing_errors > 0 {
+            arr[4] = format!(
+                "serial: {} bytes at the wrong baud rate",
+                self.framing_errors
+            );
+        }
     }
 }
 

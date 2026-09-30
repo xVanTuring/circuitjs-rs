@@ -1,0 +1,25 @@
+// Serial1 at 9600 baud on RX IO4, TX IO5: every line that arrives is
+// printed on the console (Serial, UART0) as "got <line>" and answered on
+// Serial1 as "ack <line>".
+String line;
+
+void setup() {
+  Serial.begin(115200);
+  Serial1.begin(9600, SERIAL_8N1, 4, 5);
+}
+
+void loop() {
+  while (Serial1.available()) {
+    char c = Serial1.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      Serial.print("got ");
+      Serial.println(line);
+      Serial1.print("ack ");
+      Serial1.println(line);
+      line = "";
+    } else {
+      line += c;
+    }
+  }
+}

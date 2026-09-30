@@ -655,6 +655,11 @@ impl Avr {
     /// output. A front-end uses this instead of reading `PORTx` so PWM shows
     /// up on the wire.
     pub fn pin_level(&self, port: usize, bit: u8) -> bool {
+        if (port, bit) == (2, 1) {
+            if let Some(level) = self.txd_level() {
+                return level;
+            }
+        }
         match self.timer_pin_level(port, bit) {
             Some(level) => level,
             None => self.read_data(DATA_PORT[port]) & (1 << bit) != 0,

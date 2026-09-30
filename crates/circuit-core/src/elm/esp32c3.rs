@@ -250,6 +250,10 @@ pub struct Esp32c3Elm {
     pin_drive: Vec<PinDrive>,
     /// The DevKitM-1's RGB LED on GPIO8 (unused on a board without one).
     pub rgb_led: Ws2812Chain,
+    /// Where each UART has read its RX line up to ([`crate::uart`]), and
+    /// the frames that came at a baud rate it does not understand.
+    uart_cursor: [u64; 2],
+    framing_errors: u32,
 }
 
 impl Esp32c3Elm {
@@ -277,6 +281,8 @@ impl Esp32c3Elm {
             in_reset: false,
             levels: 0,
             pin_drive: vec![PinDrive::Released; board.gpio_posts.len()],
+            uart_cursor: [0; 2],
+            framing_errors: 0,
             rgb_led: rgb_led(),
         };
         e.base.no_diagonal = true;
@@ -722,12 +728,39 @@ impl Elm for Esp32c3Elm {
         if let Some((sda, scl)) = bus_nodes {
             self.soc.set_i2c_bus(st.i2c.snapshot(sda, scl));
         }
+        // Serial lines ([`crate::uart`]): each UART hears the line its RX pad
+        // is wired to, and puts what it sent on the line its TX pad is on.
+        for n in 0..2 {
+            let (_, rx) = self.soc.uart_pads(n);
+            let Some(node) = rx.and_then(|p| self.pad_node(p)) else {
+                continue;
+            };
+            let node = st.pin_traces.canonical(node);
+            let baud = self.soc.uart_baud(n);
+            let got = st.uart.receive(node, baud, &mut self.uart_cursor[n]);
+            self.framing_errors += got.framing_errors;
+            if !got.bytes.is_empty() {
+                self.soc.line_in(n, &got.bytes);
+            }
+        }
         if self.firmware_loaded() && !held && self.ticks_per_step > 0 {
             self.run_chip(st, devices);
         }
         let traffic = self.soc.take_i2c_traffic();
         if let Some((sda, scl)) = bus_nodes {
             st.i2c.deliver(sda, scl, &traffic);
+        }
+        for n in 0..2 {
+            let sent = self.soc.take_line_out(n);
+            let (tx, _) = self.soc.uart_pads(n);
+            let Some(node) = tx.and_then(|p| self.pad_node(p)) else {
+                continue;
+            };
+            let node = st.pin_traces.canonical(node);
+            let baud = self.soc.uart_baud(n);
+            for byte in sent {
+                st.uart.send(node, byte, baud);
+            }
         }
         let to = self.soc.bus.now;
         self.publish_pin_traces(st, from, to);

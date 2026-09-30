@@ -1,0 +1,10 @@
+// Sends "ping N" on its serial port (D1) every 50 ms at 9600 baud.
+unsigned int n = 0;
+
+void setup() { Serial.begin(9600); }
+
+void loop() {
+  Serial.print("ping ");
+  Serial.println(n++);
+  delay(50);
+}

@@ -162,6 +162,13 @@ port with no Java source to follow. It is split in two on purpose:
   enable strobe, `shiftOut` into a 74HC595, a servo's pulse width. Keyed by node,
   like the bus, so wiring decides who hears what, and cleared on analysis,
   because node numbers are handed out again.
+- **`uart.rs` is the serial line between boards.** A board posts each byte it
+  finishes sending, with its baud rate, on the node its TX pin sits on; a
+  board reads the node its RX pin sits on through its own cursor and keeps
+  the bytes sent at a baud rate within 5% of its own. Element order does not
+  matter: a byte posted after the receiver ran this step is picked up next
+  step. The AVR also draws the frames on D1 through its pin log, so what the
+  line carries is visible, but reception never decodes voltages.
 
   The hard part is that element order is arbitrary: `step_finished` runs down
   the list, so a reader can be a step behind one producer and two behind

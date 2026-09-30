@@ -236,6 +236,9 @@ pub struct SocBus {
     /// Bytes UART0 has sent — the console — until the host collects them.
     /// Kept here rather than in the UART so a reset does not lose them.
     console: Vec<u8>,
+    /// Bytes each UART has finished sending, for the board to put on the
+    /// line its TX pad is wired to ([`crate::uart`]).
+    line_out: [Vec<u8>; 2],
     /// Ticks since power-on.
     pub now: u64,
 }
@@ -244,6 +247,9 @@ pub struct SocBus {
 /// radio and ADC noise; this one is a fixed xorshift sequence so a run
 /// replays exactly.
 const RNG_SEED: u32 = 0x2545_F491;
+
+/// How many bytes a UART's line output keeps for a host not collecting it.
+const LINE_OUT_CAPACITY: usize = 16 * 1024;
 
 fn le_get(mem: &[u8], off: usize, width: Width) -> u32 {
     let mut v = 0u32;
@@ -313,6 +319,7 @@ impl SocBus {
             fallback: BTreeMap::new(),
             unmodelled: BTreeMap::new(),
             console: Vec::new(),
+            line_out: [Vec::new(), Vec::new()],
             now: 0,
         }
     }
@@ -387,6 +394,18 @@ impl SocBus {
         // ESP-IDF writes its console output to both, so only one is kept.
         let uart = self.uart[0].take_sent();
         let usb = self.usj.take_sent();
+        // Whatever the console shows, UART0's bytes also go out on its TX
+        // pad, and UART1's only there.
+        for (n, sent) in [uart.clone(), self.uart[1].take_sent()]
+            .into_iter()
+            .enumerate()
+        {
+            let line = &mut self.line_out[n];
+            if line.len() + sent.len() > LINE_OUT_CAPACITY {
+                line.clear();
+            }
+            line.extend(sent);
+        }
         self.console.extend(if self.usj.cdc() { usb } else { uart });
         self.sync_interrupts();
         self.reschedule();
@@ -806,6 +825,7 @@ impl Esp32c3 {
         // panic too) leaves the UART sending them; for a whole-system reset
         // this model lets them out as well rather than cut a last line short.
         self.bus.console = old.console;
+        self.bus.line_out = old.line_out;
         let queued = old.uart[0].drain();
         if retain_rtc {
             // USB Serial/JTAG stays connected through a reset of the chip:
@@ -965,6 +985,29 @@ impl Esp32c3 {
         } else {
             self.bus.uart[0].receive(bytes, now);
         }
+        self.bus.service();
+    }
+
+    /// UART `n`'s TX and RX pads, where it has them ([`Gpio::uart_pads`]).
+    pub fn uart_pads(&self, n: usize) -> (Option<usize>, Option<usize>) {
+        self.bus.gpio.uart_pads(n)
+    }
+
+    /// UART `n`'s baud rate.
+    pub fn uart_baud(&self, n: usize) -> f64 {
+        self.bus.uart[n].baud()
+    }
+
+    /// The bytes UART `n` has finished sending since the last call.
+    pub fn take_line_out(&mut self, n: usize) -> Vec<u8> {
+        self.bus.service();
+        std::mem::take(&mut self.bus.line_out[n])
+    }
+
+    /// Bytes arriving on UART `n`'s RX line, one frame apart from now.
+    pub fn line_in(&mut self, n: usize, bytes: &[u8]) {
+        let now = self.bus.now;
+        self.bus.uart[n].receive(bytes, now);
         self.bus.service();
     }
 

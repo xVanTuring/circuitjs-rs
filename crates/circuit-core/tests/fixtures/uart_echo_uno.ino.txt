@@ -1,0 +1,19 @@
+// Reads lines arriving on its serial port (D0) at 9600 baud and prints each
+// back as "got <line>".
+String line;
+
+void setup() { Serial.begin(9600); }
+
+void loop() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      Serial.print("got ");
+      Serial.println(line);
+      line = "";
+    } else {
+      line += c;
+    }
+  }
+}

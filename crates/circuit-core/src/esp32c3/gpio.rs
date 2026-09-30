@@ -69,6 +69,9 @@ pub const SIG_GPIO_OUT: u32 = 128;
 /// `U0TXD_OUT_IDX`, `U1TXD_OUT_IDX`.
 const SIG_U0TXD: u32 = 6;
 const SIG_U1TXD: u32 = 9;
+/// `U0RXD_IN_IDX`, `U1RXD_IN_IDX`.
+const SIG_U0RXD: u32 = 6;
+const SIG_U1RXD: u32 = 9;
 /// `LEDC_LS_SIG_OUT0_IDX`..`LEDC_LS_SIG_OUT5_IDX`.
 const SIG_LEDC: std::ops::RangeInclusive<u32> = 45..=50;
 /// `RMT_SIG_OUT0_IDX`, `RMT_SIG_OUT1_IDX`.
@@ -256,6 +259,29 @@ impl Gpio {
         (0..PADS).find(|&n| {
             self.out_sel[n] & 0xFF == signal && (self.pads[n] >> MCU_SEL_SHIFT) & 7 == PIN_FUNC_GPIO
         })
+    }
+
+    /// The pad input signal `sig` is routed from through the matrix, if any.
+    fn pad_for_input(&self, sig: u32) -> Option<usize> {
+        let cfg = *self.in_sel.get(sig as usize)?;
+        let pad = (cfg & 0x1F) as usize;
+        (cfg & IN_SEL_MATRIX != 0 && pad < PADS).then_some(pad)
+    }
+
+    /// UART `n`'s TX and RX pads: where the matrix routes U`n`TXD and
+    /// U`n`RXD, or, for UART0, its IO MUX pins GPIO21 and GPIO20 while they
+    /// are in their UART function (function 0, as out of reset).
+    pub fn uart_pads(&self, n: usize) -> (Option<usize>, Option<usize>) {
+        let (tx_sig, rx_sig) = if n == 0 {
+            (SIG_U0TXD, SIG_U0RXD)
+        } else {
+            (SIG_U1TXD, SIG_U1RXD)
+        };
+        let io_mux =
+            |pad: usize| (n == 0 && (self.pads[pad] >> MCU_SEL_SHIFT) & 7 == 0).then_some(pad);
+        let tx = self.pad_for_signal(tx_sig).or_else(|| io_mux(21));
+        let rx = self.pad_for_input(rx_sig).or_else(|| io_mux(20));
+        (tx, rx)
     }
 
     /// A peripheral's output signal `signal` changed to `level` at `tick`.
@@ -618,6 +644,20 @@ mod tests {
         assert_eq!(g.drive(7), PadDrive::High, "CS idles high");
         g.set_signal(SIG_FSPICLK, true, 10);
         assert_eq!(g.drive(4), PadDrive::High);
+    }
+
+    #[test]
+    fn the_uart_pads_follow_the_matrix_or_sit_on_their_io_mux_pins() {
+        let mut g = Gpio::default();
+        // Out of reset UART0 is on its IO MUX pins: TX on GPIO21, RX on 20.
+        assert_eq!(g.uart_pads(0), (Some(21), Some(20)));
+        assert_eq!(g.uart_pads(1), (None, None));
+        // Serial1.begin(9600, SERIAL_8N1, 4, 5): RX through the matrix from
+        // pad 4, U1TXD out on pad 5.
+        g.write_gpio(FUNC0_IN_SEL_CFG + 4 * 9, 4 | IN_SEL_MATRIX, 0);
+        output(&mut g, 5);
+        g.write_gpio(FUNC0_OUT_SEL_CFG + 4 * 5, 9, 0);
+        assert_eq!(g.uart_pads(1), (Some(5), Some(4)));
     }
 
     #[test]

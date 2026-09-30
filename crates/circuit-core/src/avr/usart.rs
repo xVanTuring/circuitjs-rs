@@ -54,8 +54,15 @@ pub(super) struct UsartState {
     frame_cycles: u64,
     /// Bytes the sketch has printed, waiting for the host.
     out: Vec<u8>,
+    /// The same bytes, waiting for the board to put them on its TX line
+    /// ([`crate::uart`]).
+    sent: Vec<u8>,
     /// Bytes the host has fed in, waiting for the sketch to read.
     pub(super) rx: Vec<u8>,
+    /// TxD is low: a start bit or a 0 data bit is on the wire.
+    txd_low: bool,
+    /// The frame's level changes still to come on TxD: (cycle, low).
+    txd_edges: std::collections::VecDeque<(u64, bool)>,
 }
 
 impl Avr {
@@ -112,7 +119,101 @@ impl Avr {
             self.usart.frame_cycles = self.usart_frame_cycles();
             self.usart.tx_shift = Some((b, self.cycles + self.usart.frame_cycles));
             self.data[UCSR0A] |= UDRE0; // the register is free again
+            self.lay_out_frame(b);
         }
+    }
+
+    /// Schedule the frame's bits on TxD: a start bit, the data bits least
+    /// significant first, the parity bit if one is set, and the stop bits,
+    /// one bit period each from now.
+    fn lay_out_frame(&mut self, byte: u8) {
+        let c = self.read_data(UCSR0C);
+        let data_bits = u32::from(self.usart_frame_bits())
+            - 2
+            - u32::from(c & UPM_MASK != 0)
+            - u32::from(c & USBS0 != 0);
+        let mut levels = vec![false];
+        for i in 0..data_bits.min(8) {
+            levels.push(byte >> i & 1 != 0);
+        }
+        if c & UPM_MASK != 0 {
+            // UPM0 set is odd parity.
+            let ones = (byte & ((1u16 << data_bits.min(8)) - 1) as u8).count_ones();
+            levels.push((ones % 2 == 1) ^ (c & (1 << 4) != 0));
+        }
+        levels.push(true);
+        let bit = self.usart.frame_cycles / u64::from(self.usart_frame_bits());
+        let start = self.cycles;
+        let mut high = !self.usart.txd_low;
+        for (i, &level) in levels.iter().enumerate() {
+            if level != high {
+                self.usart
+                    .txd_edges
+                    .push_back((start + i as u64 * bit, !level));
+                high = level;
+            }
+        }
+        self.update_txd();
+    }
+
+    /// Move TxD along its scheduled edges up to now.
+    fn update_txd(&mut self) {
+        let mut changed = false;
+        while let Some(&(at, low)) = self.usart.txd_edges.front() {
+            if at > self.cycles {
+                break;
+            }
+            self.usart.txd_low = low;
+            self.usart.txd_edges.pop_front();
+            changed = true;
+        }
+        if changed {
+            self.note_pins();
+        }
+    }
+
+    /// TxD's level while the transmitter drives it: high when idle.
+    pub(super) fn txd_level(&self) -> Option<bool> {
+        (self.read_data(UCSR0B) & TXEN0 != 0).then_some(!self.usart.txd_low)
+    }
+
+    /// The direction bits of `port` as the pins see them: the transmitter
+    /// makes TxD (PD1) an output and the receiver makes RxD (PD0) an input,
+    /// whatever `DDRD` says (datasheet 20.6.1 and 20.7).
+    pub fn pin_ddr(&self, port: usize) -> u8 {
+        let mut ddr = self.read_data(DATA_DDR[port]);
+        if port == 2 {
+            let b = self.read_data(UCSR0B);
+            if b & TXEN0 != 0 {
+                ddr |= 1 << 1;
+            }
+            if b & RXEN0 != 0 {
+                ddr &= !1;
+            }
+        }
+        ddr
+    }
+
+    /// The bytes finished on the wire since the last call, for a board to
+    /// post on its TX line.
+    pub fn take_sent(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.usart.sent)
+    }
+
+    /// Bits a second at the current `UBRR0`/`U2X0` on an `f_cpu` clock.
+    pub fn usart_baud(&self, f_cpu: u64) -> f64 {
+        let ubrr = u64::from(self.read_data(UBRR0L)) | (u64::from(self.read_data(UBRR0H)) << 8);
+        let div = if self.read_data(UCSR0A) & U2X0 != 0 {
+            8
+        } else {
+            16
+        };
+        f_cpu as f64 / (div * (ubrr + 1)) as f64
+    }
+
+    /// Whether the receiver is on.
+    pub fn usart_receiving(&self) -> bool {
+        self.read_data(UCSR0B) & RXEN0 != 0
     }
 
     /// Cycles on the wire for one frame: ten for the Arduino core's 8N1
@@ -166,12 +267,17 @@ impl Avr {
     pub(super) fn reset_usart(&mut self) {
         self.usart.tx_reg = None;
         self.usart.tx_shift = None;
+        self.usart.txd_edges.clear();
+        self.usart.txd_low = false;
         self.data[UCSR0A] = UDRE0 | if self.usart.rx.is_empty() { 0 } else { RXC0 };
     }
 
     /// Finish a serial frame whose ten bit times have elapsed, hand the byte
     /// to the host, and move the next byte into the shift register.
     pub(super) fn tick_usart(&mut self) {
+        if !self.usart.txd_edges.is_empty() {
+            self.update_txd();
+        }
         let Some((byte, done)) = self.usart.tx_shift else {
             return;
         };
@@ -184,6 +290,9 @@ impl Avr {
             self.usart.out.drain(..USART_OUT_CAPACITY / 2);
         }
         self.usart.out.push(byte);
+        if self.usart.sent.len() < USART_OUT_CAPACITY {
+            self.usart.sent.push(byte);
+        }
         self.usart.tx_shift = None;
         self.shift_if_idle();
         if self.usart.tx_shift.is_none() {
@@ -372,5 +481,72 @@ mod tests {
         );
         assert_eq!(avr.read_data(UCSR0A) & UDRE0, UDRE0, "UDRE0 is read-only");
         assert_eq!(avr.read_data(UCSR0A) & U2X0, U2X0, "U2X0 survives");
+    }
+
+    /// PD1's level changes in the pin log, as (cycle, high).
+    fn txd_edges(avr: &Avr) -> Vec<(u64, bool)> {
+        let mut last = None;
+        let mut out = Vec::new();
+        for c in avr.pin_changes().iter().filter(|c| c.port == 2) {
+            let high = c.level & 2 != 0;
+            if last != Some(high) {
+                out.push((c.cycle, high));
+                last = Some(high);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_transmitter_takes_over_txd_and_idles_it_high() {
+        let mut avr = nops();
+        assert!(!avr.pin_level(2, 1));
+        begin_serial(&mut avr);
+        // Datasheet 20.6: "the Transmitter will override normal port
+        // operation for the TxD pin" and the receiver makes RxD an input.
+        assert_eq!(avr.pin_ddr(2) & 3, 2);
+        assert!(avr.pin_level(2, 1), "the idle line is high");
+    }
+
+    #[test]
+    fn a_frame_goes_out_on_txd_bit_by_bit() {
+        let mut avr = nops();
+        begin_serial(&mut avr);
+        avr.run(1);
+        avr.take_pin_changes();
+        let c0 = avr.cycle_stamp();
+        avr.write_data(UDR0, b'A');
+        avr.run(16_720);
+        // 'A' is 0x41: start 0, then bits 0..7 LSB first 1,0,0,0,0,0,1,0,
+        // then stop 1; 1672 cycles a bit. An edge lands within an
+        // instruction (a NOP here, one cycle) of its bit boundary.
+        let b = 1672;
+        let want = [
+            (c0, false),
+            (c0 + b, true),
+            (c0 + 2 * b, false),
+            (c0 + 7 * b, true),
+            (c0 + 8 * b, false),
+            (c0 + 9 * b, true),
+        ];
+        let got = txd_edges(&avr);
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for ((gc, gh), (wc, wh)) in got.iter().zip(want) {
+            assert_eq!(*gh, wh);
+            assert!(
+                (wc..=wc + 1).contains(gc),
+                "edge at {gc}, bit boundary {wc}"
+            );
+        }
+        assert_eq!(avr.take_sent(), b"A");
+        assert_eq!(avr.serial_output(), b"A", "the console still sees it");
+    }
+
+    #[test]
+    fn the_baud_rate_follows_ubrr_and_u2x() {
+        let mut avr = nops();
+        begin_serial(&mut avr);
+        // 16 MHz / (8 × 209) = 9569 baud: the Uno's "9600".
+        assert!((avr.usart_baud(16_000_000) - 9569.4).abs() < 0.1);
     }
 }
