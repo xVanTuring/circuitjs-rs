@@ -24,6 +24,7 @@
 //! | [`rv32`] | a 32-bit RISC-V hart (RV32IMC + Zicsr, machine mode) for the ESP32-C3 |
 //! | [`esp32c3`] | the ESP32-C3 chip: memory map, flash and MMU, ROM functions, peripherals |
 //! | [`armv6m`] | an ARMv6-M (Cortex-M0+) core: Thumb, NVIC, SysTick, exceptions |
+//! | [`rp2040`] | the RP2040 chip of the Raspberry Pi Pico: UF2, ROM, peripherals |
 //! | [`sim`] | node analysis, matrix stamping, the time-stepping loop |
 //! | [`parse`] | the CircuitJS1 text format (`.txt` save files, `cct=` URLs) |
 //! | [`models`] | named diode/transistor/logic/subcircuit model registries |
@@ -51,6 +52,7 @@ pub mod parse;
 pub mod pin_device;
 pub mod pin_trace;
 pub mod rng;
+pub mod rp2040;
 pub mod rv32;
 pub mod scope;
 pub mod sim;

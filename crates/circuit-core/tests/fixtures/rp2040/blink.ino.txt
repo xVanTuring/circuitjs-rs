@@ -1,0 +1,14 @@
+// Blink the on-board LED (GP25) and GP15 together, 100 ms on, 100 ms off.
+void setup() {
+  pinMode(LED_BUILTIN, OUTPUT);
+  pinMode(15, OUTPUT);
+}
+
+void loop() {
+  digitalWrite(LED_BUILTIN, HIGH);
+  digitalWrite(15, HIGH);
+  delay(100);
+  digitalWrite(LED_BUILTIN, LOW);
+  digitalWrite(15, LOW);
+  delay(100);
+}
