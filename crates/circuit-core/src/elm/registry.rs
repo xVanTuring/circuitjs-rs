@@ -57,6 +57,7 @@ pub fn create_ce(
     try_family!(crate::elm::servo::create_ce);
     try_family!(crate::elm::stepper::create_ce);
     try_family!(crate::elm::sensors::create_ce);
+    try_family!(crate::elm::oled::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -133,6 +134,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::servo::construct_element);
     try_family!(crate::elm::stepper::construct_element);
     try_family!(crate::elm::sensors::construct_element);
+    try_family!(crate::elm::oled::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -205,6 +207,7 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::servo::is_ported(tint)
         || crate::elm::stepper::is_ported(tint)
         || crate::elm::sensors::is_ported(tint)
+        || crate::elm::oled::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
@@ -246,6 +249,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::servo::kind_for_type(tint))
         .or_else(|| crate::elm::stepper::kind_for_type(tint))
         .or_else(|| crate::elm::sensors::kind_for_type(tint))
+        .or_else(|| crate::elm::oled::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {

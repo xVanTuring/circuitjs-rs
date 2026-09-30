@@ -115,6 +115,7 @@ const MENU_CLASSES: &[&str] = &[
     "SevenSegElm",
     "SipoShiftElm",
     "SparkGapElm",
+    "Ssd1306Elm",
     "SquareRailElm",
     "SRAMElm",
     "Switch2Elm",
@@ -157,6 +158,7 @@ const PORT_ONLY: &[&str] = &[
     "LedBarGraphElm",
     "RgbLedElm",
     "ServoElm",
+    "Ssd1306Elm",
     "StepperMotorElm",
 ];
 

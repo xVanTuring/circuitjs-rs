@@ -308,7 +308,14 @@ I²C byte into a port state and latches nibbles on E's falling edge, and the
 element that owns both and draws the glass. The 16×2 and 20×4 modules are one
 element parameterised by an `LcdPanel` (columns, lines, dump type, kind): they
 differ only in glass, and the controller maps a four-line panel onto its two
-40-character lines itself.
+40-character lines itself. `elm/oled.rs` is the second slave, an SSD1306
+OLED module, built the same way: a controller struct fed the bus events,
+GDDRAM, and a glass drawn as runs of lit pixels.
+
+A display's memory is what tests want to check a sketch against, and `dyn
+Elm` cannot be downcast, so `Elm::display_memory` hands it out as bytes (the
+OLED's GDDRAM followed by the panel as shown); elements that are not display
+modules keep the default `None`.
 
 `elm/leds.rs` holds parts that put several LED junctions in one package (the
 RGB LED, the LED bar graph). They reuse `semiconductor::Diode` per channel, as

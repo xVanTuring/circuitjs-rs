@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`) and a DS18B20 1-Wire temperature sensor (`234`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a DS18B20 1-Wire temperature sensor (`234`) and an SSD1306 I²C OLED module (`235`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -262,6 +262,14 @@ transaction-level I²C bus (`i2c.rs`) rather than over SDA and SCL:
   The controller still has two 40-character lines; the panel's lines three and
   four are their far halves, which is why `setCursor(0, 2)` is address 0x14
   and why text running off line one carries on in line three.
+- **An SSD1306 OLED module** (`elm/oled.rs`, `235`) sits on the same bus at
+  0x3C or 0x3D, 128×64 or 128×32 as its edit dialog says. It takes the
+  control byte (Co and D/C#), the command set Adafruit_SSD1306 uses (charge
+  pump, horizontal/vertical/page addressing with column and page windows,
+  display on/off, contrast, invert, entire display on, segment remap, COM
+  scan direction, start line, offset, multiplex) and draws GDDRAM on the
+  glass, two units a pixel. The Adafruit library draws into it unchanged;
+  scrolling and the COM pin wiring are not modelled.
 
 Two LED parts sit beside it for the same line of sketches (`elm/leds.rs`): an
 **RGB LED** (`220`, legs R/COM/G/B, common cathode or common anode) and a
@@ -383,6 +391,7 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver, the on-board RGB LED |
 | `crates/circuit-core/examples/esp32c3_run.rs` | runs a flash image headless and reports where it stopped and which registers it wanted |
 | `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
+| `crates/circuit-core/src/elm/oled.rs` | the SSD1306 OLED module on the bus: controller, GDDRAM and glass |
 | `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |
 | `crates/circuit-core/src/i2c.rs` | the transaction-level I²C bus two wired elements talk over |
 | `crates/circuit-core/src/parse.rs` | the CircuitJS1 text format |
