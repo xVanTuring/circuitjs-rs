@@ -440,6 +440,11 @@ const PART9: Record<string, CircuitZh> = {
     name: '旋转编码器',
     desc: 'KY-040 旋转编码器的 CLK、DT、SW 接 D2、D3、D4。点旋钮右半边顺时针转一格、左半边逆时针转一格，位置打印到串口面板；点中间是按下旋钮，位置清零。',
   },
+  'arduino-serial-link.txt': {
+    en: 'Two Unos over Serial',
+    name: '两块 Uno 串口通信',
+    desc: '左边的 Uno 每 250 ms 从 TX（D1）以 9600 波特发出下一个数字 0～5，经标签 LINK 接到右边 Uno 的 RX（D0）；右边的 Uno 收到数字就点亮对应的那颗 LED（从上往下数），并在自己的串口面板打印 “LED 数字”。',
+  },
 };
 
 // ---- ESP32 单片机 ----

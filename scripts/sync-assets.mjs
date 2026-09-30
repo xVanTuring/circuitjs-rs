@@ -87,6 +87,7 @@ const EXAMPLE_SETS = [
       ['neopixel-rainbow', 'WS2812 Rainbow'],
       ['keypad-serial', 'Keypad to Serial'],
       ['encoder-serial', 'Rotary Encoder'],
+      ['serial-link', 'Two Unos over Serial'],
     ],
   },
   {

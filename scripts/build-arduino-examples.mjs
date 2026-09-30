@@ -48,7 +48,17 @@ const SKETCHES = [
   'neopixel-rainbow',
   'keypad-serial',
   'encoder-serial',
+  'serial-link',
 ];
+
+/**
+ * A second sketch for a board with a second Uno: its firmware goes into the
+ * second Uno line with "-". It is compiled with its example but is not an
+ * example of its own.
+ */
+const COMPANIONS = {
+  'serial-link': 'serial-link-rx',
+};
 
 /**
  * The board a sketch runs in, when it is not the shared `board.txt`. A sketch
@@ -61,6 +71,7 @@ const BOARDS = {
   'neopixel-rainbow': 'board-neopixel.txt',
   'keypad-serial': 'board-keypad.txt',
   'encoder-serial': 'board-encoder.txt',
+  'serial-link': 'board-serial-link.txt',
 };
 
 /** The FQBN the examples are built for; the element emulates this board. */
@@ -161,18 +172,25 @@ function compile(cli, name, outDir) {
   return { hex: fs.readFileSync(hex, 'utf8') };
 }
 
-/** The board template with the firmware spliced into the Uno element's line. */
-function circuit(name, image) {
+/**
+ * The board template with each firmware image spliced into an Uno element's
+ * line, in order: the example's own first, then its companion's.
+ */
+function circuit(name, images) {
   const boardName = BOARDS[name] ?? 'board.txt';
   const board = fs.readFileSync(path.join(assets, boardName), 'utf8');
   const lines = board.split('\n');
-  const uno = lines.findIndex((l) => l.startsWith('217 '));
-  if (uno < 0) fail(`${boardName} has no Arduino Uno element line (one starting with "217 ")`);
-  const fields = lines[uno].split(' ');
-  if (fields.at(-1) !== '-') fail(`${boardName}'s Uno line should end with "-" where the firmware goes`);
-  fields[fields.length - 1] = base64(image);
-  lines[uno] = fields.join(' ');
-  return { text: lines.join('\n'), hex: image.length };
+  const unos = lines.flatMap((l, i) => (l.startsWith('217 ') ? [i] : []));
+  if (unos.length !== images.length) {
+    fail(`${boardName} has ${unos.length} Arduino Uno element line(s) (starting with "217 "); ${name} needs ${images.length}`);
+  }
+  for (const [uno, image] of unos.map((u, i) => [u, images[i]])) {
+    const fields = lines[uno].split(' ');
+    if (fields.at(-1) !== '-') fail(`${boardName}'s Uno lines should end with "-" where the firmware goes`);
+    fields[fields.length - 1] = base64(image);
+    lines[uno] = fields.join(' ');
+  }
+  return { text: lines.join('\n') };
 }
 
 function main() {
@@ -184,7 +202,9 @@ function main() {
     for (const name of SKETCHES) {
       const built = compile(cli, name, outDir);
       const parsed = parseIntelHex(built.hex);
-      const { text } = circuit(name, parsed.image);
+      const images = [parsed.image];
+      if (COMPANIONS[name]) images.push(parseIntelHex(compile(cli, COMPANIONS[name], outDir).hex).image);
+      const { text } = circuit(name, images);
       const target = path.join(assets, `${name}.txt`);
       const exists = fs.existsSync(target);
       if (check) {

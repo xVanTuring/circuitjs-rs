@@ -28,6 +28,7 @@ const SERIAL_LCD: &str = include_str!("../../../assets/arduino/serial-lcd.txt");
 const NEOPIXEL_RAINBOW: &str = include_str!("../../../assets/arduino/neopixel-rainbow.txt");
 const KEYPAD_SERIAL: &str = include_str!("../../../assets/arduino/keypad-serial.txt");
 const ENCODER_SERIAL: &str = include_str!("../../../assets/arduino/encoder-serial.txt");
+const SERIAL_LINK: &str = include_str!("../../../assets/arduino/serial-link.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -407,4 +408,42 @@ fn the_encoder_example_counts_clicks_and_a_push_resets_it() {
         serial_out(&mut c, uno),
         "Position: 1\r\nPosition: 2\r\nPosition: 1\r\nReset to 0\r\nPosition: -1\r\n"
     );
+}
+
+/// The LEDs lit on the receiving board, one sample every 50 steps (25 ms),
+/// with repeats folded: the digits it has been sent, in order.
+fn digits_shown(c: &mut Circuit, steps: u32) -> Vec<Option<usize>> {
+    let mut seen: Vec<Option<usize>> = Vec::new();
+    for _ in 0..steps / 50 {
+        c.run(50);
+        let now = one_lit(c);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    seen
+}
+
+#[test]
+fn the_serial_link_example_lights_the_digit_the_other_board_sent() {
+    let mut c = Circuit::from_text(SERIAL_LINK);
+    assert_wiring_is_clean(&c);
+    let unos = c.elms(ElmKind::ArduinoUno);
+    // 8000 cycles a step is half a millisecond: a digit every 500 steps, the
+    // first one lit within the first sample. Two boards in a debug build
+    // are slow, so three digits have to do.
+    let seen = digits_shown(&mut c, 1100);
+    c.assert_clean();
+    assert_eq!(seen, [Some(0), Some(1), Some(2)]);
+    assert_eq!(serial_out(&mut c, unos[0]), "012");
+    assert_eq!(serial_out(&mut c, unos[1]), "LED 0\r\nLED 1\r\nLED 2\r\n");
+}
+
+#[test]
+fn the_serial_link_example_shows_nothing_without_the_link() {
+    // Without the receiver's LINK label its D0 is on no one's line.
+    let text = SERIAL_LINK.replace("207 160 16 144 16 0 LINK\n", "");
+    assert_ne!(text, SERIAL_LINK);
+    let mut c = Circuit::from_text(&text);
+    assert_eq!(digits_shown(&mut c, 800), [None]);
 }
