@@ -49,7 +49,9 @@ fn serial_lines(c: &mut Circuit, lines: usize, limit: u32) -> Vec<String> {
     let mut text = String::new();
     for _ in 0..limit {
         c.run(1);
-        let out = c.sim.elms[b].take_serial().expect("the board has a console");
+        let out = c.sim.elms[b]
+            .take_serial()
+            .expect("the board has a console");
         text.push_str(&String::from_utf8(out).unwrap());
         if text.matches("\r\n").count() >= lines {
             break;

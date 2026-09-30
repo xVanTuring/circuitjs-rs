@@ -158,13 +158,8 @@ impl DisplayList {
     }
 
     pub fn draw_line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) {
-        self.ops.extend_from_slice(&[
-            op::LINE,
-            x1 as f64,
-            y1 as f64,
-            x2 as f64,
-            y2 as f64,
-        ]);
+        self.ops
+            .extend_from_slice(&[op::LINE, x1 as f64, y1 as f64, x2 as f64, y2 as f64]);
     }
 
     pub fn draw_rect(&mut self, x: i32, y: i32, w: i32, h: i32) {
@@ -202,8 +197,7 @@ impl DisplayList {
     }
 
     pub fn arc(&mut self, cx: f64, cy: f64, r: f64, a0: f64, a1: f64) {
-        self.ops
-            .extend_from_slice(&[op::ARC, cx, cy, r, a0, a1]);
+        self.ops.extend_from_slice(&[op::ARC, cx, cy, r, a0, a1]);
     }
 
     pub fn draw_string(&mut self, s: &str, x: i32, y: i32) {
@@ -253,7 +247,15 @@ impl DisplayList {
         self.ops.extend_from_slice(&[op::LINE_DASH, a, b]);
     }
 
-    pub fn set_stroke_gradient(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, c0: &Color, c1: &Color) {
+    pub fn set_stroke_gradient(
+        &mut self,
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+        c0: &Color,
+        c1: &Color,
+    ) {
         self.ops.extend_from_slice(&[
             op::GRADIENT,
             x0,
@@ -385,9 +387,7 @@ pub struct DrawCtx<'a> {
 impl DrawCtx<'_> {
     /// Reproduces `CircuitElm.needsHighlight()`.
     pub fn needs_highlight(&self, selected: bool) -> bool {
-        self.mouse_elm == Some(self.my_index)
-            || selected
-            || self.plot_y_elm == Some(self.my_index)
+        self.mouse_elm == Some(self.my_index) || selected || self.plot_y_elm == Some(self.my_index)
     }
 
     /// Reproduces `CircuitElm.getVoltageColor`.
@@ -399,7 +399,8 @@ impl DrawCtx<'_> {
             return self.s.white_color.clone();
         }
         let n = self.s.color_scale.len() as f64;
-        let mut c = ((volts + self.s.voltage_range) * (n - 1.0) / (self.s.voltage_range * 2.0)) as i32;
+        let mut c =
+            ((volts + self.s.voltage_range) * (n - 1.0) / (self.s.voltage_range * 2.0)) as i32;
         if c < 0 {
             c = 0;
         }

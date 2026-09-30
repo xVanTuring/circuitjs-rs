@@ -70,7 +70,10 @@ fn count_types(text: &str) -> BTreeMap<String, (usize, usize)> {
         };
         let first = typ.chars().next().unwrap();
         // Directives and model definitions are not elements.
-        if matches!(first, 'o' | 'h' | '$' | '!' | '%' | '?' | 'B' | '.' | '3' | '&') {
+        if matches!(
+            first,
+            'o' | 'h' | '$' | '!' | '%' | '?' | 'B' | '.' | '3' | '&'
+        ) {
             continue;
         }
         let tint: i32 = if first.is_ascii_digit() {
@@ -260,12 +263,7 @@ fn corpus_simulates_without_panicking_or_producing_nan() {
                     }
                     None => {
                         clean += 1;
-                        if sim
-                            .st
-                            .node_voltages
-                            .iter()
-                            .any(|v| v.abs() > 1e-9)
-                        {
+                        if sim.st.node_voltages.iter().any(|v| v.abs() > 1e-9) {
                             energised += 1;
                         }
                     }
@@ -278,8 +276,14 @@ fn corpus_simulates_without_panicking_or_producing_nan() {
     let total = files.len();
     eprintln!("simulation smoke test over {total} circuits:");
     eprintln!("  ran clean                        : {clean}");
-    eprintln!("  stopped (benign, see list below) : {}", total - clean - parse_failed.len() - panicked.len() - non_finite.len());
-    eprintln!("  no elements recognised           : {}", parse_failed.len());
+    eprintln!(
+        "  stopped (benign, see list below) : {}",
+        total - clean - parse_failed.len() - panicked.len() - non_finite.len()
+    );
+    eprintln!(
+        "  no elements recognised           : {}",
+        parse_failed.len()
+    );
     eprintln!("  panicked                         : {}", panicked.len());
     eprintln!("  NaN/Inf or unknown stop message  : {}", non_finite.len());
     eprintln!("  of the clean runs, {energised} ended with a live node voltage");

@@ -60,10 +60,7 @@ w 48 48 0 48 0
     let mut sim = build(text);
     sim.run_circuit(10);
     let vm = volts_at(&sim, 48, 32);
-    assert!(
-        (vm - 5.0).abs() < 5e-3,
-        "midpoint should be 5 V, got {vm}"
-    );
+    assert!((vm - 5.0).abs() < 5e-3, "midpoint should be 5 V, got {vm}");
     // The top rail must still be at the source voltage.
     assert!((volts_at(&sim, 0, 0) - 10.0).abs() < 5e-3);
 }
@@ -133,8 +130,7 @@ w 48 64 0 64 0
         "diode drop should be ~0.644 V, got {vd}"
     );
     // ... and the resulting current must match what the node voltages imply.
-    let analytic = 1.7143528192808883e-7
-        * ((vd / (2.0 * 0.025865)).exp() - 1.0);
+    let analytic = 1.7143528192808883e-7 * ((vd / (2.0 * 0.025865)).exp() - 1.0);
     assert!(
         (current - analytic).abs() < analytic * 0.05,
         "current from the resistor ({current}) disagrees with the diode equation ({analytic})"

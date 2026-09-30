@@ -271,7 +271,13 @@ impl Hd44780 {
             .into_iter()
             .map(|row| {
                 row.into_iter()
-                    .map(|c| if (0x20..0x80).contains(&c) { c as char } else { '.' })
+                    .map(|c| {
+                        if (0x20..0x80).contains(&c) {
+                            c as char
+                        } else {
+                            '.'
+                        }
+                    })
                     .collect()
             })
             .collect()
@@ -539,7 +545,6 @@ fn font_rows(code: u8) -> [u8; CELL_H] {
         [0; CELL_H]
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // The element
@@ -908,7 +913,11 @@ impl Elm for LcdI2cElm {
         // The supply is a plain load across VCC and GND; the two bus pins are
         // inputs, so they only need enough of a path to ground that the
         // matrix is not singular when the module is left unwired.
-        st.stamp_resistor(self.base.nodes[POST_VCC], self.base.nodes[POST_GND], SUPPLY_R);
+        st.stamp_resistor(
+            self.base.nodes[POST_VCC],
+            self.base.nodes[POST_GND],
+            SUPPLY_R,
+        );
         st.stamp_resistor(self.base.nodes[POST_SDA], 0, INPUT_R);
         st.stamp_resistor(self.base.nodes[POST_SCL], 0, INPUT_R);
     }
@@ -1028,7 +1037,10 @@ impl Elm for LcdI2cElm {
             ctx,
             &self.bp.lcd,
             panel,
-            Point { x: x + GLASS_X, y: y + GLASS_Y },
+            Point {
+                x: x + GLASS_X,
+                y: y + GLASS_Y,
+            },
             lit,
             lit && self.backlight(),
             self.sim_time,
@@ -1208,7 +1220,11 @@ impl Elm for LcdParallelElm {
     fn stamp(&mut self, st: &mut State) {
         let vss = self.base.nodes[PAR_VSS];
         st.stamp_resistor(self.base.nodes[PAR_VDD], vss, PAR_SUPPLY_R);
-        st.stamp_resistor(self.base.nodes[PAR_A], self.base.nodes[PAR_K], PAR_BACKLIGHT_R);
+        st.stamp_resistor(
+            self.base.nodes[PAR_A],
+            self.base.nodes[PAR_K],
+            PAR_BACKLIGHT_R,
+        );
         st.stamp_resistor(self.base.nodes[PAR_V0], vss, INPUT_R);
         for p in PAR_INPUT_POSTS {
             st.stamp_resistor(self.base.nodes[p], vss, INPUT_R);
@@ -1235,7 +1251,9 @@ impl Elm for LcdParallelElm {
         let threshold = if powered { supply / 2.0 } else { 2.5 };
         let nodes = PAR_INPUT_POSTS.map(|p| self.base.nodes[p]);
         let volts = PAR_INPUT_POSTS.map(|p| self.base.volts[p] - vss);
-        let edges = self.inputs.step(&mut st.pin_traces, &nodes, &volts, threshold);
+        let edges = self
+            .inputs
+            .step(&mut st.pin_traces, &nodes, &volts, threshold);
         for e in edges {
             let falling_e = e.input == PAR_IN_E && !e.high && self.levels[PAR_IN_E];
             self.levels[e.input] = e.high;
@@ -1285,14 +1303,24 @@ impl Elm for LcdParallelElm {
         let (board_w, board_h) = (panel.parallel_board_w(), panel.parallel_board_h());
 
         d.set_color(&crate::color::Color::rgb(20, 60, 30));
-        d.fill_rect(x - PITCH / 2, y + PAR_BOARD_TOP, board_w, board_h - PAR_BOARD_TOP);
+        d.fill_rect(
+            x - PITCH / 2,
+            y + PAR_BOARD_TOP,
+            board_w,
+            board_h - PAR_BOARD_TOP,
+        );
         let edge = if hl {
             ctx.s.select_color.clone()
         } else {
             ctx.s.light_gray_color.clone()
         };
         d.set_color(&edge);
-        d.draw_rect(x - PITCH / 2, y + PAR_BOARD_TOP, board_w, board_h - PAR_BOARD_TOP);
+        d.draw_rect(
+            x - PITCH / 2,
+            y + PAR_BOARD_TOP,
+            board_w,
+            board_h - PAR_BOARD_TOP,
+        );
 
         let glass_x = x - PITCH / 2 + (board_w - panel.glass_w()) / 2;
         let lit = self.lit();
@@ -1383,10 +1411,14 @@ pub fn create_ce(
     _grid_size: i32,
 ) -> Option<Box<dyn Elm>> {
     if let Some(panel) = PANELS.iter().find(|p| p.dump_type == tint) {
-        return Some(Box::new(LcdI2cElm::undump(*panel, x1, y1, x2, y2, f, toks)?));
+        return Some(Box::new(LcdI2cElm::undump(
+            *panel, x1, y1, x2, y2, f, toks,
+        )?));
     }
     let panel = PARALLEL_PANELS.iter().find(|p| p.dump_type == tint)?;
-    Some(Box::new(LcdParallelElm::undump(*panel, x1, y1, x2, y2, f, toks)?))
+    Some(Box::new(LcdParallelElm::undump(
+        *panel, x1, y1, x2, y2, f, toks,
+    )?))
 }
 
 #[cfg(test)]
@@ -1443,7 +1475,10 @@ mod hd44780_tests {
         assert!(bp.lcd.two_line);
         assert!(bp.lcd.display_on());
         assert!(!bp.lcd.cursor_on());
-        assert_eq!(bp.lcd.text(COLS, LINES), vec![" ".repeat(16), " ".repeat(16)]);
+        assert_eq!(
+            bp.lcd.text(COLS, LINES),
+            vec![" ".repeat(16), " ".repeat(16)]
+        );
     }
 
     #[test]
@@ -1461,7 +1496,10 @@ mod hd44780_tests {
         bp.write_port(0x40 | BP_RS);
         // ...and the second one completes the byte.
         pulse(&mut bp, 0x10 | BP_RS);
-        assert_eq!(bp.lcd.text(COLS, LINES)[0], "A".to_owned() + &" ".repeat(15));
+        assert_eq!(
+            bp.lcd.text(COLS, LINES)[0],
+            "A".to_owned() + &" ".repeat(15)
+        );
     }
 
     #[test]
@@ -1520,7 +1558,12 @@ mod hd44780_tests {
         }
         assert_eq!(
             bp.lcd.text(20, 4),
-            vec![pad("one", 20), pad("two", 20), pad("three", 20), pad("four", 20)]
+            vec![
+                pad("one", 20),
+                pad("two", 20),
+                pad("three", 20),
+                pad("four", 20)
+            ]
         );
         assert_eq!(bp.lcd.cursor_at(20, 4), Some((4, 3)));
 
@@ -1571,7 +1614,10 @@ mod hd44780_tests {
         print(&mut bp, "gone");
 
         send(&mut bp, 0x01, false);
-        assert_eq!(bp.lcd.text(COLS, LINES), vec![" ".repeat(16), " ".repeat(16)]);
+        assert_eq!(
+            bp.lcd.text(COLS, LINES),
+            vec![" ".repeat(16), " ".repeat(16)]
+        );
         assert_eq!(bp.lcd.cursor_at(COLS, LINES), Some((0, 0)));
         assert!(
             bp.lcd.increment,
@@ -1598,7 +1644,10 @@ mod hd44780_tests {
         assert_eq!(bp.lcd.ac, 0, "and 0x67 wraps to the top");
 
         // Neither character is on screen: both sat past column 16.
-        assert_eq!(bp.lcd.text(COLS, LINES), vec![" ".repeat(16), " ".repeat(16)]);
+        assert_eq!(
+            bp.lcd.text(COLS, LINES),
+            vec![" ".repeat(16), " ".repeat(16)]
+        );
     }
 
     #[test]
@@ -1722,7 +1771,10 @@ mod element_tests {
         let e = registry::construct_element("Lcd1602I2cElm", 32, 48)
             .expect("the menu entry builds a module");
         assert_eq!(e.kind(), ElmKind::Lcd1602I2c);
-        assert_eq!(OWNED_CLASSES, ["Lcd1602I2cElm", "Lcd2004I2cElm", "Lcd1602Elm", "Lcd2004Elm"]);
+        assert_eq!(
+            OWNED_CLASSES,
+            ["Lcd1602I2cElm", "Lcd2004I2cElm", "Lcd1602Elm", "Lcd2004Elm"]
+        );
         // ...and the dump type is what a saved circuit carries.
         assert!(registry::is_ported(LCD1602_I2C_DUMP_TYPE));
         assert_eq!(
@@ -1734,8 +1786,18 @@ mod element_tests {
     #[test]
     fn the_parallel_modules_are_their_own_kinds_with_the_header_along_the_top() {
         for (class, tint, kind, dump) in [
-            ("Lcd1602Elm", LCD1602_DUMP_TYPE, ElmKind::Lcd1602, "224 0 0 256 94 0"),
-            ("Lcd2004Elm", LCD2004_DUMP_TYPE, ElmKind::Lcd2004, "225 0 0 282 134 0"),
+            (
+                "Lcd1602Elm",
+                LCD1602_DUMP_TYPE,
+                ElmKind::Lcd1602,
+                "224 0 0 256 94 0",
+            ),
+            (
+                "Lcd2004Elm",
+                LCD2004_DUMP_TYPE,
+                ElmKind::Lcd2004,
+                "225 0 0 282 134 0",
+            ),
         ] {
             let e = registry::construct_element(class, 0, 0).expect("constructible");
             assert_eq!(e.kind(), kind);
@@ -1881,7 +1943,10 @@ mod element_tests {
             // Nothing spills out of its character cell into the gap.
             let cell = (x - ox) / CELL_PITCH_X;
             let cell_end = ox + cell * CELL_PITCH_X + CELL_W as i32 * DOT;
-            assert!(x + w <= cell_end, "run at ({x}, {y}) width {w} leaves its cell");
+            assert!(
+                x + w <= cell_end,
+                "run at ({x}, {y}) width {w} leaves its cell"
+            );
             for k in 0..w / DOT {
                 drawn.push((x + k * DOT, y));
             }
@@ -1908,7 +1973,12 @@ mod element_tests {
         assert_eq!(drawn, expected);
         // And the merging still earns its keep. Strokes are thin, so a row is
         // often a single dot: here it is 187 rectangles for 273 dots.
-        assert!(runs.len() < expected.len(), "{} runs for {} dots", runs.len(), expected.len());
+        assert!(
+            runs.len() < expected.len(),
+            "{} runs for {} dots",
+            runs.len(),
+            expected.len()
+        );
     }
 
     #[test]

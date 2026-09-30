@@ -39,10 +39,7 @@ use harness::*;
 /// `R x y x2 y2 flags waveform freq maxV bias phase duty` — a DC rail whose
 /// post shares the coordinate of whatever it is meant to drive.
 fn rail(p: (i32, i32), v: f64) -> String {
-    format!(
-        "R {} {} {} {} 0 0 40 {} 0 0 0.5",
-        p.0, p.1, p.0, p.1, v
-    )
+    format!("R {} {} {} {} 0 0 40 {} 0 0 0.5", p.0, p.1, p.0, p.1, v)
 }
 
 /// `L x y x2 y2 flags position momentary hi lo`.
@@ -178,11 +175,11 @@ fn gate_expected(tint: i32, values: &[bool]) -> bool {
     let any = values.iter().any(|v| *v);
     let parity = values.iter().filter(|v| **v).count() % 2 == 1;
     match tint {
-        150 => all,      // AND
-        151 => !all,     // NAND
-        152 => any,      // OR
-        153 => !any,     // NOR
-        154 => parity,   // XOR
+        150 => all,    // AND
+        151 => !all,   // NAND
+        152 => any,    // OR
+        153 => !any,   // NOR
+        154 => parity, // XOR
         _ => panic!("unknown gate type {tint}"),
     }
 }
@@ -211,7 +208,11 @@ fn two_input_gate_truth_tables() {
         for a in rows {
             for b in rows {
                 let got = gate_row(tint, 2, &[a, b]);
-                let want = if gate_expected(tint, &[a, b]) { 5.0 } else { 0.0 };
+                let want = if gate_expected(tint, &[a, b]) {
+                    5.0
+                } else {
+                    0.0
+                };
                 assert!(
                     (got - want).abs() < 1e-6,
                     "gate {tint} with A={a} B={b}: expected {want} V, got {got} V"
@@ -360,12 +361,7 @@ fn jk_flip_flop_state_table() {
         c.run(4);
         set_rail(&mut c, p[1], 0.0);
         c.run(4);
-        assert_logic(
-            &c,
-            p[3],
-            after,
-            &format!("J={j} K={k} with Q={before}"),
-        );
+        assert_logic(&c, p[3], after, &format!("J={j} K={k} with Q={before}"));
         assert_logic(&c, p[4], !after, "Q' complements Q");
     }
 }
@@ -376,11 +372,7 @@ fn t_flip_flop_toggles_only_when_t_is_high() {
     // holds. Pin order: 0 = T, 1 = Q, 2 = Q', 3 = clock.
     let line = "193 100 100 116 100 0 0";
     let p = posts(line);
-    let mut c = Circuit::new(&body(&[
-        line.to_string(),
-        rail(p[0], 0.0),
-        rail(p[3], 0.0),
-    ]));
+    let mut c = Circuit::new(&body(&[line.to_string(), rail(p[0], 0.0), rail(p[3], 0.0)]));
     c.run(4);
 
     // T = 0: two edges change nothing.
@@ -874,11 +866,7 @@ fn seven_seg_with_a_short_segment_does_not_panic() {
     // diode array.
     let line = "157 200 200 200 232 0 7 0 1";
     let p = posts(line);
-    let mut c = Circuit::new(&body(&[
-        line.to_string(),
-        ground(p[7]),
-        wire(p[0], p[7]),
-    ]));
+    let mut c = Circuit::new(&body(&[line.to_string(), ground(p[7]), wire(p[0], p[7])]));
     c.run(50);
     c.assert_clean();
     let elm = c.elm(ElmKind::SevenSeg);
@@ -907,7 +895,7 @@ fn sram_stores_and_returns_a_word() {
     let mut parts = vec![line.to_string()];
     parts.push(rail(p[0], 0.0)); // WE low: write enabled
     parts.push(rail(p[1], 5.0)); // OE high: outputs off
-    // Address 5 = 0101 on A3..A0.
+                                 // Address 5 = 0101 on A3..A0.
     for i in 0..4 {
         let high = 5 & (8 >> i) != 0;
         parts.push(rail(p[2 + i], if high { 5.0 } else { 0.0 }));
@@ -1051,7 +1039,12 @@ fn timer_threshold_and_trigger_steer_the_output() {
     set_rail(&mut c, p[2], 5.0);
     set_rail(&mut c, p[1], 5.0);
     c.run(200);
-    assert_logic(&c, p[5], false, "an over-threshold input forces the output low");
+    assert_logic(
+        &c,
+        p[5],
+        false,
+        "an over-threshold input forces the output low",
+    );
 }
 
 #[test]
@@ -1222,12 +1215,9 @@ fn corpus_circuits() -> Vec<(String, String)> {
     paths
         .into_iter()
         .filter_map(|p| {
-            std::fs::read_to_string(&p).ok().map(|t| {
-                (
-                    p.file_name().unwrap().to_string_lossy().to_string(),
-                    t,
-                )
-            })
+            std::fs::read_to_string(&p)
+                .ok()
+                .map(|t| (p.file_name().unwrap().to_string_lossy().to_string(), t))
         })
         .collect()
 }
@@ -1344,10 +1334,17 @@ fn corpus_loads_and_runs_with_digital_chips() {
     }
 
     assert!(panicked.is_empty(), "{} circuits panicked", panicked.len());
-    assert!(non_finite.is_empty(), "{} circuits produced NaN/Inf", non_finite.len());
+    assert!(
+        non_finite.is_empty(),
+        "{} circuits produced NaN/Inf",
+        non_finite.len()
+    );
     // Sanity: the corpus must actually contain digital chips, otherwise this
     // test would pass vacuously.
-    assert!(with_digital > 10, "only {with_digital} circuits used digital chips");
+    assert!(
+        with_digital > 10,
+        "only {with_digital} circuits used digital chips"
+    );
     // The current-limit guards in the 7-segment display and the LED array are
     // the only stops the chips themselves can raise. The `Matrix error` and
     // `Singular matrix!` entries come from the example circuits that contain a
@@ -1376,9 +1373,3 @@ fn corpus_loads_and_runs_with_digital_chips() {
         );
     }
 }
-
-
-
-
-
-

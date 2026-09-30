@@ -139,10 +139,7 @@ capac.txt Capacitor
     #[test]
     fn menus_items_and_the_default_are_classified() {
         let e = parse(SAMPLE);
-        let kinds: Vec<(&str, &str)> = e
-            .iter()
-            .map(|e| (e.kind, e.label.as_str()))
-            .collect();
+        let kinds: Vec<(&str, &str)> = e.iter().map(|e| (e.kind, e.label.as_str())).collect();
         assert_eq!(
             kinds,
             vec![
@@ -197,8 +194,14 @@ capac.txt Capacitor
     #[test]
     fn json_escapes_and_carries_the_fields() {
         let j = parse_json("+\"quoted\"\nr.txt A B\n");
-        assert!(j.starts_with("[{\"kind\":\"menu\",\"label\":\"\\\"quoted\\\"\""), "{j}");
-        assert!(j.contains("{\"kind\":\"item\",\"label\":\"A B\",\"file\":\"r.txt\",\"depth\":1}"), "{j}");
+        assert!(
+            j.starts_with("[{\"kind\":\"menu\",\"label\":\"\\\"quoted\\\"\""),
+            "{j}"
+        );
+        assert!(
+            j.contains("{\"kind\":\"item\",\"label\":\"A B\",\"file\":\"r.txt\",\"depth\":1}"),
+            "{j}"
+        );
     }
 
     /// The real list, when the reference checkout is present. Absent in a

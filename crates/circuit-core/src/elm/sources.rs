@@ -179,9 +179,7 @@ impl VoltageElm {
                     self.bias + self.max_voltage
                 }
             }
-            WF_TRIANGLE => {
-                self.bias + Self::triangle_func(w % (2.0 * pi)) * self.max_voltage
-            }
+            WF_TRIANGLE => self.bias + Self::triangle_func(w % (2.0 * pi)) * self.max_voltage,
             WF_SAWTOOTH => {
                 self.bias + (w % (2.0 * pi)) * (self.max_voltage / pi) - self.max_voltage
             }
@@ -514,8 +512,16 @@ impl VoltageElm {
             WF_PULSE => {
                 yc += wl / 2;
                 draw_thick_line(d, Point::new(xc - wl, yc - wl), Point::new(xc - wl, yc));
-                draw_thick_line(d, Point::new(xc - wl, yc - wl), Point::new(xc - wl / 2, yc - wl));
-                draw_thick_line(d, Point::new(xc - wl / 2, yc - wl), Point::new(xc - wl / 2, yc));
+                draw_thick_line(
+                    d,
+                    Point::new(xc - wl, yc - wl),
+                    Point::new(xc - wl / 2, yc - wl),
+                );
+                draw_thick_line(
+                    d,
+                    Point::new(xc - wl / 2, yc - wl),
+                    Point::new(xc - wl / 2, yc),
+                );
                 draw_thick_line(d, Point::new(xc - wl / 2, yc), Point::new(xc + wl, yc));
             }
             WF_SAWTOOTH => {
@@ -671,8 +677,7 @@ impl Elm for RailElm {
         // asks `instanceof RailElm`; for a rail that means `volts[0]` and the
         // `V` label. Passing them in keeps the panic-prone `volts[1]` read out
         // of the one-post path.
-        self.v
-            .get_info_with(arr, self.v.base.volts[0], true);
+        self.v.get_info_with(arr, self.v.base.volts[0], true);
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -1100,7 +1105,10 @@ impl Elm for CurrentElm {
         if n != 0 {
             return None;
         }
-        Some(crate::elm::EditInfo::text("Current (A)", self.current_value))
+        Some(crate::elm::EditInfo::text(
+            "Current (A)",
+            self.current_value,
+        ))
     }
 
     fn set_edit_value(&mut self, _n: usize, ei: &crate::elm::EditInfo, _st: &mut State) {
@@ -1197,7 +1205,8 @@ impl SweepElm {
             self.fmul = 1.0;
         } else {
             self.fadd = 0.0;
-            self.fmul = (self.max_f / self.min_f).powf(self.dir as f64 * time_step / self.sweep_time);
+            self.fmul =
+                (self.max_f / self.min_f).powf(self.dir as f64 * time_step / self.sweep_time);
         }
         self.saved_time_step = time_step;
     }
@@ -1371,8 +1380,8 @@ impl Elm for SweepElm {
         d.set_line_width(3.0);
         let mut prev: Option<Point> = None;
         for i in -xl..=xl {
-            let yy = yc + (0.95 * ((i as f64) * std::f64::consts::PI * w / xl as f64).sin()
-                * wl) as i32;
+            let yy =
+                yc + (0.95 * ((i as f64) * std::f64::consts::PI * w / xl as f64).sin() * wl) as i32;
             let p = Point::new(xc + i, yy);
             if let Some(q) = prev {
                 d.draw_line(q.x, q.y, p.x, p.y);
@@ -1396,7 +1405,10 @@ impl Elm for SweepElm {
         match n {
             0 => Some(crate::elm::EditInfo::text("Min Frequency (Hz)", self.min_f)),
             1 => Some(crate::elm::EditInfo::text("Max Frequency (Hz)", self.max_f)),
-            2 => Some(crate::elm::EditInfo::text("Sweep Time (s)", self.sweep_time)),
+            2 => Some(crate::elm::EditInfo::text(
+                "Sweep Time (s)",
+                self.sweep_time,
+            )),
             3 => Some(crate::elm::EditInfo::checkbox(
                 "Logarithmic",
                 0.0,
@@ -1484,7 +1496,8 @@ impl AMElm {
     /// `AMElm.getVoltage`.
     pub fn get_voltage(&self, st: &State) -> f64 {
         let w = 2.0 * std::f64::consts::PI * (st.t - self.freq_time_zero);
-        ((w * self.signal_freq).sin() + 1.0) / 2.0 * (w * self.carrier_freq).sin()
+        ((w * self.signal_freq).sin() + 1.0) / 2.0
+            * (w * self.carrier_freq).sin()
             * self.max_voltage
     }
 }
@@ -1566,15 +1579,9 @@ impl Elm for AMElm {
         arr[0] = "AM Source".to_string();
         arr[1] = format!("I = {}", units::get_current_text(self.get_current()));
         arr[2] = format!("V = {}", units::get_voltage_text(self.get_voltage_diff()));
-        arr[3] = format!(
-            "cf = {}",
-            units::get_unit_text(self.carrier_freq, "Hz")
-        );
+        arr[3] = format!("cf = {}", units::get_unit_text(self.carrier_freq, "Hz"));
         arr[4] = format!("sf = {}", units::get_unit_text(self.signal_freq, "Hz"));
-        arr[5] = format!(
-            "Vmax = {}",
-            units::get_voltage_text(self.max_voltage)
-        );
+        arr[5] = format!("Vmax = {}", units::get_voltage_text(self.max_voltage));
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -1794,16 +1801,10 @@ impl Elm for FMElm {
         arr[0] = "FM Source".to_string();
         arr[1] = format!("I = {}", units::get_current_text(self.get_current()));
         arr[2] = format!("V = {}", units::get_voltage_text(self.get_voltage_diff()));
-        arr[3] = format!(
-            "cf = {}",
-            units::get_unit_text(self.carrier_freq, "Hz")
-        );
+        arr[3] = format!("cf = {}", units::get_unit_text(self.carrier_freq, "Hz"));
         arr[4] = format!("sf = {}", units::get_unit_text(self.signal_freq, "Hz"));
         arr[5] = format!("dev = {}", units::get_unit_text(self.deviation, "Hz"));
-        arr[6] = format!(
-            "Vmax = {}",
-            units::get_voltage_text(self.max_voltage)
-        );
+        arr[6] = format!("Vmax = {}", units::get_voltage_text(self.max_voltage));
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -2140,8 +2141,7 @@ mod tests {
         e.max_voltage = 5.0;
         for t in [0.0, 0.00125, 0.0025, 0.007_321] {
             let w = 2.0 * std::f64::consts::PI * t;
-            let expect =
-                (w * 200.0).sin().mul_add(1.0, 1.0) / 2.0 * (w * 500.0).sin() * 5.0;
+            let expect = (w * 200.0).sin().mul_add(1.0, 1.0) / 2.0 * (w * 500.0).sin() * 5.0;
             let got = e.get_voltage(&at(t));
             assert!(
                 (got - expect).abs() < 1e-12,
@@ -2175,7 +2175,11 @@ mod tests {
         let t = 5e-4;
         let v = e.get_voltage(&at(t));
         let expected_cycles = t * 800.0;
-        assert!((e.funcx - expected_cycles).abs() < 1e-12, "funcx {}", e.funcx);
+        assert!(
+            (e.funcx - expected_cycles).abs() < 1e-12,
+            "funcx {}",
+            e.funcx
+        );
         assert!((v - (2.0 * std::f64::consts::PI * expected_cycles).sin() * 5.0).abs() < 1e-12);
 
         // With deviation the extra cycles are dev*sin(2*pi*t*sf)*dt.

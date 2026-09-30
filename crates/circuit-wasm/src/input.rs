@@ -58,20 +58,88 @@ pub const SHORTCUTS: &[(char, &str)] = &[
 /// transcribed — every name `elm::registry::construct_element` accepts.
 #[cfg(test)]
 pub(crate) const CONSTRUCTIBLE: &[&str] = &[
-    "GroundElm", "ResistorElm", "RailElm", "SwitchElm", "PushSwitchElm", "Switch2Elm", "NTransistorElm",
-    "TransistorElm", "PTransistorElm", "WireElm", "CapacitorElm", "PolarCapacitorElm",
-    "InductorElm", "DCVoltageElm", "VoltageElm", "ACVoltageElm", "ACRailElm", "SquareRailElm",
-    "VarRailElm", "ClockElm", "NoiseElm", "CurrentElm", "ProbeElm", "DiodeElm", "ZenerElm",
-    "LEDElm", "NMosfetElm", "MosfetElm", "PMosfetElm", "InverterElm", "AndGateElm", "NandGateElm",
-    "OrGateElm", "NorGateElm", "XorGateElm", "BoxElm", "TextElm", "LabeledNodeElm",
-    "LogicInputElm", "LogicOutputElm", "OpAmpElm", "OpAmpSwapElm", "AnalogSwitchElm",
-    "AnalogSwitch2Elm", "CC2Elm", "CC2NegElm", "TriStateElm", "SchmittElm", "InvertingSchmittElm",
-    "VCVSElm", "VCCSElm", "CCVSElm", "CCCSElm", "DarlingtonElm", "NPNDarlingtonElm",
-    "PNPDarlingtonElm", "ComparatorElm", "OTAElm", "OptocouplerElm", "OpAmpRealElm",
-    "CustomCompositeElm", "PotElm", "TransformerElm", "TappedTransformerElm", "CustomTransformerElm",
-    "TransLineElm", "RelayElm", "DCMotorElm", "FuseElm", "SparkGapElm", "MemristorElm", "JfetElm",
-    "NJfetElm", "PJfetElm", "VaractorElm", "TunnelDiodeElm", "ThermistorNTCElm", "LDRElm",
-    "LampElm", "OutputElm", "AudioOutputElm", "AudioInputElm",
+    "GroundElm",
+    "ResistorElm",
+    "RailElm",
+    "SwitchElm",
+    "PushSwitchElm",
+    "Switch2Elm",
+    "NTransistorElm",
+    "TransistorElm",
+    "PTransistorElm",
+    "WireElm",
+    "CapacitorElm",
+    "PolarCapacitorElm",
+    "InductorElm",
+    "DCVoltageElm",
+    "VoltageElm",
+    "ACVoltageElm",
+    "ACRailElm",
+    "SquareRailElm",
+    "VarRailElm",
+    "ClockElm",
+    "NoiseElm",
+    "CurrentElm",
+    "ProbeElm",
+    "DiodeElm",
+    "ZenerElm",
+    "LEDElm",
+    "NMosfetElm",
+    "MosfetElm",
+    "PMosfetElm",
+    "InverterElm",
+    "AndGateElm",
+    "NandGateElm",
+    "OrGateElm",
+    "NorGateElm",
+    "XorGateElm",
+    "BoxElm",
+    "TextElm",
+    "LabeledNodeElm",
+    "LogicInputElm",
+    "LogicOutputElm",
+    "OpAmpElm",
+    "OpAmpSwapElm",
+    "AnalogSwitchElm",
+    "AnalogSwitch2Elm",
+    "CC2Elm",
+    "CC2NegElm",
+    "TriStateElm",
+    "SchmittElm",
+    "InvertingSchmittElm",
+    "VCVSElm",
+    "VCCSElm",
+    "CCVSElm",
+    "CCCSElm",
+    "DarlingtonElm",
+    "NPNDarlingtonElm",
+    "PNPDarlingtonElm",
+    "ComparatorElm",
+    "OTAElm",
+    "OptocouplerElm",
+    "OpAmpRealElm",
+    "CustomCompositeElm",
+    "PotElm",
+    "TransformerElm",
+    "TappedTransformerElm",
+    "CustomTransformerElm",
+    "TransLineElm",
+    "RelayElm",
+    "DCMotorElm",
+    "FuseElm",
+    "SparkGapElm",
+    "MemristorElm",
+    "JfetElm",
+    "NJfetElm",
+    "PJfetElm",
+    "VaractorElm",
+    "TunnelDiodeElm",
+    "ThermistorNTCElm",
+    "LDRElm",
+    "LampElm",
+    "OutputElm",
+    "AudioOutputElm",
+    "AudioInputElm",
 ];
 
 /// The character → class table, as the session stores it.
@@ -121,7 +189,11 @@ fn pick(s: &Session, gx: i32, gy: i32) -> Option<usize> {
 fn begin_resize(s: &mut Session, elm: usize, handle: usize, gx: i32, gy: i32, press: (i32, i32)) {
     s.editor.begin_drag(&s.sim, Some(elm), gx, gy);
     let b = s.sim.elms[elm].base();
-    let start = if handle == 0 { (b.x, b.y) } else { (b.x2, b.y2) };
+    let start = if handle == 0 {
+        (b.x, b.y)
+    } else {
+        (b.x2, b.y2)
+    };
     s.gesture = Gesture::DragHandle {
         elm,
         handle,
@@ -159,7 +231,10 @@ pub fn mouse_move(s: &mut Session, x: f64, y: f64) {
     // front-end must render a frame before hovering means anything — the same
     // ordering the original had.
     s.editor.mouse_elm = pick(s, gx, gy);
-    s.editor.mouse_handle = s.editor.mouse_elm.and_then(|i| handle_under(&s.sim, i, gx, gy));
+    s.editor.mouse_handle = s
+        .editor
+        .mouse_elm
+        .and_then(|i| handle_under(&s.sim, i, gx, gy));
     s.editor.mouse_post = Editor::post_at(&s.sim, gx, gy);
 }
 
@@ -456,7 +531,10 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
         s.stale = false;
     }
     s.editor.mouse_elm = pick(s, gx, gy);
-    s.editor.mouse_handle = s.editor.mouse_elm.and_then(|i| handle_under(&s.sim, i, gx, gy));
+    s.editor.mouse_handle = s
+        .editor
+        .mouse_elm
+        .and_then(|i| handle_under(&s.sim, i, gx, gy));
 }
 
 /// Wheel over a resistor, capacitor or inductor steps its primary value through
@@ -735,11 +813,9 @@ mod tests {
         let step = 16.0 * s.view.scale();
         mouse_drag(&mut s, sx + step, sy);
         mouse_up(&mut s, sx + step, sy);
-        let moved = s
-            .sim
-            .elms
-            .iter()
-            .any(|e| (e.base().x, e.base().y) == (64, 32) || (e.base().x2, e.base().y2) == (64, 32));
+        let moved = s.sim.elms.iter().any(|e| {
+            (e.base().x, e.base().y) == (64, 32) || (e.base().x2, e.base().y2) == (64, 32)
+        });
         assert!(moved, "a post should have landed on (64,32)");
     }
 
@@ -800,11 +876,18 @@ mod tests {
         let e = &s.sim.elms[t];
         for p in 0..e.post_count() {
             let q = e.post(p);
-            assert!(q.x % 16 == 0 && q.y % 16 == 0, "pin {p} at {q:?} is off the grid");
+            assert!(
+                q.x % 16 == 0 && q.y % 16 == 0,
+                "pin {p} at {q:?} is off the grid"
+            );
         }
         release_at(&mut s, 338.0, 402.0);
         assert!(s.undo());
-        assert_eq!(ends(&s, t), (320, 320, 384, 320), "the resize is one undo step");
+        assert_eq!(
+            ends(&s, t),
+            (320, 320, 384, 320),
+            "the resize is one undo step"
+        );
     }
 
     #[test]
@@ -832,7 +915,8 @@ mod tests {
         let cyan_squares = [[45.0, -3.0, 7.0, 7.0], [45.0, 29.0, 7.0, 7.0]];
         for sq in cyan_squares {
             assert!(
-                ops.windows(5).any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == sq),
+                ops.windows(5)
+                    .any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == sq),
                 "missing handle {sq:?}"
             );
         }
@@ -844,7 +928,9 @@ mod tests {
         mouse_move(&mut s, -1000.0, -1000.0);
         render(&mut s);
         let ops = s.dl.ops();
-        assert!(!ops.windows(5).any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == cyan_squares[0]));
+        assert!(!ops
+            .windows(5)
+            .any(|w| w[0] == circuit_core::draw::op::FILL_RECT && w[1..] == cyan_squares[0]));
     }
 
     #[test]
@@ -858,7 +944,11 @@ mod tests {
         drag_to(&mut s, 432.0, 352.0);
         release_at(&mut s, 432.0, 352.0);
         let (x, _, x2, _) = ends(&s, chip);
-        assert_eq!(x2 - x, 64, "the chip was moved or left alone, never stretched");
+        assert_eq!(
+            x2 - x,
+            64,
+            "the chip was moved or left alone, never stretched"
+        );
     }
 
     #[test]

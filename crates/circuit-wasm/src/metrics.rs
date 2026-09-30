@@ -50,8 +50,7 @@ impl MetricsCache {
         if self.cache.len() >= MAX_ENTRIES {
             self.cache.clear();
         }
-        self.cache
-            .insert(Self::key(text, size_px, bold), width);
+        self.cache.insert(Self::key(text, size_px, bold), width);
     }
 
     #[cfg(test)]
@@ -76,10 +75,22 @@ mod tests {
 
     #[test]
     fn the_key_separates_size_and_weight() {
-        assert_ne!(MetricsCache::key("V", 12.0, false), MetricsCache::key("V", 12.0, true));
-        assert_ne!(MetricsCache::key("V", 12.0, false), MetricsCache::key("V", 13.0, false));
-        assert_ne!(MetricsCache::key("V", 12.0, false), MetricsCache::key("I", 12.0, false));
-        assert_eq!(MetricsCache::key("V", 12.0, false), MetricsCache::key("V", 12.0, false));
+        assert_ne!(
+            MetricsCache::key("V", 12.0, false),
+            MetricsCache::key("V", 12.0, true)
+        );
+        assert_ne!(
+            MetricsCache::key("V", 12.0, false),
+            MetricsCache::key("V", 13.0, false)
+        );
+        assert_ne!(
+            MetricsCache::key("V", 12.0, false),
+            MetricsCache::key("I", 12.0, false)
+        );
+        assert_eq!(
+            MetricsCache::key("V", 12.0, false),
+            MetricsCache::key("V", 12.0, false)
+        );
     }
 
     #[test]

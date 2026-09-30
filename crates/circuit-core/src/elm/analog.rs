@@ -81,8 +81,8 @@ use crate::elm::passive::{CapacitorElm, ResistorElm};
 use crate::elm::semiconductor::TransistorElm;
 use crate::elm::sources::CurrentElm;
 use crate::elm::{
-    draw_open_polygon, draw_thick_circle, draw_thick_line, draw_thick_polygon, Base, EditInfo,
-    Elm, ElmKind, NodeRef,
+    draw_open_polygon, draw_thick_circle, draw_thick_line, draw_thick_polygon, Base, EditInfo, Elm,
+    ElmKind, NodeRef,
 };
 use crate::expr::{Expr, ExprState};
 use crate::geom::{interp_point, interp_point2, interp_point_offset, Point, Polygon};
@@ -93,24 +93,24 @@ use crate::units;
 
 /// Type codes owned by this module, for diagnostics and tests.
 pub const OWNED_TYPES: &[i32] = &[
-    'a' as i32,  // OpAmpElm / OpAmpSwapElm
-    159,         // AnalogSwitchElm
-    160,         // AnalogSwitch2Elm
-    179,         // CC2Elm / CC2NegElm
-    180,         // TriStateElm
-    182,         // SchmittElm
-    183,         // InvertingSchmittElm
-    212,         // VCVSElm
-    213,         // VCCSElm
-    214,         // CCVSElm
-    215,         // CCCSElm
-    400,         // DarlingtonElm
-    401,         // ComparatorElm
-    402,         // OTAElm
-    407,         // OptocouplerElm
-    409,         // OpAmpRealElm
-    410,         // CustomCompositeElm
-    412,         // CrystalElm
+    'a' as i32, // OpAmpElm / OpAmpSwapElm
+    159,        // AnalogSwitchElm
+    160,        // AnalogSwitch2Elm
+    179,        // CC2Elm / CC2NegElm
+    180,        // TriStateElm
+    182,        // SchmittElm
+    183,        // InvertingSchmittElm
+    212,        // VCVSElm
+    213,        // VCCSElm
+    214,        // CCVSElm
+    215,        // CCCSElm
+    400,        // DarlingtonElm
+    401,        // ComparatorElm
+    402,        // OTAElm
+    407,        // OptocouplerElm
+    409,        // OpAmpRealElm
+    410,        // CustomCompositeElm
+    412,        // CrystalElm
 ];
 
 /// Class names owned by this module.
@@ -164,11 +164,17 @@ pub fn create_ce(
         213 => Box::new(VccsElm::undump(x1, y1, x2, y2, f, toks)),
         214 => Box::new(CcvsElm::undump(x1, y1, x2, y2, f, toks)),
         215 => Box::new(CccsElm::undump(x1, y1, x2, y2, f, toks)),
-        400 => Box::new(DarlingtonElm::undump(x1, y1, x2, y2, f, toks, models, grid_size)),
-        401 => Box::new(ComparatorElm::undump(x1, y1, x2, y2, f, toks, models, grid_size)),
+        400 => Box::new(DarlingtonElm::undump(
+            x1, y1, x2, y2, f, toks, models, grid_size,
+        )),
+        401 => Box::new(ComparatorElm::undump(
+            x1, y1, x2, y2, f, toks, models, grid_size,
+        )),
         402 => Box::new(OtaElm::undump(x1, y1, x2, y2, f, toks, models, grid_size)),
         407 => Box::new(OptocouplerElm::undump(x1, y1, x2, y2, f, models)),
-        409 => Box::new(OpAmpRealElm::undump(x1, y1, x2, y2, f, toks, models, grid_size)),
+        409 => Box::new(OpAmpRealElm::undump(
+            x1, y1, x2, y2, f, toks, models, grid_size,
+        )),
         410 => Box::new(CustomCompositeElm::undump(
             x1, y1, x2, y2, f, toks, models, grid_size,
         )),
@@ -376,15 +382,7 @@ impl CompositeElm {
                         Tokens::with_delims(&dumped, if use_escape { " " } else { "_" });
                     let flags = st_ce.next_i32().unwrap_or(0);
                     if let Some(e) = crate::elm::registry::create_ce(
-                        tint,
-                        0,
-                        0,
-                        0,
-                        0,
-                        flags,
-                        &mut st_ce,
-                        models,
-                        grid_size,
+                        tint, 0, 0, 0, 0, flags, &mut st_ce, models, grid_size,
                     ) {
                         newce = e;
                     }
@@ -904,7 +902,6 @@ macro_rules! impl_composite {
     };
 }
 
-
 /// `CircuitElm.dump()` for a type with an overridden flags value.
 ///
 /// `OpAmpElm.dump()` sets `FLAG_GAIN` before writing itself out, so a saved
@@ -1031,8 +1028,8 @@ impl OpAmpElm {
         self.opsize = s;
         self.opheight = 8 * s;
         self.opwidth = 13 * s;
-        self.base.flags = (self.base.flags & !OPAMP_FLAG_SMALL)
-            | if s == 1 { OPAMP_FLAG_SMALL } else { 0 };
+        self.base.flags =
+            (self.base.flags & !OPAMP_FLAG_SMALL) | if s == 1 { OPAMP_FLAG_SMALL } else { 0 };
     }
 
     fn swapped(&self) -> bool {
@@ -1737,7 +1734,8 @@ impl Elm for AnalogSwitch2Elm {
         arr[1] = format!("I = {}", units::get_current_dtext(self.sw.get_current()));
     }
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
-        let (point1, point2, lead1) = (self.sw.base.point1, self.sw.base.point2, self.sw.base.lead1);
+        let (point1, point2, lead1) =
+            (self.sw.base.point1, self.sw.base.point2, self.sw.base.lead1);
         self.set_bbox_pts(point1, point2, ANALOG_SWITCH2_OPENHS);
 
         let c = ctx.voltage_color(self.sw.base.volts[0], self.needs_highlight(ctx));
@@ -2125,7 +2123,11 @@ impl Elm for SchmittElm {
         }
     }
     fn stamp(&mut self, st: &mut State) {
-        st.stamp_voltage_source_dynamic(0, self.trigger.base.nodes[1], self.trigger.base.volt_source as usize);
+        st.stamp_voltage_source_dynamic(
+            0,
+            self.trigger.base.nodes[1],
+            self.trigger.base.volt_source as usize,
+        );
     }
     fn do_step(&mut self, st: &mut State) {
         let v0 = self.trigger.base.volts[1];
@@ -2449,7 +2451,6 @@ impl ChipPin {
             self.clock = true;
         }
     }
-
 }
 
 /// `ChipElm` — the shared body of the pin-based elements.
@@ -2594,8 +2595,16 @@ impl ChipBase {
         };
         let _ = bubble;
         if clock {
-            self.clock_x = Some([xa + dax * cspc - dx * cspc / 2, xa, xa + dax * cspc + dx * cspc / 2]);
-            self.clock_y = Some([ya + day * cspc - dy * cspc / 2, ya, ya + day * cspc + dy * cspc / 2]);
+            self.clock_x = Some([
+                xa + dax * cspc - dx * cspc / 2,
+                xa,
+                xa + dax * cspc + dx * cspc / 2,
+            ]);
+            self.clock_y = Some([
+                ya + day * cspc - dy * cspc / 2,
+                ya,
+                ya + day * cspc + dy * cspc / 2,
+            ]);
         }
     }
 
@@ -2644,8 +2653,16 @@ impl ChipBase {
                 let cur = crate::elm::dot_count_add(p.current, p.curcount, ctx.s);
                 p.curcount = cur;
                 (
-                    p.post, p.stub, cur, p.bubble, p.bubble_x, p.bubble_y, p.selected, p.text.clone(),
-                    p.text_loc, p.line_over,
+                    p.post,
+                    p.stub,
+                    cur,
+                    p.bubble,
+                    p.bubble_x,
+                    p.bubble_y,
+                    p.selected,
+                    p.text.clone(),
+                    p.text_loc,
+                    p.line_over,
                 )
             };
             let v = volts.get(i).copied().unwrap_or(0.0);
@@ -2678,11 +2695,7 @@ impl ChipBase {
                 }
                 d.set_font(fsz, bold);
                 d.set_text_align_center();
-                d.draw_string(
-                    &text,
-                    text_loc.x,
-                    text_loc.y + (fsz / 2.0) as i32,
-                );
+                d.draw_string(&text, text_loc.x, text_loc.y + (fsz / 2.0) as i32);
                 d.set_text_align_start();
                 if line_over {
                     let ya = text_loc.y - (fsz / 2.0) as i32;
@@ -2796,7 +2809,10 @@ impl VccsElm {
             out_plus_is_output: false,
         };
         e.base.no_diagonal = true;
-        e.chip.set_size(if f & CHIP_FLAG_SMALL != 0 { 1 } else { 2 }, &mut e.base.flags);
+        e.chip.set_size(
+            if f & CHIP_FLAG_SMALL != 0 { 1 } else { 2 },
+            &mut e.base.flags,
+        );
         // `ChipElm`'s constructor ran `setupPins` before the input count was
         // read, so nothing was consumed from the pin state list.
         e.setup_pins();
@@ -2928,12 +2944,18 @@ impl VccsElm {
                 if dx.abs() < 1e-6 {
                     dx = Self::sign(dx, 1e-6);
                 }
-                let (a, b) = (self.base.nodes[self.input_count], self.base.nodes[self.input_count + 1]);
+                let (a, b) = (
+                    self.base.nodes[self.input_count],
+                    self.base.nodes[self.input_count + 1],
+                );
                 st.stamp_vccs(a, b, self.base.nodes[i], 0, dx);
                 rs -= dx * self.base.volts[i];
                 self.expr_state.values[i] = self.base.volts[i];
             }
-            let (a, b) = (self.base.nodes[self.input_count], self.base.nodes[self.input_count + 1]);
+            let (a, b) = (
+                self.base.nodes[self.input_count],
+                self.base.nodes[self.input_count + 1],
+            );
             st.stamp_current_source(a, b, rs);
             self.chip.pins[self.input_count].current = -v0;
             self.chip.pins[self.input_count + 1].current = v0;
@@ -2952,8 +2974,7 @@ impl VccsElm {
                 Some(ei)
             }
             1 => Some(
-                EditInfo::text("# of Inputs", self.input_count as f64)
-                    .with_dimensionless(true),
+                EditInfo::text("# of Inputs", self.input_count as f64).with_dimensionless(true),
             ),
             _ => None,
         }
@@ -3876,8 +3897,10 @@ impl Cc2Elm {
             gain: 1.0,
         };
         e.base.no_diagonal = true;
-        e.chip
-            .set_size(if f & CHIP_FLAG_SMALL != 0 { 1 } else { 2 }, &mut e.base.flags);
+        e.chip.set_size(
+            if f & CHIP_FLAG_SMALL != 0 { 1 } else { 2 },
+            &mut e.base.flags,
+        );
         e.gain = toks.next_f64().unwrap_or(1.0);
         e.setup_pins();
         e
@@ -3888,7 +3911,11 @@ impl Cc2Elm {
         self.chip.size_y = 3;
         let mut x = ChipPin::new(0, SIDE_W, "X");
         x.output = true;
-        self.chip.pins = vec![x, ChipPin::new(2, SIDE_W, "Y"), ChipPin::new(1, SIDE_E, "Z")];
+        self.chip.pins = vec![
+            x,
+            ChipPin::new(2, SIDE_W, "Y"),
+            ChipPin::new(1, SIDE_E, "Z"),
+        ];
     }
 
     fn post_count(&self) -> usize {
@@ -4001,16 +4028,11 @@ impl Elm for Cc2Elm {
 
     fn get_info(&self, arr: &mut Vec<String>) {
         arr[0] = if self.gain == 1.0 { "CCII+" } else { "CCII-" }.to_string();
-        arr[1] = format!(
-            "X,Y = {}",
-            units::get_voltage_text(self.base.volts[0])
-        );
+        arr[1] = format!("X,Y = {}", units::get_voltage_text(self.base.volts[0]));
         arr[2] = format!("Z = {}", units::get_voltage_text(self.base.volts[2]));
         arr[3] = format!(
             "I = {}",
-            units::get_current_text(
-                self.chip.pins.first().map(|p| p.current).unwrap_or(0.0)
-            )
+            units::get_current_text(self.chip.pins.first().map(|p| p.current).unwrap_or(0.0))
         );
     }
 
@@ -4359,7 +4381,8 @@ impl OtaElm {
     pub fn new(x: i32, y: i32, models: &mut ModelStore, grid_size: i32) -> Self {
         let mut e = OtaElm::blank(x, y);
         e.comp.base.no_diagonal = true;
-        e.comp.load_composite(None, OTA_MODEL, &OTA_NODES, models, grid_size);
+        e.comp
+            .load_composite(None, OTA_MODEL, &OTA_NODES, models, grid_size);
         // `initOTA`: the two rail children carry the supply voltages.
         let (neg, pos) = (e.neg_volt, e.pos_volt);
         e.set_rail_voltages(neg, pos);
@@ -4383,7 +4406,8 @@ impl OtaElm {
         let mut e = OtaElm::blank(x1, y1);
         e.comp = CompositeElm::from_dump(x1, y1, x2, y2, f);
         e.comp.base.no_diagonal = true;
-        e.comp.load_composite(Some(toks), OTA_MODEL, &OTA_NODES, models, grid_size);
+        e.comp
+            .load_composite(Some(toks), OTA_MODEL, &OTA_NODES, models, grid_size);
         // The supply voltages survive in the rail children's own dumps.
         if let Some(child) = e.comp.comp_elm_list.first() {
             e.neg_volt = child_param(child.as_ref(), 0).unwrap_or(-9.0);
@@ -4581,10 +4605,7 @@ impl_composite!(OtaElm, ElmKind::Ota, 402, '\0', {
                 "Positive Supply Voltage (5-20V)",
                 self.pos_volt,
             )),
-            1 => Some(EditInfo::text(
-                "Negative Supply Voltage (V)",
-                self.neg_volt,
-            )),
+            1 => Some(EditInfo::text("Negative Supply Voltage (V)", self.neg_volt)),
             _ => None,
         }
     }
@@ -4855,10 +4876,7 @@ impl OpAmpRealElm {
                     transistor_child(*pnp, beta, models)
                 }
                 "i" => current_child(*first),
-                "c" => capacitor_child(
-                    10e-12 / (self.slew_rate / 0.55),
-                    self.cap_value,
-                ),
+                "c" => capacitor_child(10e-12 / (self.slew_rate / 0.55), self.cap_value),
                 _ => {
                     let mut r = *first;
                     if i == 11 {
@@ -4931,8 +4949,7 @@ impl_composite!(OpAmpRealElm, ElmKind::OpAmpReal, 409, '\0', {
         self.textp[1] = t1;
         // The rails sit as close to the middle as the grid allows.
         let dn = self.comp.base.dn;
-        let rail_pos =
-            0.5 - ((dn / 2.0) % self.grid_size as f64) / (ww as f64 * 2.0);
+        let rail_pos = 0.5 - ((dn / 2.0) % self.grid_size as f64) / (ww as f64 * 2.0);
         let (r1a, r2a) = interp_point2(lead1, lead2, rail_pos, (hs * 2) as f64 * (1.0 - rail_pos));
         self.rail1p[1] = r1a;
         self.rail2p[1] = r2a;
@@ -4989,11 +5006,8 @@ impl_composite!(OpAmpRealElm, ElmKind::OpAmpReal, 409, '\0', {
         draw_centered_text(d, "-", self.textp[0].x, self.textp[0].y - 2);
         draw_centered_text(d, "+", self.textp[1].x, self.textp[1].y);
         for i in 0..5 {
-            self.cur_counts[i] = crate::elm::dot_count_add(
-                self.get_current_into_node(i),
-                self.cur_counts[i],
-                ctx.s,
-            );
+            self.cur_counts[i] =
+                crate::elm::dot_count_add(self.get_current_into_node(i), self.cur_counts[i], ctx.s);
         }
         self.draw_dots_range(d, ctx, self.in1p[1], self.in1p[0], self.cur_counts[0]);
         self.draw_dots_range(d, ctx, self.in2p[1], self.in2p[0], self.cur_counts[1]);
@@ -5013,7 +5027,10 @@ impl_composite!(OpAmpRealElm, ElmKind::OpAmpReal, 409, '\0', {
         arr[0] = format!("op-amp ({ty})");
         arr[1] = format!("V+ = {}", units::get_voltage_text(self.comp.base.volts[1]));
         arr[2] = format!("V- = {}", units::get_voltage_text(self.comp.base.volts[0]));
-        arr[3] = format!("Vout = {}", units::get_voltage_text(self.comp.base.volts[2]));
+        arr[3] = format!(
+            "Vout = {}",
+            units::get_voltage_text(self.comp.base.volts[2])
+        );
         arr[4] = format!(
             "Iout = {}",
             units::get_current_text(self.get_current_into_node(2))
@@ -5022,7 +5039,10 @@ impl_composite!(OpAmpRealElm, ElmKind::OpAmpReal, 409, '\0', {
     fn edit_info(&self, n: usize) -> Option<EditInfo> {
         match n {
             0 => Some(EditInfo::text("Slew Rate (V/usec)", self.slew_rate)),
-            1 => Some(EditInfo::text("Output Current Limit (A)", self.current_limit)),
+            1 => Some(EditInfo::text(
+                "Output Current Limit (A)",
+                self.current_limit,
+            )),
             2 => Some(EditInfo::checkbox(
                 "Swap Inputs",
                 0.0,
@@ -5082,8 +5102,7 @@ impl OpAmpRealElm {
 /// `OptocouplerElm`'s transfer curve, from
 /// <http://www.cel.com/pdf/appnotes/an3017.pdf>.
 const OPTOCOUPLER_EXPR: &str = "max(0,min(.0001, select(i-.003, (-80000000000*(i)^5+800000000*(i)^4-3000000*(i)^3+5177.2*(i)^2+.2453*(i)-.00005)*1.04/700, (9000000*(i)^5-998113*(i)^4+42174*(i)^3-861.32*(i)^2+9.0836*(i)-.0078)*.945/700)))";
-const OPTOCOUPLER_MODEL: &str =
-    "DiodeElm 6 1\rCCCSElm 1 2 3 4\rNTransistorElm 3 4 5";
+const OPTOCOUPLER_MODEL: &str = "DiodeElm 6 1\rCCCSElm 1 2 3 4\rNTransistorElm 3 4 5";
 const OPTOCOUPLER_NODES: [i32; 4] = [6, 2, 4, 5];
 
 pub struct OptocouplerElm {
@@ -5232,11 +5251,7 @@ impl_composite!(OptocouplerElm, ElmKind::Optocoupler, 407, '\0', {
         let p2 = self.comp.post(2);
         let p3 = self.comp.post(3);
         let midp = (p2.y + p3.y) / 2;
-        if let Some(tr) = self
-            .comp
-            .comp_elm_list
-            .get_mut(self.transistor_index)
-        {
+        if let Some(tr) = self.comp.comp_elm_list.get_mut(self.transistor_index) {
             tr.set_position(p2.x - 40, midp, p2.x - 24, midp);
             self.stubs[2] = tr.post(1);
             self.stubs[3] = tr.post(2);
@@ -5424,12 +5439,8 @@ impl_composite!(DarlingtonElm, ElmKind::DarlingtonElm, 400, '\0', {
         let (c0, e0) = interp_point2(point1, point2, 1.0, hs2 as f64);
         self.coll[0] = c0;
         self.emit[0] = e0;
-        self.coll2[0] = interp_point_offset(
-            point1,
-            point2,
-            1.0,
-            (hs2 - 5 * dsign * self.pnp) as f64,
-        );
+        self.coll2[0] =
+            interp_point_offset(point1, point2, 1.0, (hs2 - 5 * dsign * self.pnp) as f64);
         let (r0, r1) = interp_point2(point1, point2, 1.0 - 16.0 / dn, hs as f64);
         self.rect[0] = r0;
         self.rect[1] = r1;
@@ -5493,23 +5504,14 @@ impl_composite!(DarlingtonElm, ElmKind::DarlingtonElm, 400, '\0', {
             d.set_color(&crate::color::Color::GRAY);
         }
         draw_thick_line(d, point1, self.base_pt);
-        self.curcount_b = crate::elm::dot_count_add(
-            self.get_current_into_node(0),
-            self.curcount_b,
-            ctx.s,
-        );
+        self.curcount_b =
+            crate::elm::dot_count_add(self.get_current_into_node(0), self.curcount_b, ctx.s);
         self.draw_dots_range(d, ctx, self.base_pt, point1, self.curcount_b);
-        self.curcount_c = crate::elm::dot_count_add(
-            self.get_current_into_node(1),
-            self.curcount_c,
-            ctx.s,
-        );
+        self.curcount_c =
+            crate::elm::dot_count_add(self.get_current_into_node(1), self.curcount_c, ctx.s);
         self.draw_dots_range(d, ctx, self.coll[1], self.coll[0], self.curcount_c);
-        self.curcount_e = crate::elm::dot_count_add(
-            self.get_current_into_node(2),
-            self.curcount_e,
-            ctx.s,
-        );
+        self.curcount_e =
+            crate::elm::dot_count_add(self.get_current_into_node(2), self.curcount_e, ctx.s);
         self.draw_dots_range(d, ctx, self.emit[1], self.emit[0], self.curcount_e);
         let c = ctx.voltage_color(self.comp.base.volts[0], hl);
         d.set_color(&c);
@@ -5629,8 +5631,13 @@ impl CustomCompositeElm {
         let external: Vec<i32> = model.ext_list.iter().map(|e| e.node).collect();
         match st {
             Some(toks) => {
-                self.comp
-                    .load_composite(Some(toks), &model.node_list, &external, models, grid_size);
+                self.comp.load_composite(
+                    Some(toks),
+                    &model.node_list,
+                    &external,
+                    models,
+                    grid_size,
+                );
             }
             None => {
                 let mut t = Tokens::with_delims(&model.elm_dump, " ");
@@ -5727,11 +5734,9 @@ impl_composite!(CustomCompositeElm, ElmKind::CustomComposite, 410, '\0', {
         let volts = self.comp.base.volts.clone();
         let hl = self.needs_highlight(ctx);
         self.chip.draw_chip(d, ctx, &volts, hl);
-        self.comp.base.bbox = self.chip.set_points(
-            self.comp.base.x,
-            self.comp.base.y,
-            self.chip_flags,
-        );
+        self.comp.base.bbox =
+            self.chip
+                .set_points(self.comp.base.x, self.comp.base.y, self.chip_flags);
     }
     fn get_info(&self, arr: &mut Vec<String>) {
         let name = self
@@ -5761,10 +5766,7 @@ impl_composite!(CustomCompositeElm, ElmKind::CustomComposite, 410, '\0', {
                 } else {
                     self.model_choices.clone()
                 };
-                let sel = opts
-                    .iter()
-                    .position(|m| *m == self.model_name)
-                    .unwrap_or(0) as i32;
+                let sel = opts.iter().position(|m| *m == self.model_name).unwrap_or(0) as i32;
                 Some(EditInfo::choice("Model Name", opts, sel))
             }
             1 => Some(EditInfo::button("Edit Model", "Edit Model")),
@@ -5787,8 +5789,7 @@ impl_composite!(CustomCompositeElm, ElmKind::CustomComposite, 410, '\0', {
 /// `CrystalElm.modelString`: the parallel (holder) capacitance straight across
 /// the terminals, and the motional branch — series capacitance, inductance and
 /// resistance — that gives quartz its very sharp series resonance.
-const CRYSTAL_MODEL: &str =
-    "CapacitorElm 1 2\rCapacitorElm 1 3\rInductorElm 3 4\rResistorElm 4 2";
+const CRYSTAL_MODEL: &str = "CapacitorElm 1 2\rCapacitorElm 1 3\rInductorElm 3 4\rResistorElm 4 2";
 /// `CrystalElm.modelExternalNodes`: the two posts are model nodes 1 and 2.
 const CRYSTAL_NODES: [i32; 2] = [1, 2];
 
@@ -5881,13 +5882,8 @@ impl CrystalElm {
             plate2: [Point::new(0, 0); 2],
             sandwich_points: [Point::new(0, 0); 4],
         };
-        e.comp.load_composite(
-            Some(toks),
-            CRYSTAL_MODEL,
-            &CRYSTAL_NODES,
-            models,
-            grid_size,
-        );
+        e.comp
+            .load_composite(Some(toks), CRYSTAL_MODEL, &CRYSTAL_NODES, models, grid_size);
         e.comp
             .base
             .alloc(e.comp.post_count() + e.comp.internal_node_count());
@@ -6025,7 +6021,11 @@ impl_composite!(CrystalElm, ElmKind::Crystal, 412, '\0', {
         let c = ctx.voltage_color(v, hl);
         d.set_color(&c);
         for i in 0..4 {
-            draw_thick_line(d, self.sandwich_points[i], self.sandwich_points[(i + 1) % 4]);
+            draw_thick_line(
+                d,
+                self.sandwich_points[i],
+                self.sandwich_points[(i + 1) % 4],
+            );
         }
 
         let cc = self.update_dot_count(ctx);
@@ -6185,7 +6185,10 @@ mod tests {
             ("179 32 32 96 32 0 1.0", ElmKind::Cc2),
             ("180 32 32 96 32 0 0.1 1e10", ElmKind::TriState),
             ("182 96 48 160 48 0 0.5 1.66 3.33 5 0", ElmKind::Schmitt),
-            ("183 96 48 160 48 0 0.5 1.66 3.33 5 0", ElmKind::InvertingSchmitt),
+            (
+                "183 96 48 160 48 0 0.5 1.66 3.33 5 0",
+                ElmKind::InvertingSchmitt,
+            ),
             ("212 32 32 128 32 0 2 3*(a-b)", ElmKind::Vcvs),
             ("213 32 32 128 32 0 2 a*b", ElmKind::Vccs),
             ("214 32 32 128 32 0 2 1000*a", ElmKind::Ccvs),
@@ -6378,10 +6381,7 @@ mod tests {
             ..EditInfo::text("Output Function", 0.0)
         };
         s.elms[0].set_edit_value(0, &ei, &mut st);
-        assert_eq!(
-            s.elms[0].edit_info(0).unwrap().text_value().unwrap(),
-            "a+b"
-        );
+        assert_eq!(s.elms[0].edit_info(0).unwrap().text_value().unwrap(), "a+b");
         // The new expression is parsed, so it evaluates as typed.
         let mut vals = ExprState::new();
         vals.values[0] = 1.0;
@@ -6789,7 +6789,8 @@ mod tests {
         // `. name flags sizeX sizeY extCount  (name node pos side)*  nodeList  elmDump`
         // The netlist is one resistor from external node 2 to ground, and the
         // child dumps are the escaped save lines: `0\s1000` for the resistor.
-        let model = ". sub 0 4 2 2 a 2 0 2 b 1 0 2 ResistorElm\\s1\\s2\\rGroundElm\\s1 0\\\\s1000\\s0";
+        let model =
+            ". sub 0 4 2 2 a 2 0 2 b 1 0 2 ResistorElm\\s1\\s2\\rGroundElm\\s1 0\\\\s1000\\s0";
         let text = format!("{OPTS}\n{model}\n410 0 0 64 64 0 sub\n");
         let mut s = Simulator::new();
         read_circuit(&mut s, &text, RC_NO_CENTER);

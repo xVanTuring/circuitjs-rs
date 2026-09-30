@@ -19,33 +19,142 @@ use circuit_core::sim::Simulator;
 /// make-before-break switch, which the original constructs but files under no
 /// menu.
 const MENU_CLASSES: &[&str] = &[
-    "A4988Elm", "Dht22Elm", "Hc165Elm", "Hcsr04Elm", "StepperMotorElm",
-    "ACRailElm", "ACVoltageElm", "ADCElm", "AnalogSwitch2Elm", "AnalogSwitchElm", "AndGateElm",
-    "ArduinoUnoElm", "AudioInputElm", "AudioOutputElm", "BoxElm", "CapacitorElm", "CC2Elm",
-    "CC2NegElm", "CCCSElm", "CCVSElm", "ClockElm", "ComparatorElm", "CounterElm", "CurrentElm",
-    "CustomTransformerElm", "DACElm", "DCMotorElm", "DCVoltageElm", "DeMultiplexerElm",
-    "DFlipFlopElm", "DiacElm", "DiodeElm", "FullAdderElm", "FuseElm", "GroundElm",
-    "HalfAdderElm", "Hc595Elm", "InductorElm", "InverterElm", "InvertingSchmittElm",
-    "JKFlipFlopElm", "LabeledNodeElm", "LampElm", "LatchElm", "Lcd1602Elm", "Lcd1602I2cElm",
-    "Lcd2004Elm", "Lcd2004I2cElm", "LDRElm", "LEDArrayElm", "LedBarGraphElm", "LEDElm",
-    "LogicInputElm", "LogicOutputElm", "MBBSwitchElm", "MemristorElm", "MonostableElm",
-    "MultiplexerElm", "NandGateElm", "NJfetElm", "NMosfetElm", "NoiseElm", "NorGateElm",
-    "NPNDarlingtonElm", "NTransistorElm", "OpAmpElm", "OpAmpRealElm", "OpAmpSwapElm",
-    "OptocouplerElm", "OrGateElm", "OTAElm", "OutputElm", "PhaseCompElm", "PisoShiftElm",
-    "PJfetElm", "PMosfetElm", "PNPDarlingtonElm", "PolarCapacitorElm", "PotElm", "ProbeElm",
-    "PTransistorElm", "PushSwitchElm", "RailElm", "RelayElm", "ResistorElm", "RgbLedElm",
-    "RingCounterElm", "SchmittElm", "SCRElm", "SeqGenElm", "ServoElm", "SevenSegDecoderElm",
-    "SevenSegElm", "SipoShiftElm", "SparkGapElm", "SquareRailElm", "SRAMElm", "Switch2Elm",
-    "SwitchElm", "TappedTransformerElm", "TextElm", "TFlipFlopElm", "ThermistorNTCElm",
-    "TimeDelayRelayElm", "TimerElm", "TransformerElm", "TransLineElm", "TriacElm", "TriodeElm",
-    "TriStateElm", "TunnelDiodeElm", "VaractorElm", "VarRailElm", "VCCSElm", "VCOElm",
-    "VCVSElm", "WireElm", "XorGateElm", "ZenerElm",
+    "A4988Elm",
+    "Dht22Elm",
+    "Hc165Elm",
+    "Hcsr04Elm",
+    "StepperMotorElm",
+    "ACRailElm",
+    "ACVoltageElm",
+    "ADCElm",
+    "AnalogSwitch2Elm",
+    "AnalogSwitchElm",
+    "AndGateElm",
+    "ArduinoUnoElm",
+    "AudioInputElm",
+    "AudioOutputElm",
+    "BoxElm",
+    "CapacitorElm",
+    "CC2Elm",
+    "CC2NegElm",
+    "CCCSElm",
+    "CCVSElm",
+    "ClockElm",
+    "ComparatorElm",
+    "CounterElm",
+    "CurrentElm",
+    "CustomTransformerElm",
+    "DACElm",
+    "DCMotorElm",
+    "DCVoltageElm",
+    "DeMultiplexerElm",
+    "DFlipFlopElm",
+    "DiacElm",
+    "DiodeElm",
+    "FullAdderElm",
+    "FuseElm",
+    "GroundElm",
+    "HalfAdderElm",
+    "Hc595Elm",
+    "InductorElm",
+    "InverterElm",
+    "InvertingSchmittElm",
+    "JKFlipFlopElm",
+    "LabeledNodeElm",
+    "LampElm",
+    "LatchElm",
+    "Lcd1602Elm",
+    "Lcd1602I2cElm",
+    "Lcd2004Elm",
+    "Lcd2004I2cElm",
+    "LDRElm",
+    "LEDArrayElm",
+    "LedBarGraphElm",
+    "LEDElm",
+    "LogicInputElm",
+    "LogicOutputElm",
+    "MBBSwitchElm",
+    "MemristorElm",
+    "MonostableElm",
+    "MultiplexerElm",
+    "NandGateElm",
+    "NJfetElm",
+    "NMosfetElm",
+    "NoiseElm",
+    "NorGateElm",
+    "NPNDarlingtonElm",
+    "NTransistorElm",
+    "OpAmpElm",
+    "OpAmpRealElm",
+    "OpAmpSwapElm",
+    "OptocouplerElm",
+    "OrGateElm",
+    "OTAElm",
+    "OutputElm",
+    "PhaseCompElm",
+    "PisoShiftElm",
+    "PJfetElm",
+    "PMosfetElm",
+    "PNPDarlingtonElm",
+    "PolarCapacitorElm",
+    "PotElm",
+    "ProbeElm",
+    "PTransistorElm",
+    "PushSwitchElm",
+    "RailElm",
+    "RelayElm",
+    "ResistorElm",
+    "RgbLedElm",
+    "RingCounterElm",
+    "SchmittElm",
+    "SCRElm",
+    "SeqGenElm",
+    "ServoElm",
+    "SevenSegDecoderElm",
+    "SevenSegElm",
+    "SipoShiftElm",
+    "SparkGapElm",
+    "SquareRailElm",
+    "SRAMElm",
+    "Switch2Elm",
+    "SwitchElm",
+    "TappedTransformerElm",
+    "TextElm",
+    "TFlipFlopElm",
+    "ThermistorNTCElm",
+    "TimeDelayRelayElm",
+    "TimerElm",
+    "TransformerElm",
+    "TransLineElm",
+    "TriacElm",
+    "TriodeElm",
+    "TriStateElm",
+    "TunnelDiodeElm",
+    "VaractorElm",
+    "VarRailElm",
+    "VCCSElm",
+    "VCOElm",
+    "VCVSElm",
+    "WireElm",
+    "XorGateElm",
+    "ZenerElm",
 ];
 
 /// Classes this repository added; the original has no `noDiagonal` to compare.
 const PORT_ONLY: &[&str] = &[
-    "A4988Elm", "ArduinoUnoElm", "Dht22Elm", "Hc165Elm", "Hc595Elm", "Hcsr04Elm", "Lcd1602Elm",
-    "Lcd1602I2cElm", "Lcd2004Elm", "Lcd2004I2cElm", "LedBarGraphElm", "RgbLedElm", "ServoElm",
+    "A4988Elm",
+    "ArduinoUnoElm",
+    "Dht22Elm",
+    "Hc165Elm",
+    "Hc595Elm",
+    "Hcsr04Elm",
+    "Lcd1602Elm",
+    "Lcd1602I2cElm",
+    "Lcd2004Elm",
+    "Lcd2004I2cElm",
+    "LedBarGraphElm",
+    "RgbLedElm",
+    "ServoElm",
     "StepperMotorElm",
 ];
 
@@ -55,17 +164,66 @@ const PORT_ONLY: &[&str] = &[
 /// `JfetElm` below it), `DarlingtonElm`, `OptocouplerElm`, `RelayElm`,
 /// `TriodeElm`, `Switch2Elm`, `MBBSwitchElm`, the transformers and `TransLineElm`.
 const JAVA_NO_DIAGONAL: &[&str] = &[
-    "ADCElm", "AndGateElm", "CC2Elm", "CC2NegElm", "CCCSElm", "CCVSElm", "ComparatorElm",
-    "CounterElm", "CustomTransformerElm", "DACElm", "DeMultiplexerElm", "DFlipFlopElm",
-    "FullAdderElm", "HalfAdderElm", "InverterElm", "InvertingSchmittElm", "JKFlipFlopElm",
-    "LatchElm", "LEDArrayElm", "MBBSwitchElm", "MonostableElm", "MultiplexerElm", "NandGateElm",
-    "NJfetElm", "NMosfetElm", "NorGateElm", "NPNDarlingtonElm", "NTransistorElm", "OpAmpElm",
-    "OpAmpRealElm", "OpAmpSwapElm", "OptocouplerElm", "OrGateElm", "OTAElm", "PhaseCompElm",
-    "PisoShiftElm", "PJfetElm", "PMosfetElm", "PNPDarlingtonElm", "PTransistorElm",
-    "RelayElm", "RingCounterElm", "SchmittElm", "SeqGenElm", "SevenSegDecoderElm",
-    "SevenSegElm", "SipoShiftElm", "SRAMElm", "Switch2Elm", "TappedTransformerElm",
-    "TFlipFlopElm", "TimeDelayRelayElm", "TimerElm", "TransformerElm", "TransLineElm",
-    "TriodeElm", "VCCSElm", "VCOElm", "VCVSElm", "XorGateElm",
+    "ADCElm",
+    "AndGateElm",
+    "CC2Elm",
+    "CC2NegElm",
+    "CCCSElm",
+    "CCVSElm",
+    "ComparatorElm",
+    "CounterElm",
+    "CustomTransformerElm",
+    "DACElm",
+    "DeMultiplexerElm",
+    "DFlipFlopElm",
+    "FullAdderElm",
+    "HalfAdderElm",
+    "InverterElm",
+    "InvertingSchmittElm",
+    "JKFlipFlopElm",
+    "LatchElm",
+    "LEDArrayElm",
+    "MBBSwitchElm",
+    "MonostableElm",
+    "MultiplexerElm",
+    "NandGateElm",
+    "NJfetElm",
+    "NMosfetElm",
+    "NorGateElm",
+    "NPNDarlingtonElm",
+    "NTransistorElm",
+    "OpAmpElm",
+    "OpAmpRealElm",
+    "OpAmpSwapElm",
+    "OptocouplerElm",
+    "OrGateElm",
+    "OTAElm",
+    "PhaseCompElm",
+    "PisoShiftElm",
+    "PJfetElm",
+    "PMosfetElm",
+    "PNPDarlingtonElm",
+    "PTransistorElm",
+    "RelayElm",
+    "RingCounterElm",
+    "SchmittElm",
+    "SeqGenElm",
+    "SevenSegDecoderElm",
+    "SevenSegElm",
+    "SipoShiftElm",
+    "SRAMElm",
+    "Switch2Elm",
+    "TappedTransformerElm",
+    "TFlipFlopElm",
+    "TimeDelayRelayElm",
+    "TimerElm",
+    "TransformerElm",
+    "TransLineElm",
+    "TriodeElm",
+    "VCCSElm",
+    "VCOElm",
+    "VCVSElm",
+    "XorGateElm",
 ];
 
 const G: i32 = 16;
@@ -75,7 +233,8 @@ const Y0: i32 = 320;
 /// Drag a part out from `(X0, Y0)` to `to`, as the add gesture does. Returns
 /// its index, or `None` when the part refused that shape.
 fn place(s: &mut Simulator, name: &str, to: (i32, i32)) -> Option<usize> {
-    let i = Editor::add_element(s, name, X0, Y0).unwrap_or_else(|| panic!("{name} is not constructible"));
+    let i = Editor::add_element(s, name, X0, Y0)
+        .unwrap_or_else(|| panic!("{name} is not constructible"));
     Editor::finish_add(s, i, to.0, to.1).then_some(i)
 }
 
@@ -115,14 +274,18 @@ fn parts_the_original_keeps_straight_are_kept_straight_new_or_loaded() {
             wrong.push(format!("{name} (new)"));
         }
         let mut s = Simulator::new();
-        place(&mut s, name, (X0 + 64, Y0 + 48)).unwrap_or_else(|| panic!("{name} refused a 64x48 drag"));
+        place(&mut s, name, (X0 + 64, Y0 + 48))
+            .unwrap_or_else(|| panic!("{name} refused a 64x48 drag"));
         let r = reloaded(&s);
         assert_eq!(r.elms.len(), 1, "{name}: reload");
         if r.elms[0].base().no_diagonal != expected {
             wrong.push(format!("{name} (loaded)"));
         }
     }
-    assert!(wrong.is_empty(), "no_diagonal differs from the original for {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "no_diagonal differs from the original for {wrong:?}"
+    );
 }
 
 /// `CircuitElm.drag` with `noDiagonal`: a diagonal drag snaps to the axis the
@@ -162,18 +325,34 @@ fn resizing_keeps_a_straight_part_straight_and_its_pins_on_the_grid() {
             continue;
         }
         let mut s = Simulator::new();
-        let i = place(&mut s, name, (X0 + 64, Y0)).unwrap_or_else(|| panic!("{name} refused a horizontal drag"));
+        let i = place(&mut s, name, (X0 + 64, Y0))
+            .unwrap_or_else(|| panic!("{name} refused a horizontal drag"));
         // The far handle pulled 96 right and 64 down stays horizontal ...
         assert!(Editor::resize(&mut s, i, 1, X0 + 96, Y0 + 64), "{name}");
-        assert_eq!(ends(&s, i), (X0, Y0, X0 + 96, Y0), "{name}: far handle, mostly right");
+        assert_eq!(
+            ends(&s, i),
+            (X0, Y0, X0 + 96, Y0),
+            "{name}: far handle, mostly right"
+        );
         // ... and pulled 32 right and 128 down it turns vertical.
         assert!(Editor::resize(&mut s, i, 1, X0 + 32, Y0 + 128), "{name}");
-        assert_eq!(ends(&s, i), (X0, Y0, X0, Y0 + 128), "{name}: far handle, mostly down");
+        assert_eq!(
+            ends(&s, i),
+            (X0, Y0, X0, Y0 + 128),
+            "{name}: far handle, mostly down"
+        );
         // The near handle obeys the same rule about the far end (X0, Y0+128).
         assert!(Editor::resize(&mut s, i, 0, X0 + 64, Y0 + 32), "{name}");
-        assert_eq!(ends(&s, i), (X0, Y0 + 32, X0, Y0 + 128), "{name}: near handle");
+        assert_eq!(
+            ends(&s, i),
+            (X0, Y0 + 32, X0, Y0 + 128),
+            "{name}: near handle"
+        );
         for p in posts(&s, i) {
-            assert!(p.x % G == 0 && p.y % G == 0, "{name}: pin {p:?} is off the grid");
+            assert!(
+                p.x % G == 0 && p.y % G == 0,
+                "{name}: pin {p:?} is off the grid"
+            );
         }
         // What is on screen is what a reload gives.
         let r = reloaded(&s);
@@ -213,7 +392,10 @@ fn resizing_never_leaves_a_part_without_size() {
         assert!(!Editor::resize(&mut s, i, 1, X0 + 16, Y0), "{name}");
         assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0), "{name}: restored");
         assert_eq!(posts(&s, i), before, "{name}: pins restored");
-        assert!(posts(&s, i).iter().all(|p| *p != Point::new(0, 0)), "{name}");
+        assert!(
+            posts(&s, i).iter().all(|p| *p != Point::new(0, 0)),
+            "{name}"
+        );
     }
 
     // The same collapse through the row/column drags, which move points
@@ -236,7 +418,11 @@ fn a_resized_transformer_keeps_its_ends_apart_and_its_gap_in_step_with_a_reload(
     // Diagonal handles are how the gap is set, so they are not straightened.
     assert!(Editor::resize(&mut s, i, 1, X0 + 96, Y0 + 64));
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 96, Y0 + 64));
-    assert_eq!(s.elms[i].post(2), Point::new(X0, Y0 + 64), "the gap follows the handle");
+    assert_eq!(
+        s.elms[i].post(2),
+        Point::new(X0, Y0 + 64),
+        "the gap follows the handle"
+    );
     assert_eq!(posts(&reloaded(&s), 0), posts(&s, i), "reload");
     // Either handle onto the other's column is refused.
     assert!(!Editor::resize(&mut s, i, 1, X0, Y0 + 96));
@@ -245,8 +431,14 @@ fn a_resized_transformer_keeps_its_ends_apart_and_its_gap_in_step_with_a_reload(
 
     let mut s = Simulator::new();
     let i = place(&mut s, "CustomTransformerElm", (X0 + 64, Y0)).unwrap();
-    assert!(!Editor::resize(&mut s, i, 1, X0, Y0 + 64), "custom: same column");
-    assert!(Editor::resize(&mut s, i, 1, X0 + 96, Y0 + 16), "custom: free otherwise");
+    assert!(
+        !Editor::resize(&mut s, i, 1, X0, Y0 + 64),
+        "custom: same column"
+    );
+    assert!(
+        Editor::resize(&mut s, i, 1, X0 + 96, Y0 + 16),
+        "custom: free otherwise"
+    );
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 96, Y0 + 16));
     assert_eq!(posts(&reloaded(&s), 0), posts(&s, i), "custom: reload");
 }
@@ -263,14 +455,21 @@ fn a_resized_transformer_keeps_its_ends_apart_and_its_gap_in_step_with_a_reload(
 fn a_transformer_is_never_squeezed_into_a_line() {
     // Placing: too short is not created; too tall is cut to the length.
     let mut s = Simulator::new();
-    assert!(place(&mut s, "TransformerElm", (X0 + 16, Y0 + 192)).is_none(), "16 long");
+    assert!(
+        place(&mut s, "TransformerElm", (X0 + 16, Y0 + 192)).is_none(),
+        "16 long"
+    );
     let i = place(&mut s, "TransformerElm", (X0 + 48, Y0 + 192)).unwrap();
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 48, Y0 + 48));
     assert_eq!(s.elms[i].post(2), Point::new(X0, Y0 + 48), "gap 48");
     assert_eq!(posts(&reloaded(&s), 0), posts(&s, i), "reload");
     let mut s = Simulator::new();
     let i = place(&mut s, "TransformerElm", (X0 - 64, Y0 - 160)).unwrap();
-    assert_eq!(ends(&s, i), (X0, Y0, X0 - 64, Y0 - 64), "up and to the left");
+    assert_eq!(
+        ends(&s, i),
+        (X0, Y0, X0 - 64, Y0 - 64),
+        "up and to the left"
+    );
 
     // Resizing: the same two rules.
     let mut s = Simulator::new();
@@ -279,16 +478,25 @@ fn a_transformer_is_never_squeezed_into_a_line() {
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0 + 64));
     assert_eq!(s.elms[i].post(2), Point::new(X0, Y0 + 64));
     assert!(!Editor::resize(&mut s, i, 1, X0 + 16, Y0 + 16), "16 long");
-    assert!(!Editor::resize(&mut s, i, 0, X0 + 48, Y0), "handle 0 to 16 long");
+    assert!(
+        !Editor::resize(&mut s, i, 0, X0 + 48, Y0),
+        "handle 0 to 16 long"
+    );
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0 + 64));
     assert_eq!(posts(&reloaded(&s), 0), posts(&s, i), "reload");
 
     // The custom transformer's coil height is fixed, so only the length rule
     // applies to it.
     let mut s = Simulator::new();
-    assert!(place(&mut s, "CustomTransformerElm", (X0 + 16, Y0)).is_none(), "custom: 16 long");
+    assert!(
+        place(&mut s, "CustomTransformerElm", (X0 + 16, Y0)).is_none(),
+        "custom: 16 long"
+    );
     let i = place(&mut s, "CustomTransformerElm", (X0 + 64, Y0)).unwrap();
-    assert!(!Editor::resize(&mut s, i, 1, X0 + 16, Y0), "custom: 16 long");
+    assert!(
+        !Editor::resize(&mut s, i, 1, X0 + 16, Y0),
+        "custom: 16 long"
+    );
     assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0));
 }
 
@@ -338,7 +546,10 @@ fn only_parts_whose_shape_follows_the_far_point_are_resizable() {
         let j = place(&mut b, name, (X0 + 128, Y0)).unwrap();
         let follows = posts(&a, i) != posts(&b, j);
         if a.elms[i].resizable() != follows {
-            wrong.push(format!("{name}: resizable() = {}, shape follows = {follows}", a.elms[i].resizable()));
+            wrong.push(format!(
+                "{name}: resizable() = {}, shape follows = {follows}",
+                a.elms[i].resizable()
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -359,15 +570,26 @@ fn tri_state_buffers_and_analog_switches_keep_their_control_pin_on_the_grid() {
         // 64 right, 16 down: straightened to 64 long, whose half is 32.
         let i = place(&mut s, name, (X0 + 64, Y0 + 16)).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0), "{name}");
-        assert!(posts(&s, i).iter().all(|p| p.x % G == 0 && p.y % G == 0), "{name}: {:?}", posts(&s, i));
+        assert!(
+            posts(&s, i).iter().all(|p| p.x % G == 0 && p.y % G == 0),
+            "{name}: {:?}",
+            posts(&s, i)
+        );
         // 80 long (half 40) is refused; 96 long is accepted.
         assert!(!Editor::resize(&mut s, i, 1, X0 + 80, Y0), "{name}");
         assert_eq!(ends(&s, i), (X0, Y0, X0 + 64, Y0), "{name}");
         assert!(Editor::resize(&mut s, i, 1, X0 + 96, Y0), "{name}");
-        assert!(posts(&s, i).iter().all(|p| p.x % G == 0 && p.y % G == 0), "{name}: {:?}", posts(&s, i));
+        assert!(
+            posts(&s, i).iter().all(|p| p.x % G == 0 && p.y % G == 0),
+            "{name}: {:?}",
+            posts(&s, i)
+        );
         // Placing at a refused length never gets a size.
         let mut s = Simulator::new();
-        assert!(place(&mut s, name, (X0 + 48, Y0)).is_none(), "{name}: 48 long");
+        assert!(
+            place(&mut s, name, (X0 + 48, Y0)).is_none(),
+            "{name}: 48 long"
+        );
     }
 }
 

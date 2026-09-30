@@ -31,6 +31,7 @@ CircuitJS1（Paul Falstad / Iain Sharp 的电路仿真器）的 Rust 移植版�
 cargo test -p circuit-core            # 核心测试（含语料库回归，约 2 分钟）
 cargo test -p circuit-wasm            # wasm 绑定的宿主端测试
 cargo clippy --workspace --all-targets   # 必须 0 警告
+cargo fmt --all                          # 每个功能完成后、提交前都要跑（仓库保持 rustfmt 格式）
 
 # 语料库覆盖/健康报告：解析、运行、绘制全部 330 个示例电路，列尚未迁移的类型
 cargo run --release -p circuit-core --example corpus_report

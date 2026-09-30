@@ -103,8 +103,15 @@ fn the_led_chase_example_advances_one_led_at_a_time() {
     c.assert_clean();
 
     assert_eq!(ambiguous, 0, "some step had no single LED lit");
-    let lit: Vec<(usize, u32)> = runs.iter().filter_map(|(i, n)| i.map(|i| (i, *n))).collect();
-    assert!(lit.len() >= 7, "expected at least 7 runs, saw {}", lit.len());
+    let lit: Vec<(usize, u32)> = runs
+        .iter()
+        .filter_map(|(i, n)| i.map(|i| (i, *n)))
+        .collect();
+    assert!(
+        lit.len() >= 7,
+        "expected at least 7 runs, saw {}",
+        lit.len()
+    );
     // The first run is the tail of one already in progress, and the last is
     // cut off by the sampling window; in between the ring must step in order,
     // wrapping at the sixth LED, and every run must be the 300 timesteps
@@ -141,7 +148,11 @@ fn the_button_example_follows_the_switch() {
     c.sim.analyze_circuit();
     c.run(40);
     c.assert_clean();
-    assert_eq!(lit_mask(&c), 0b11_1111, "all six LEDs follow the button down",);
+    assert_eq!(
+        lit_mask(&c),
+        0b11_1111,
+        "all six LEDs follow the button down",
+    );
     let down = String::from_utf8(c.sim.elms[uno].take_serial().unwrap()).unwrap();
     assert_eq!(down, "down\r\n");
 
@@ -209,7 +220,10 @@ fn the_lcd_example_greets_and_counts_its_uptime() {
     // 272.
     c.run(300);
     c.assert_clean();
-    assert_eq!(lcd_lines(&c, lcd), vec!["Hello, Arduino! ", "uptime 1 s      "]);
+    assert_eq!(
+        lcd_lines(&c, lcd),
+        vec!["Hello, Arduino! ", "uptime 1 s      "]
+    );
 
     // loop() redraws every delay(200) plus the ~15 ms the redraw itself takes,
     // so the first pass to start after 2.0 s (step 488) lands a few passes
@@ -217,7 +231,10 @@ fn the_lcd_example_greets_and_counts_its_uptime() {
     // Step 560 sits well inside the "2 s" stretch.
     c.run(560 - 300);
     c.assert_clean();
-    assert_eq!(lcd_lines(&c, lcd), vec!["Hello, Arduino! ", "uptime 2 s      "]);
+    assert_eq!(
+        lcd_lines(&c, lcd),
+        vec!["Hello, Arduino! ", "uptime 2 s      "]
+    );
 }
 
 /// Everything the Uno has printed since the last call.
@@ -243,7 +260,10 @@ fn the_serial_lcd_example_shows_what_is_typed_and_the_button_clears_it() {
     c.run(320);
     c.assert_clean();
     assert!(serial_out(&mut c, uno).contains("button clears"));
-    assert_eq!(lcd_lines(&c, lcd), vec!["Type in Serial  ", "Button = clear  "]);
+    assert_eq!(
+        lcd_lines(&c, lcd),
+        vec!["Type in Serial  ", "Button = clear  "]
+    );
 
     // What the console sends for a line: the text and a newline. The first
     // character takes the prompt away; Enter moves to the second line.
@@ -260,7 +280,10 @@ fn the_serial_lcd_example_shows_what_is_typed_and_the_button_clears_it() {
     c.sim.elms[uno].serial_input(b"abcdefghijklmnopqrstuvwxyz0123456789");
     c.run(100);
     c.assert_clean();
-    assert_eq!(lcd_lines(&c, lcd), vec!["qrstuvwxyz012345", "6789            "]);
+    assert_eq!(
+        lcd_lines(&c, lcd),
+        vec!["qrstuvwxyz012345", "6789            "]
+    );
 
     // Pressing the push button clears the panel and says so on the console.
     // The press is held for 40 ms of firmware time, about as long as a click;

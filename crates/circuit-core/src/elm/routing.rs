@@ -162,8 +162,7 @@ pub struct GroundElm {
 }
 
 /// The original remembered the last chosen symbol in a static.
-pub static LAST_GROUND_SYMBOL: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(0);
+pub static LAST_GROUND_SYMBOL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 impl GroundElm {
     pub fn new(x: i32, y: i32) -> Self {
@@ -338,14 +337,7 @@ impl LabeledNodeElm {
         e
     }
 
-    pub fn undump(
-        x1: i32,
-        y1: i32,
-        x2: i32,
-        y2: i32,
-        f: i32,
-        toks: &mut Tokens,
-    ) -> Option<Self> {
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
         let mut text = toks.next()?;
         if f & LN_FLAG_ESCAPE == 0 {
             // old-style dump before escape/unescape
@@ -432,12 +424,7 @@ impl Elm for LabeledNodeElm {
         }
     }
 
-    fn set_node_with(
-        &mut self,
-        p: usize,
-        n: NodeRef,
-        labeled: &mut HashMap<String, NodeRef>,
-    ) {
+    fn set_node_with(&mut self, p: usize, n: NodeRef, labeled: &mut HashMap<String, NodeRef>) {
         self.base.nodes[p] = n;
         if p == 1 {
             labeled.insert(self.text.clone(), n);

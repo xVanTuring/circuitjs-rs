@@ -55,7 +55,7 @@ pub mod sim;
 pub mod units;
 
 pub use color::Color;
-pub use elm::{Elm, ElmKind, EditInfo};
+pub use elm::{EditInfo, Elm, ElmKind};
 pub use geom::{Point, Rect};
 pub use rng::Rng;
 pub use sim::{Simulator, State, RC_NO_CENTER, RC_RETAIN, RC_SUBCIRCUITS};

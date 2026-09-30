@@ -69,8 +69,8 @@ fn init_and_print(text: &str) -> Vec<I2cEvent> {
     send(&mut out, 0x0C, false); // display on, cursor off
     send(&mut out, 0x01, false); // clear
     send(&mut out, 0x06, false); // entry mode: increment
-    // `backlight()` ors P3 into every byte from here on; the writes above
-    // left it clear, which is why the panel starts dark.
+                                 // `backlight()` ors P3 into every byte from here on; the writes above
+                                 // left it clear, which is why the panel starts dark.
     out.push(I2cEvent::Written(0x08));
     for b in text.bytes() {
         send(&mut out, b, true);
@@ -369,9 +369,14 @@ fn the_liquidcrystal_i2c_library_drives_the_module_through_wire() {
     );
     let mut info = vec![String::new(); 8];
     c.sim.elms[lcd].get_info(&mut info);
-    assert_eq!(info[2], "backlight on", "backlight() ors 0x08 into every byte");
+    assert_eq!(
+        info[2], "backlight on",
+        "backlight() ors 0x08 into every byte"
+    );
 
-    let console = c.sim.elms[uno].take_serial().expect("the Uno has a console");
+    let console = c.sim.elms[uno]
+        .take_serial()
+        .expect("the Uno has a console");
     assert_eq!(String::from_utf8(console).unwrap(), "0 2\r\n");
 }
 
@@ -471,10 +476,16 @@ impl ParallelBus {
 #[test]
 fn a_parallel_module_latches_the_data_lines_on_es_falling_edge() {
     let mut c = Circuit::new(&parallel_bench("224 0 0 256 94 0"));
-    assert!(c.sim.bad_connection_list.is_empty(), "{:?}", c.sim.bad_connection_list);
+    assert!(
+        c.sim.bad_connection_list.is_empty(),
+        "{:?}",
+        c.sim.bad_connection_list
+    );
     c.run(2);
     let lcd = c.elm(ElmKind::Lcd1602);
-    let mut bus = ParallelBus { levels: [false; 11] };
+    let mut bus = ParallelBus {
+        levels: [false; 11],
+    };
 
     // The 8-bit interface it powers up in: function set, display on, clear,
     // entry mode, then two characters.
@@ -489,7 +500,11 @@ fn a_parallel_module_latches_the_data_lines_on_es_falling_edge() {
     bus.set(&mut c, 2, true);
     assert_eq!(panel(&c, lcd)[0], "                ");
     bus.set(&mut c, 2, false);
-    assert_eq!(panel(&c, lcd)[0], "H               ", "0x48 on the falling edge");
+    assert_eq!(
+        panel(&c, lcd)[0],
+        "H               ",
+        "0x48 on the falling edge"
+    );
     bus.write(&mut c, true, b'i');
     c.assert_clean();
 
@@ -503,12 +518,14 @@ fn a_parallel_module_latches_the_data_lines_on_es_falling_edge() {
 
 #[test]
 fn a_parallel_module_with_no_supply_ignores_its_pins() {
-    let unpowered =
-        parallel_bench("224 0 0 256 94 0").replace("R 16 0 16 -48 0 0 40 5 0 0 0.5", "g 16 0 16 -16 0");
+    let unpowered = parallel_bench("224 0 0 256 94 0")
+        .replace("R 16 0 16 -48 0 0 40 5 0 0 0.5", "g 16 0 16 -16 0");
     let mut c = Circuit::new(&unpowered);
     c.run(2);
     let lcd = c.elm(ElmKind::Lcd1602);
-    let mut bus = ParallelBus { levels: [false; 11] };
+    let mut bus = ParallelBus {
+        levels: [false; 11],
+    };
     for cmd in [0x38, 0x0C] {
         bus.write(&mut c, false, cmd);
     }
@@ -561,7 +578,14 @@ fn uno_with_parallel_lcd(hex: &str, lcd: &str, uno_first: bool) -> String {
     ] {
         parts.push(format!("207 {x} 0 {x} -16 0 {name}"));
     }
-    for (y, name) in [(48, "D7"), (64, "D6"), (80, "D5"), (96, "D4"), (192, "E"), (208, "RS")] {
+    for (y, name) in [
+        (48, "D7"),
+        (64, "D6"),
+        (80, "D5"),
+        (96, "D4"),
+        (192, "E"),
+        (208, "RS"),
+    ] {
         parts.push(format!("207 0 {y} -16 {y} 0 {name}"));
     }
     parts.join("\n")
@@ -589,7 +613,11 @@ fn a_sketch_drives_a_parallel_module_through_one_microsecond_strobes() {
             "224 -400 0 -144 94 0",
             first_uno,
         ));
-        assert!(c.sim.bad_connection_list.is_empty(), "{:?}", c.sim.bad_connection_list);
+        assert!(
+            c.sim.bad_connection_list.is_empty(),
+            "{:?}",
+            c.sim.bad_connection_list
+        );
         let module = c.elm(ElmKind::Lcd1602);
 
         // setup() waits 50 ms (100 steps) and needs about 16 more to send

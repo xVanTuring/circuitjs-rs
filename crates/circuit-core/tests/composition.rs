@@ -62,7 +62,12 @@ fn series_resistors_divide_in_proportion() {
         // KVL from the top: the drop across R1 is I*R1.
         assert_close(c.v(16, 32), v - i * r1, 1e-6, "series midpoint");
         assert_close(c.v(16, 32), v * r2 / (r1 + r2), 1e-6, "divider ratio");
-        assert_close(c.current(c.elm(ElmKind::Resistor)), i, 1e-6, "series current");
+        assert_close(
+            c.current(c.elm(ElmKind::Resistor)),
+            i,
+            1e-6,
+            "series current",
+        );
     }
 }
 
@@ -87,13 +92,28 @@ fn parallel_resistors_combine_as_the_reciprocal_sum() {
         ]));
         c.run_until_settled();
         c.assert_clean();
-        assert_close(c.current(c.elms(ElmKind::Resistor)[0]), v / r1, 1e-6, "branch 1");
-        assert_close(c.current(c.elms(ElmKind::Resistor)[1]), v / r2, 1e-6, "branch 2");
+        assert_close(
+            c.current(c.elms(ElmKind::Resistor)[0]),
+            v / r1,
+            1e-6,
+            "branch 1",
+        );
+        assert_close(
+            c.current(c.elms(ElmKind::Resistor)[1]),
+            v / r2,
+            1e-6,
+            "branch 2",
+        );
         let total = v / r1 + v / r2;
         assert_close(total, v / req, 1e-9, "equivalent resistance is consistent");
         // The source delivers `total` out of its positive post (post 1), which
         // reads as a positive element current.
-        assert_close(c.current(c.elm(ElmKind::Voltage)), total, 1e-6, "source current");
+        assert_close(
+            c.current(c.elm(ElmKind::Voltage)),
+            total,
+            1e-6,
+            "source current",
+        );
     }
 }
 
@@ -128,7 +148,12 @@ fn a_loaded_divider_sags_below_its_open_circuit_ratio() {
         c.v(16, 32) < v * r2 / (r1 + r2) - 1.0,
         "the load must pull the output below the unloaded ratio"
     );
-    assert_close(c.current(c.elms(ElmKind::Resistor)[2]), vout / rl, 1e-5, "load current");
+    assert_close(
+        c.current(c.elms(ElmKind::Resistor)[2]),
+        vout / rl,
+        1e-5,
+        "load current",
+    );
     assert_close(
         c.current(c.elms(ElmKind::Resistor)[0]),
         v / (r1 + r2p),
@@ -185,7 +210,12 @@ fn power_delivered_equals_power_dissipated() {
     assert_close(dissipated, i_series * i_series * 4000.0, 1e-9, "I^2R sum");
     assert_close(dissipated, 25e-3, 1e-9, "25 mW");
     // The source's get_power is negative when it delivers.
-    assert_close(c.power(c.elm(ElmKind::Voltage)), -dissipated, 1e-9, "source power");
+    assert_close(
+        c.power(c.elm(ElmKind::Voltage)),
+        -dissipated,
+        1e-9,
+        "source power",
+    );
 
     // Parallel: 10 V over 1k || 2k -> 100 mW + 50 mW = 150 mW.
     let mut c = Circuit::new(&join(&[
@@ -202,7 +232,12 @@ fn power_delivered_equals_power_dissipated() {
     c.assert_clean();
     let dissipated: f64 = c.elms(ElmKind::Resistor).iter().map(|&r| c.power(r)).sum();
     assert_close(dissipated, 0.1 + 0.05, 1e-9, "parallel dissipation");
-    assert_close(-c.power(c.elm(ElmKind::Voltage)), dissipated, 1e-9, "source balances");
+    assert_close(
+        -c.power(c.elm(ElmKind::Voltage)),
+        dissipated,
+        1e-9,
+        "source balances",
+    );
 }
 
 /// Branch currents at a node must sum: a shared series resistor feeds two
@@ -431,7 +466,12 @@ fn current_source_into_a_resistor_sets_i_times_r() {
         assert_close(c.v(16, 0), amps * ohms, 1e-6, "I*R");
         // Current flows out of the top post, down the resistor to ground, so
         // the resistor's own current (post 0 minus post 1) reads positive.
-        assert_close(c.current(c.elm(ElmKind::Resistor)), amps, 1e-6, "resistor current");
+        assert_close(
+            c.current(c.elm(ElmKind::Resistor)),
+            amps,
+            1e-6,
+            "resistor current",
+        );
     }
 }
 
@@ -554,9 +594,19 @@ fn current_source_in_parallel_with_a_voltage_source() {
     c.run_until_settled();
     c.assert_clean();
     assert_close(c.v(16, 0), 5.0, 1e-9, "the voltage source pins the node");
-    assert_close(c.current(c.elm(ElmKind::Resistor)), 5e-3, 1e-6, "resistor current");
+    assert_close(
+        c.current(c.elm(ElmKind::Resistor)),
+        5e-3,
+        1e-6,
+        "resistor current",
+    );
     // The source carries the difference: 5 mA out of the node, 2 mA in.
-    assert_close(c.current(c.elm(ElmKind::Voltage)), 3e-3, 1e-6, "source current");
+    assert_close(
+        c.current(c.elm(ElmKind::Voltage)),
+        3e-3,
+        1e-6,
+        "source current",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -590,10 +640,7 @@ fn rc_reaches_the_textbook_fraction_at_one_tau() {
 /// `1 - e^-2 = 0.864665`, `1 - e^-5 = 0.993262`.
 #[test]
 fn rc_reaches_two_and_five_tau() {
-    for (taus, expected) in [
-        (2.0, 1.0 - (-2.0f64).exp()),
-        (5.0, 1.0 - (-5.0f64).exp()),
-    ] {
+    for (taus, expected) in [(2.0, 1.0 - (-2.0f64).exp()), (5.0, 1.0 - (-5.0f64).exp())] {
         // tau = 2k * 0.5uF = 1 ms.
         let mut c = Circuit::new(&join(&[
             vsrc((0, 64), (0, 0), 10.0),
@@ -705,7 +752,12 @@ fn capacitors_in_parallel_add_up() {
     c.run(800); // 4 ms = one tau of 4 uF with 1k
     c.assert_clean();
     assert_close(c.sim.st.t, 4e-3, 1e-9, "one tau");
-    assert_close(c.v(16, 32), 6.0 * (1.0 - (-1.0f64).exp()), 3e-3, "one tau of 4 uF");
+    assert_close(
+        c.v(16, 32),
+        6.0 * (1.0 - (-1.0f64).exp()),
+        3e-3,
+        "one tau of 4 uF",
+    );
 }
 
 /// The energy stored at full charge is `1/2 C V^2`, and the charging energy
@@ -730,7 +782,12 @@ fn rc_charge_energy_splits_evenly_between_cap_and_resistor() {
     let stored = 0.5 * capf * c.v(16, 32) * c.v(16, 32);
     assert_close(c.v(16, 32), v, 1e-3, "essentially fully charged");
     assert_close(stored, 0.5 * capf * v * v, 5e-3, "1/2 C V^2 = 50 uJ");
-    assert_close(e_res, 0.5 * capf * v * v, 1e-2, "resistor burns the other half");
+    assert_close(
+        e_res,
+        0.5 * capf * v * v,
+        1e-2,
+        "resistor burns the other half",
+    );
 }
 
 /// A capacitor blocks DC: once charged it carries no steady current, and the
@@ -748,9 +805,19 @@ fn a_capacitor_blocks_dc() {
     c.run_until_settled();
     c.assert_clean();
     assert_close(c.v(16, 32), 5.0, 1e-3, "fully charged");
-    assert_abs(c.current(c.elm(ElmKind::Capacitor)), 0.0, 1e-4, "no steady current");
+    assert_abs(
+        c.current(c.elm(ElmKind::Capacitor)),
+        0.0,
+        1e-4,
+        "no steady current",
+    );
     // The resistor therefore carries none either.
-    assert_abs(c.current(c.elm(ElmKind::Resistor)), 0.0, 1e-4, "resistor current");
+    assert_abs(
+        c.current(c.elm(ElmKind::Resistor)),
+        0.0,
+        1e-4,
+        "resistor current",
+    );
 }
 
 /// An RL step: the current rises as `(V/R)(1 - e^-t/tau)` with `tau = L/R`.
@@ -781,7 +848,12 @@ fn rl_current_rises_with_the_l_over_r_time_constant() {
     assert_close(i1, i_final * (1.0 - (-1.0f64).exp()), 2e-2, "one tau");
     c.run(180); // 1 ms total
     c.assert_clean();
-    assert_close(c.current(c.elm(ElmKind::Inductor)), i_final, 5e-3, "ten tau");
+    assert_close(
+        c.current(c.elm(ElmKind::Inductor)),
+        i_final,
+        5e-3,
+        "ten tau",
+    );
     // The resistor and inductor carry the same current, and the two elements
     // agree on its sign (both read positive for current from post 0 to post 1).
     assert_close(
@@ -808,11 +880,21 @@ fn rl_steady_state_stores_half_l_i_squared() {
     c.run_until_settled(); // 20 ms = 200 tau
     c.assert_clean();
     let i = v / r;
-    assert_close(c.current(c.elm(ElmKind::Inductor)), i, 1e-6, "steady current");
+    assert_close(
+        c.current(c.elm(ElmKind::Inductor)),
+        i,
+        1e-6,
+        "steady current",
+    );
     let stored = 0.5 * l * i * i;
     assert_close(stored, 12.5e-6, 1e-12, "1/2 L I^2 = 12.5 uJ");
     assert_close(c.power(c.elm(ElmKind::Resistor)), i * i * r, 1e-6, "I^2 R");
-    assert_close(-c.power(c.elm(ElmKind::Voltage)), i * i * r, 1e-6, "source output");
+    assert_close(
+        -c.power(c.elm(ElmKind::Voltage)),
+        i * i * r,
+        1e-6,
+        "source output",
+    );
     // An inductor is a short to DC: no voltage appears across it.
     assert_abs(c.v(16, 32), 0.0, 1e-6, "no drop at steady state");
 }
@@ -844,7 +926,12 @@ fn inductors_in_series_add_up() {
     );
     // Both inductors carry the loop current.
     let ls = c.elms(ElmKind::Inductor);
-    assert_close(c.current(ls[0]), c.current(ls[1]), 1e-9, "same loop current");
+    assert_close(
+        c.current(ls[0]),
+        c.current(ls[1]),
+        1e-9,
+        "same loop current",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -913,9 +1000,17 @@ fn lc_tank_rings_at_one_over_two_pi_sqrt_lc() {
     c.assert_clean();
     let t = c.sim.st.t;
     assert_close(t, 2.5e-3, 1e-9, "clock");
-    assert_close(c.v(16, 0), v0 * (omega * t).cos(), 1e-2, "after four periods");
+    assert_close(
+        c.v(16, 0),
+        v0 * (omega * t).cos(),
+        1e-2,
+        "after four periods",
+    );
     // cos(25) = +0.9912, so the tank is near its positive peak.
-    assert!(c.v(16, 0) > 9.8, "four periods on, the tank is near its peak");
+    assert!(
+        c.v(16, 0) > 9.8,
+        "four periods on, the tank is near its peak"
+    );
 }
 
 /// A series RLC's damping ratio is `zeta = (R/2) sqrt(C/L)`; the underdamped
@@ -930,7 +1025,12 @@ fn series_rlc_underdamped_overshoot_matches_zeta() {
     let zeta = r / 2.0 * (capf / l).sqrt();
     assert_close(zeta, 0.5, 1e-12, "zeta = (R/2) sqrt(C/L)");
     let overshoot = (-std::f64::consts::PI * zeta / (1.0 - zeta * zeta).sqrt()).exp();
-    assert_close(overshoot, 0.16303353482158048, 1e-9, "e^(-pi zeta/sqrt(1-zeta^2))");
+    assert_close(
+        overshoot,
+        0.16303353482158048,
+        1e-9,
+        "e^(-pi zeta/sqrt(1-zeta^2))",
+    );
 
     let mut c = Circuit::new(&join(&[
         vsrc((0, 64), (0, 0), v),
@@ -1088,8 +1188,13 @@ fn series_rlc_damped_frequency_shapes_the_ringing() {
 /// periods to settle; the test therefore runs 400.
 #[test]
 fn parallel_tank_impedance_peaks_at_resonance() {
-    let (l, capf, rloss, rdrive, amp): (f64, f64, f64, f64, f64) =
-        (10e-3, 1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3), 10_000.0, 1000.0, 1.0);
+    let (l, capf, rloss, rdrive, amp): (f64, f64, f64, f64, f64) = (
+        10e-3,
+        1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3),
+        10_000.0,
+        1000.0,
+        1.0,
+    );
     let f0 = 1.0 / (2.0 * std::f64::consts::PI * (l * capf).sqrt());
     assert_close(f0, 1000.0, 1e-9, "chosen to resonate at 1 kHz");
 
@@ -1115,7 +1220,12 @@ fn parallel_tank_impedance_peaks_at_resonance() {
     let peak_at_f0 = build(f0);
     let peak_at_2f0 = build(2.0 * f0);
     // Ideal at f0: the tank is 10k, so the divider gives 10/11 of the drive.
-    assert_close(peak_at_f0, amp * rloss / (rloss + rdrive), 5e-3, "peak at resonance");
+    assert_close(
+        peak_at_f0,
+        amp * rloss / (rloss + rdrive),
+        5e-3,
+        "peak at resonance",
+    );
     // At twice the resonant frequency the reactances no longer cancel.
     let xl = 2.0 * std::f64::consts::PI * 2.0 * f0 * l;
     let xc = 1.0 / (2.0 * std::f64::consts::PI * 2.0 * f0 * capf);
@@ -1173,7 +1283,12 @@ fn rc_low_pass_corner_gain_is_a_half_at_the_input_peak() {
         1e-6,
         "the source lags the clock by one step",
     );
-    assert_close(c.v(16, 32), amp / 2.0, 1e-3, "output at the input peak is A/2");
+    assert_close(
+        c.v(16, 32),
+        amp / 2.0,
+        1e-3,
+        "output at the input peak is A/2",
+    );
 }
 
 /// The RC low-pass rolls off at 20 dB per decade: a decade above the corner the
@@ -1203,7 +1318,12 @@ fn rc_low_pass_rolls_off_at_twenty_db_per_decade() {
     let half_decade = build(f0 * 10f64.sqrt());
     assert_close(at_corner, amp / 2f64.sqrt(), 3e-2, "corner amplitude");
     assert_close(decade, amp / (1.0 + 100.0f64).sqrt(), 3e-2, "one decade up");
-    assert_close(half_decade, amp / (1.0 + 10.0f64).sqrt(), 3e-2, "half a decade up");
+    assert_close(
+        half_decade,
+        amp / (1.0 + 10.0f64).sqrt(),
+        3e-2,
+        "half a decade up",
+    );
     assert_close(
         decade / at_corner,
         1.0 / (1.0 + 100.0f64).sqrt() * 2f64.sqrt(),
@@ -1234,7 +1354,12 @@ fn cr_high_pass_corner_gain_is_a_half_at_the_input_peak() {
     c.assert_clean();
     assert_close(c.sim.st.t, t, 1e-9, "clock");
     assert_close(c.v(0, 0), amp, 1e-6, "input at its positive peak");
-    assert_close(c.v(16, 32), amp / 2.0, 1e-3, "output at the input peak is A/2");
+    assert_close(
+        c.v(16, 32),
+        amp / 2.0,
+        1e-3,
+        "output at the input peak is A/2",
+    );
 }
 
 /// Quirk: the AC source is evaluated at the clock value from *before* the
@@ -1243,16 +1368,18 @@ fn cr_high_pass_corner_gain_is_a_half_at_the_input_peak() {
 /// AC assertion in this file relies on it.
 #[test]
 fn ac_source_is_evaluated_at_the_previous_timestep() {
-    let mut c = Circuit::new(&join(&[
-        acsrc((0, 64), (0, 0), 1000.0, 1.0),
-        gnd((0, 64)),
-    ]));
+    let mut c = Circuit::new(&join(&[acsrc((0, 64), (0, 0), 1000.0, 1.0), gnd((0, 64))]));
     for k in 0..4u32 {
         c.run(1);
         let t = c.sim.st.t;
         assert_close(t, (k + 1) as f64 * 5e-6, 1e-12, "clock");
         let want = (2.0 * std::f64::consts::PI * 1000.0 * (t - 5e-6)).sin();
-        assert_close(c.v(0, 0), want, 1e-9, "source value lags the clock by one step");
+        assert_close(
+            c.v(0, 0),
+            want,
+            1e-9,
+            "source value lags the clock by one step",
+        );
     }
 }
 
@@ -1277,7 +1404,12 @@ fn rl_filter_corner_is_r_over_two_pi_l() {
     let tr = trace_node(&mut c, 16, 32, 200);
     c.assert_clean();
     // |V_R| = |Z_R|/|Z_R + jX_L| = R/sqrt(R^2 + X_L^2) = 1/sqrt(2) at the corner.
-    assert_close(tr.max, amp / 2f64.sqrt(), 3e-2, "resistor amplitude at the corner");
+    assert_close(
+        tr.max,
+        amp / 2f64.sqrt(),
+        3e-2,
+        "resistor amplitude at the corner",
+    );
 }
 
 /// A series RLC band-pass passes the source through unchanged at resonance,
@@ -1289,8 +1421,12 @@ fn rl_filter_corner_is_r_over_two_pi_l() {
 /// the output is only `10/sqrt(10^2 + 94.25^2) = 0.10551` of the source.
 #[test]
 fn series_rlc_band_pass_peaks_at_resonance() {
-    let (l, capf, r, amp): (f64, f64, f64, f64) =
-        (10e-3, 1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3), 10.0, 1.0);
+    let (l, capf, r, amp): (f64, f64, f64, f64) = (
+        10e-3,
+        1.0 / (4.0 * std::f64::consts::PI.powi(2) * 1e6 * 10e-3),
+        10.0,
+        1.0,
+    );
     let f0 = 1.0 / (2.0 * std::f64::consts::PI * (l * capf).sqrt());
     assert_close(f0, 1000.0, 1e-9, "resonance at 1 kHz");
     let build = |f: f64| {
@@ -1372,7 +1508,12 @@ fn diode_forward_drop_moves_with_the_log_of_the_current() {
         assert_close(vd, want_vd, 5e-3, "forward drop");
         assert_close(current, want_i, 5e-3, "current from the resistor");
         // The model's own answer must match the diode equation.
-        assert_close(current, is * ((vd / nvt).exp() - 1.0), 2e-2, "diode equation");
+        assert_close(
+            current,
+            is * ((vd / nvt).exp() - 1.0),
+            2e-2,
+            "diode equation",
+        );
     }
 }
 
@@ -1400,7 +1541,12 @@ fn two_diodes_in_series_add_their_drops() {
     ]));
     c.run(500);
     c.assert_clean();
-    assert_close((c.v(16, 0) - c.v(16, 32)) / 1000.0, i, 2e-2, "series current");
+    assert_close(
+        (c.v(16, 0) - c.v(16, 32)) / 1000.0,
+        i,
+        2e-2,
+        "series current",
+    );
     assert_close(c.v(16, 32) - c.v(16, 48), vd, 5e-3, "one diode drop");
     assert_close(c.v(16, 48), vd, 5e-3, "the other diode drop");
 }
@@ -1450,7 +1596,11 @@ fn half_wave_rectifier_peak_and_average() {
     let tr = trace_node(&mut c, 16, 32, 200);
     c.assert_clean();
     // The load never goes negative: the diode blocks the other half cycle.
-    assert!(tr.min > -1e-3, "the diode must block the negative half: {}", tr.min);
+    assert!(
+        tr.min > -1e-3,
+        "the diode must block the negative half: {}",
+        tr.min
+    );
     assert_close(tr.max, peak, 5e-3, "rectified peak");
     assert_close(tr.mean, expected_average, 1e-2, "rectified average");
 }
@@ -1518,7 +1668,11 @@ fn bridge_rectifier_conducts_on_both_half_cycles() {
     c.run(2000);
     let tr = trace_node(&mut c, 32, 0, 200);
     c.assert_clean();
-    assert!(tr.min > -1e-3, "the bridge output must not go negative: {}", tr.min);
+    assert!(
+        tr.min > -1e-3,
+        "the bridge output must not go negative: {}",
+        tr.min
+    );
     assert_close(tr.max, peak, 5e-3, "peak = Vp - 2 Vd");
     assert_close(tr.mean, expected_average, 2e-2, "average");
 }
@@ -1567,7 +1721,12 @@ fn a_reverse_biased_diode_blocks() {
     c.assert_clean();
     // The anode sits at about -5 V, since the diode drops essentially the whole
     // source in reverse.
-    assert_close(c.v(16, 0) - c.v(16, 32), 5.0, 1e-2, "the drop is the source");
+    assert_close(
+        c.v(16, 0) - c.v(16, 32),
+        5.0,
+        1e-2,
+        "the drop is the source",
+    );
     let i = c.current(c.elm(ElmKind::Diode));
     assert!(i.abs() < 1e-5, "leakage only, got {i} A");
 }
@@ -1648,14 +1807,14 @@ fn common_emitter_bias_point_is_where_the_base_divider_and_the_junction_meet() {
         gnd((0, 64)),
         wire((0, 0), (16, 0)),
         wire((16, 0), (48, 0)),
-        res((16, 0), (16, 32), r1),   // rail to base
-        res((48, 0), (48, 16), rc),   // rail to collector
+        res((16, 0), (16, 32), r1), // rail to base
+        res((48, 0), (48, 16), rc), // rail to collector
         wire((16, 32), (80, 32)),
-        res((64, 32), (64, 64), r2),  // base to ground
+        res((64, 32), (64, 64), r2), // base to ground
         wire((64, 32), (80, 32)),
         gnd((64, 64)),
         "t 80 32 144 32 0 1 0 0 100 default".to_string(),
-        wire((48, 16), (144, 16)),    // collector
+        wire((48, 16), (144, 16)),     // collector
         res((144, 48), (144, 64), re), // emitter to ground
         gnd((144, 64)),
     ]));
@@ -1669,7 +1828,12 @@ fn common_emitter_bias_point_is_where_the_base_divider_and_the_junction_meet() {
     assert_close(collector, vc, 5e-2, "collector voltage");
     // The transistor's scope interface reports the same currents.
     let t = c.elm(ElmKind::Transistor);
-    assert_close(c.scope_value(t, circuit_core::scope::VAL_IC), ic, 1e-1, "Ic");
+    assert_close(
+        c.scope_value(t, circuit_core::scope::VAL_IC),
+        ic,
+        1e-1,
+        "Ic",
+    );
     assert_between(
         c.scope_value(t, circuit_core::scope::VAL_VCE),
         8.0,
@@ -1760,7 +1924,12 @@ fn mosfet_saturation_current_follows_the_square_law() {
     assert_between(vds, vgs - vt, 5.0, "must stay in saturation");
     // The element's own Id reading must equal the square law.
     let m = c.elm(ElmKind::Mosfet);
-    assert_close(c.scope_value(m, circuit_core::scope::VAL_CURRENT).abs(), id, 5e-2, "Ids");
+    assert_close(
+        c.scope_value(m, circuit_core::scope::VAL_CURRENT).abs(),
+        id,
+        5e-2,
+        "Ids",
+    );
 }
 
 /// A MOSFET below threshold is off: with `Vgs = 1 V < Vt = 1.5 V`, only the
@@ -1812,12 +1981,12 @@ fn current_mirror_copies_the_reference_current() {
         wire((0, 0), (16, 0)),
         wire((16, 0), (48, 0)),
         wire((48, 0), (208, 0)),
-        res((16, 0), (16, 32), r),        // reference resistor
-        wire((16, 32), (48, 32)),         // to the base node
-        wire((48, 32), (48, 16)),         // base node down
-        wire((48, 16), (112, 16)),        // to Q1's collector
+        res((16, 0), (16, 32), r), // reference resistor
+        wire((16, 32), (48, 32)),  // to the base node
+        wire((48, 32), (48, 16)),  // base node down
+        wire((48, 16), (112, 16)), // to Q1's collector
         "t 48 32 112 32 0 1 0 0 100 default".to_string(),
-        wire((48, 32), (144, 32)),        // to Q2's base
+        wire((48, 32), (144, 32)), // to Q2's base
         "t 144 32 208 32 0 1 0 0 100 default".to_string(),
         res((208, 0), (208, 16), 2000.0), // load from the rail
         gnd((112, 48)),
@@ -1830,7 +1999,12 @@ fn current_mirror_copies_the_reference_current() {
     // 1/(1 + 2/beta) = 0.980392:
     //   Iout = 1.02414 mA / 1.02 = 1.00406 mA,  Vout = 5 - 2.00812 = 2.99188 V
     let i_out = ic / (1.0 + 2.0 / 100.0);
-    assert_close(i_out, 1.00406e-3, 1e-4, "base-current-corrected mirror current");
+    assert_close(
+        i_out,
+        1.00406e-3,
+        1e-4,
+        "base-current-corrected mirror current",
+    );
     let out = c.v(208, 16);
     assert_close(out, vcc - i_out * 2000.0, 1e-2, "mirror output voltage");
     assert_close((vcc - out) / 2000.0, i_out, 1e-2, "mirrored current");
@@ -1852,13 +2026,17 @@ fn current_mirror_copies_the_reference_current() {
 /// high; the tolerance is 2%.
 #[test]
 fn differential_pair_splits_the_tail_current() {
-    let (tail, re, vcc, vt, beta): (f64, f64, f64, f64, f64) =
-        (2e-3, 1000.0, 5.0, 0.025865, 100.0);
+    let (tail, re, vcc, vt, beta): (f64, f64, f64, f64, f64) = (2e-3, 1000.0, 5.0, 0.025865, 100.0);
     let alpha = beta / (beta + 1.0);
     let balanced = vcc - (tail / 2.0) * alpha * re;
     assert_close(balanced, 4.0099, 1e-3, "balanced collector voltage");
     let delta_i = (tail / 2.0) * alpha * (0.02 / (2.0 * vt)).tanh();
-    assert_close(delta_i, 0.36490e-3, 1e-3, "hand check of the differential current");
+    assert_close(
+        delta_i,
+        0.36490e-3,
+        1e-3,
+        "hand check of the differential current",
+    );
     let vid = 0.02;
 
     let build = |vid: f64| {
@@ -1899,13 +2077,24 @@ fn differential_pair_splits_the_tail_current() {
     // Q1's base is +10 mV, so it takes more current and its collector falls.
     let drop = (balanced - pair.v(160, 16)) / re;
     assert_close(drop, delta_i, 1e-2, "differential current change");
-    assert!(pair.v(160, 16) < bal.v(160, 16), "the + input's collector falls");
-    assert!(pair.v(288, 16) > bal.v(288, 16), "the - input's collector rises");
+    assert!(
+        pair.v(160, 16) < bal.v(160, 16),
+        "the + input's collector falls"
+    );
+    assert!(
+        pair.v(288, 16) > bal.v(288, 16),
+        "the - input's collector rises"
+    );
     // The tail current is conserved: the two collector currents still sum to
     // it, less the two base currents.
     let i1 = (vcc - pair.v(160, 16)) / re;
     let i2 = (vcc - pair.v(288, 16)) / re;
-    assert_close(i1 + i2, tail * alpha, 1e-2, "tail current is split, not doubled");
+    assert_close(
+        i1 + i2,
+        tail * alpha,
+        1e-2,
+        "tail current is split, not doubled",
+    );
 }
 
 /// A transistor saturates when its collector resistor is too large: the
@@ -1935,10 +2124,7 @@ fn a_collector_resistor_that_is_too_large_saturates_the_transistor() {
     let vce = c.v(144, 16);
     assert_between(vce, 0.0, 0.3, "Vce in saturation");
     let ic = (5.0 - vce) / 1000.0;
-    assert!(
-        ic < 100.0 * 0.43e-3,
-        "Ic must be below beta*Ib, got {ic} A"
-    );
+    assert!(ic < 100.0 * 0.43e-3, "Ic must be below beta*Ib, got {ic} A");
     assert_between(c.v(80, 32), 0.6, 1.0, "base-emitter drop");
 }
 
@@ -1977,7 +2163,10 @@ fn op_amp_finite_gain_leaves_the_output_just_short_of_ideal() {
     c.assert_clean();
     let vout = c.v(176, 64);
     assert_close(vout.abs(), acl, 2e-3, "finite-gain output");
-    assert!(vout.abs() < rf / rin * vin, "must be short of the ideal 10 V");
+    assert!(
+        vout.abs() < rf / rin * vin,
+        "must be short of the ideal 10 V"
+    );
     assert!(
         vout.abs() > rf / rin * vin * (1.0 - 1e-3),
         "but only just short"
@@ -2159,8 +2348,14 @@ fn a_three_bit_counter_has_modulus_eight() {
     assert_eq!(p.len(), 5, "three bits, clock and reset: {p:?}");
     let mut c = Circuit::new(&join(&[
         line,
-        format!("R {} {} {} {} 0 0 40 0 0 0 0.5", p[0].0, p[0].1, p[0].0, p[0].1),
-        format!("R {} {} {} {} 0 0 40 0 0 0 0.5", p[1].0, p[1].1, p[1].0, p[1].1),
+        format!(
+            "R {} {} {} {} 0 0 40 0 0 0 0.5",
+            p[0].0, p[0].1, p[0].0, p[0].1
+        ),
+        format!(
+            "R {} {} {} {} 0 0 40 0 0 0 0.5",
+            p[1].0, p[1].1, p[1].0, p[1].1
+        ),
         gnd((-64, -64)),
     ]));
     c.run(4);
@@ -2244,7 +2439,12 @@ fn a_series_switch_opens_and_closes_the_loop() {
     c.run_until_settled();
     c.assert_clean();
     assert_close(c.v(48, 0), 9.0, 1e-3, "closed switch passes the source");
-    assert_close(c.current(c.elm(ElmKind::Resistor)), 9e-3, 1e-3, "loop current");
+    assert_close(
+        c.current(c.elm(ElmKind::Resistor)),
+        9e-3,
+        1e-3,
+        "loop current",
+    );
     let s = c.elm(ElmKind::Switch);
     c.sim.elms[s].toggle();
     c.sim.analyze_circuit();
@@ -2425,10 +2625,19 @@ fn a_t_junction_is_a_single_node() {
     ]));
     c.run_until_settled();
     c.assert_clean();
-    assert_eq!(c.node_at(32, 0), c.node_at(32, 32), "the stem meets the run");
+    assert_eq!(
+        c.node_at(32, 0),
+        c.node_at(32, 32),
+        "the stem meets the run"
+    );
     assert_eq!(c.node_at(0, 0), c.node_at(32, 0), "the run is one node");
     assert_close(c.v(32, 32), 6.0, 1e-9, "the junction carries the rail");
-    assert_close(c.current(c.elm(ElmKind::Resistor)), 6e-3, 1e-6, "load current");
+    assert_close(
+        c.current(c.elm(ElmKind::Resistor)),
+        6e-3,
+        1e-6,
+        "load current",
+    );
 }
 
 /// Quirk: two routes between the same pair of nodes form a loop of
@@ -2479,7 +2688,12 @@ fn a_labelled_node_ties_distant_points_together() {
     assert_close(c.v(96, 0), 7.0, 1e-9, "the second label follows the first");
     assert_close(c.v_node(c.node_at(96, 0)), 7.0, 1e-9, "same potential");
     // And the load is driven: 7 V over 1k.
-    assert_close(c.current(c.elm(ElmKind::Resistor)), 7e-3, 1e-6, "load current");
+    assert_close(
+        c.current(c.elm(ElmKind::Resistor)),
+        7e-3,
+        1e-6,
+        "load current",
+    );
 }
 
 /// Quirk: ground is node 0, but the ground *symbol's* post is a different node

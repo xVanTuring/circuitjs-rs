@@ -381,7 +381,12 @@ impl Elm for ProbeElm {
             )),
             2 => Some(crate::elm::EditInfo::choice(
                 "Scale",
-                vec!["Auto".to_string(), "V".to_string(), "mV".to_string(), "uV".to_string()],
+                vec![
+                    "Auto".to_string(),
+                    "V".to_string(),
+                    "mV".to_string(),
+                    "uV".to_string(),
+                ],
                 self.scale,
             )),
             _ => None,
@@ -620,11 +625,8 @@ impl Elm for TestPointElm {
         // The label is centred on the far end; `lead1` is the tail of the stub.
         let w = 20.0;
         if self.base.dn != 0.0 {
-            self.base.lead1 = interp_point(
-                self.base.point1,
-                self.base.point2,
-                1.0 - w / self.base.dn,
-            );
+            self.base.lead1 =
+                interp_point(self.base.point1, self.base.point2, 1.0 - w / self.base.dn);
         } else {
             self.base.lead1 = Point::new(0, 0);
         }
@@ -661,7 +663,10 @@ impl Elm for TestPointElm {
             TP_BIN => format!("Binary:{}", self.binary_level),
             TP_FRQ => format!("Freq = {}", units::get_unit_text(self.frequency, "Hz")),
             TP_PER => format!("Period = {}", units::get_unit_text(self.period, "S")),
-            TP_PWI => format!("Pulse width = {}", units::get_unit_text(self.pulse_width, "S")),
+            TP_PWI => format!(
+                "Pulse width = {}",
+                units::get_unit_text(self.pulse_width, "S")
+            ),
             TP_DUT => format!("Duty cycle = {}", units::show_format(self.duty_cycle)),
             _ => String::new(),
         };
@@ -707,11 +712,7 @@ impl Elm for TestPointElm {
         let s = "TP";
         if self.base.dn != 0.0 {
             let w = ctx.measure(s, 14.0, hl);
-            self.base.lead1 = interp_point(
-                point1,
-                point2,
-                1.0 - (w / 2.0 + 8.0) / self.base.dn,
-            );
+            self.base.lead1 = interp_point(point1, point2, 1.0 - (w / 2.0 + 8.0) / self.base.dn);
         }
         let lead1 = self.base.lead1;
         self.set_bbox(point1.x, point1.y, lead1.x, lead1.y);
@@ -1124,7 +1125,10 @@ impl DataRecorderElm {
         let mut s = format!("# time step = {} sec\n", time_step);
         if self.data_full {
             for i in 0..self.data_count as usize {
-                s.push_str(&format!("{}\n", self.data[(i + self.data_ptr) % self.data_count as usize]));
+                s.push_str(&format!(
+                    "{}\n",
+                    self.data[(i + self.data_ptr) % self.data_count as usize]
+                ));
             }
         } else {
             for i in 0..self.data_ptr {
@@ -1169,11 +1173,8 @@ impl Elm for DataRecorderElm {
         self.base_set_points();
         if self.base.dn != 0.0 {
             let w = 60.0;
-            self.base.lead1 = interp_point(
-                self.base.point1,
-                self.base.point2,
-                1.0 - w / self.base.dn,
-            );
+            self.base.lead1 =
+                interp_point(self.base.point1, self.base.point2, 1.0 - w / self.base.dn);
         } else {
             self.base.lead1 = Point::new(0, 0);
         }
@@ -1215,11 +1216,7 @@ impl Elm for DataRecorderElm {
                 MeasurementRow::new("Value", self.base.volts[0], "V"),
                 MeasurementRow::new("Samples", self.sample_count() as f64, ""),
                 MeasurementRow::new("Data points", self.data_count as f64, ""),
-                MeasurementRow::new(
-                    "Has data",
-                    if self.has_data() { 1.0 } else { 0.0 },
-                    "",
-                ),
+                MeasurementRow::new("Has data", if self.has_data() { 1.0 } else { 0.0 }, ""),
             ],
         ))
     }
@@ -1416,11 +1413,7 @@ impl Elm for StopTriggerElm {
                 MeasurementRow::new("Trigger voltage", self.trigger_voltage, "V"),
                 MeasurementRow::new("Trigger type", self.trigger_type as f64, ""),
                 MeasurementRow::new("Delay", self.delay, "s"),
-                MeasurementRow::new(
-                    "Triggered",
-                    if self.triggered { 1.0 } else { 0.0 },
-                    "",
-                ),
+                MeasurementRow::new("Triggered", if self.triggered { 1.0 } else { 0.0 }, ""),
                 MeasurementRow::new("Stopped", if self.stopped { 1.0 } else { 0.0 }, ""),
             ],
         ))
@@ -1848,12 +1841,20 @@ mod tests {
         let mut e = ProbeElm::new(0, 0);
         e.base.alloc(2);
         let m = e.measurement().expect("a probe measures");
-        assert!(m.rows.iter().all(|r| !r.name.contains("Freq")), "{:?}", m.rows);
+        assert!(
+            m.rows.iter().all(|r| !r.name.contains("Freq")),
+            "{:?}",
+            m.rows
+        );
 
         let mut tp = TestPointElm::new(0, 0);
         tp.base.alloc(1);
         let m = tp.measurement().expect("a test point measures");
-        assert!(m.rows.iter().all(|r| !r.name.contains("Freq")), "{:?}", m.rows);
+        assert!(
+            m.rows.iter().all(|r| !r.name.contains("Freq")),
+            "{:?}",
+            m.rows
+        );
         assert_eq!(tp.frequency, 0.0, "the field stays unassigned");
     }
 
@@ -2123,7 +2124,11 @@ mod tests {
         for i in 0..20_000 {
             let t = i as f64 * dt;
             let phase = (2.0 * std::f64::consts::PI * 1000.0 * t) % (2.0 * std::f64::consts::PI);
-            e.base.volts[0] = if phase < std::f64::consts::PI { 0.0 } else { 4.0 };
+            e.base.volts[0] = if phase < std::f64::consts::PI {
+                0.0
+            } else {
+                4.0
+            };
             st.t = t;
             st.time_step_count = i + 1;
             e.step_finished(&mut st);

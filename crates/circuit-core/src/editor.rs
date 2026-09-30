@@ -809,7 +809,9 @@ pub enum Handles {
     /// ends of every element, whose ends are what those drags move — except
     /// `active`, the element being resized (or hovered in drag-post mode),
     /// which shows its handles instead.
-    Endpoints { active: Option<(usize, Option<usize>)> },
+    Endpoints {
+        active: Option<(usize, Option<usize>)>,
+    },
 }
 
 /// Port of `CircuitElm.drawHandles(g, Color.cyan)`. `grabbed` is the
@@ -964,10 +966,7 @@ pub fn info_lines(sim: &Simulator, mouse_elm: Option<usize>, hovered_post: bool)
         }
     }
     if !sim.bad_connection_list.is_empty() {
-        out.push(format!(
-            "{} bad connections",
-            sim.bad_connection_list.len()
-        ));
+        out.push(format!("{} bad connections", sim.bad_connection_list.len()));
     }
     out
 }
@@ -1214,13 +1213,25 @@ r 32 32 0 32 0 1000
         let (mut s, sw) = switch_sim(true);
         let mut ed = Editor::new();
         assert!(ed.press_switch(&mut s, sw));
-        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 0 true"), "pressed closes it");
+        assert!(
+            dump_circuit(&s).contains("s 32 0 32 32 0 0 true"),
+            "pressed closes it"
+        );
         assert_eq!(ed.held_switch, Some(sw));
 
-        assert!(ed.release_switch(&mut s), "releasing it is a change to analyse");
-        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 1 true"), "and it springs open");
+        assert!(
+            ed.release_switch(&mut s),
+            "releasing it is a change to analyse"
+        );
+        assert!(
+            dump_circuit(&s).contains("s 32 0 32 32 0 1 true"),
+            "and it springs open"
+        );
         assert_eq!(ed.held_switch, None);
-        assert!(!ed.release_switch(&mut s), "a second release has nothing to let go of");
+        assert!(
+            !ed.release_switch(&mut s),
+            "a second release has nothing to let go of"
+        );
 
         // Press and release leave the document as it was, so neither half is
         // an undo step.
@@ -1234,7 +1245,10 @@ r 32 32 0 32 0 1000
         assert!(ed.press_switch(&mut s, sw));
         assert_eq!(ed.held_switch, None, "only a push switch is held");
         assert!(!ed.release_switch(&mut s));
-        assert!(dump_circuit(&s).contains("s 32 0 32 32 0 0 false"), "it stays closed");
+        assert!(
+            dump_circuit(&s).contains("s 32 0 32 32 0 0 false"),
+            "it stays closed"
+        );
 
         assert!(ed.can_undo(), "the flip is undoable");
         assert!(ed.undo(&mut s));
@@ -1275,13 +1289,16 @@ r 32 32 0 32 0 1000
         assert!(ed.paste(&mut s, 300, 300));
         assert_eq!(s.elms.len(), n * 2);
         // Pasted elements must land away from the originals.
-        assert!(Editor::circuit_bounds(&s).width > Editor::circuit_bounds(&{
-            let mut t = Simulator::new();
-            read_circuit(&mut t, DIVIDER, RC_NO_CENTER);
-            t.analyze_circuit();
-            t
-        })
-        .width);
+        assert!(
+            Editor::circuit_bounds(&s).width
+                > Editor::circuit_bounds(&{
+                    let mut t = Simulator::new();
+                    read_circuit(&mut t, DIVIDER, RC_NO_CENTER);
+                    t.analyze_circuit();
+                    t
+                })
+                .width
+        );
     }
 
     #[test]
@@ -1336,9 +1353,21 @@ r 32 32 0 32 0 1000
         // `r 48 0 48 32`: 32 long, so its handles are 1024 apart (squared).
         let r = Editor::hit_test(&s, 48, 16).unwrap();
         assert_eq!(Editor::handle_at(&s, r, 48, 0, MIN_POST_GRAB_SIZE), Some(0));
-        assert_eq!(Editor::handle_at(&s, r, 51, 36, MIN_POST_GRAB_SIZE), Some(1), "within POSTGRABSQ");
-        assert_eq!(Editor::handle_at(&s, r, 48, 6, MIN_POST_GRAB_SIZE), None, "36 > POSTGRABSQ");
-        assert_eq!(Editor::handle_at(&s, r, 48, 0, 1025), None, "too short to tell the ends apart");
+        assert_eq!(
+            Editor::handle_at(&s, r, 51, 36, MIN_POST_GRAB_SIZE),
+            Some(1),
+            "within POSTGRABSQ"
+        );
+        assert_eq!(
+            Editor::handle_at(&s, r, 48, 6, MIN_POST_GRAB_SIZE),
+            None,
+            "36 > POSTGRABSQ"
+        );
+        assert_eq!(
+            Editor::handle_at(&s, r, 48, 0, 1025),
+            None,
+            "too short to tell the ends apart"
+        );
         assert_eq!(Editor::nearest_handle(&s, r, 48, 15), 0);
         assert_eq!(Editor::nearest_handle(&s, r, 48, 17), 1);
     }
@@ -1352,7 +1381,11 @@ r 32 32 0 32 0 1000
         let plain = render(s, &settings, None, None, None, Handles::None, &mut metrics);
         let with = render(s, &settings, None, None, None, handles, &mut metrics);
         let (p, w) = (plain.ops(), with.ops());
-        assert_eq!(&w[..p.len() - 1], &p[..p.len() - 1], "the rest of the frame is untouched");
+        assert_eq!(
+            &w[..p.len() - 1],
+            &p[..p.len() - 1],
+            "the rest of the frame is untouched"
+        );
         w[p.len() - 1..w.len() - 1].to_vec()
     }
 
@@ -1364,12 +1397,27 @@ r 32 32 0 32 0 1000
         let r = Editor::hit_test(&s, 48, 16).unwrap();
         // `CircuitElm.drawHandles`: 7x7 squares centred on both ends ...
         assert_eq!(
-            handle_ops(&mut s, Handles::Hover { elm: r, grabbed: None }),
-            vec![COLOR, 0.0, 255.0, 255.0, FILL_RECT, 45.0, -3.0, 7.0, 7.0, FILL_RECT, 45.0, 29.0, 7.0, 7.0]
+            handle_ops(
+                &mut s,
+                Handles::Hover {
+                    elm: r,
+                    grabbed: None
+                }
+            ),
+            vec![
+                COLOR, 0.0, 255.0, 255.0, FILL_RECT, 45.0, -3.0, 7.0, 7.0, FILL_RECT, 45.0, 29.0,
+                7.0, 7.0
+            ]
         );
         // ... and only the grabbed one, 9x9, once the pointer is on it.
         assert_eq!(
-            handle_ops(&mut s, Handles::Hover { elm: r, grabbed: Some(1) }),
+            handle_ops(
+                &mut s,
+                Handles::Hover {
+                    elm: r,
+                    grabbed: Some(1)
+                }
+            ),
             vec![COLOR, 0.0, 255.0, 255.0, FILL_RECT, 44.0, 28.0, 9.0, 9.0]
         );
     }
@@ -1390,7 +1438,12 @@ r 32 32 0 32 0 1000
             }
         }
         assert_eq!(
-            handle_ops(&mut s, Handles::Endpoints { active: Some((r, Some(1))) }),
+            handle_ops(
+                &mut s,
+                Handles::Endpoints {
+                    active: Some((r, Some(1)))
+                }
+            ),
             expected
         );
     }
@@ -1401,7 +1454,16 @@ r 32 32 0 32 0 1000
         let chip = Editor::add_element(&mut s, "DFlipFlopElm", 320, 320).unwrap();
         assert!(Editor::finish_add(&mut s, chip, 384, 320));
         assert!(!s.elms[chip].resizable());
-        assert_eq!(handle_ops(&mut s, Handles::Hover { elm: chip, grabbed: None }), vec![]);
+        assert_eq!(
+            handle_ops(
+                &mut s,
+                Handles::Hover {
+                    elm: chip,
+                    grabbed: None
+                }
+            ),
+            vec![]
+        );
     }
 
     #[test]
@@ -1535,7 +1597,10 @@ r 32 32 0 32 0 1000
         );
         assert_eq!(s.elms.len(), n);
         let idx = Editor::add_element(&mut s, "CustomTransformerElm", p, p).expect("custom");
-        assert!(!Editor::finish_add(&mut s, idx, p, q), "same for the custom class");
+        assert!(
+            !Editor::finish_add(&mut s, idx, p, q),
+            "same for the custom class"
+        );
         assert_eq!(s.elms.len(), n);
         // The horizontal drag still works and the vertical component of a
         // diagonal drag becomes the winding gap (`width = max(32, |dy|)`).
@@ -1579,7 +1644,15 @@ r 32 32 0 32 0 1000
             // never drew such a `dragElm` (`x != x2 || y != y2`); drawing it
             // divides the coil geometry by the zero endpoint distance, the NaN
             // saturates to 0, and the part sprouts a line out to the origin.
-            let frame = render(&mut s, &settings, None, None, Some(idx), Handles::None, &mut metrics);
+            let frame = render(
+                &mut s,
+                &settings,
+                None,
+                None,
+                Some(idx),
+                Handles::None,
+                &mut metrics,
+            );
             assert!(
                 !frame.ops().contains(&crate::draw::op::LINE),
                 "{name} must draw nothing while it still has no size",
@@ -1591,7 +1664,15 @@ r 32 32 0 32 0 1000
                 b.x2 = b.x + 64;
             }
             s.elms[idx].set_points();
-            let frame = render(&mut s, &settings, None, None, Some(idx), Handles::None, &mut metrics);
+            let frame = render(
+                &mut s,
+                &settings,
+                None,
+                None,
+                Some(idx),
+                Handles::None,
+                &mut metrics,
+            );
             assert!(
                 frame.ops().contains(&crate::draw::op::LINE),
                 "{name} should draw once dragged out",

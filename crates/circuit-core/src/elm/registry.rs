@@ -10,9 +10,7 @@ use crate::elm::logic::{GateElm, GateKind, InverterElm};
 use crate::elm::measure::ProbeElm;
 use crate::elm::passive::{CapacitorElm, InductorElm, PolarCapacitorElm, ResistorElm};
 use crate::elm::routing::{BoxElm, GroundElm, LabeledNodeElm, TextElm, WireElm};
-use crate::elm::semiconductor::{
-    DiodeElm, LedElm, MosfetElm, TransistorElm, ZenerElm,
-};
+use crate::elm::semiconductor::{DiodeElm, LedElm, MosfetElm, TransistorElm, ZenerElm};
 use crate::elm::sources::{
     ClockElm, CurrentElm, RailElm, VarRailElm, VoltageElm, WF_AC, WF_DC, WF_NOISE, WF_SQUARE,
 };
@@ -82,21 +80,11 @@ pub fn create_ce(
         207 => Box::new(LabeledNodeElm::undump(x1, y1, x2, y2, f, toks)?),
         172 => Box::new(VarRailElm::undump(x1, y1, x2, y2, f, toks)?),
         x if x == 'd' as i32 => Box::new(DiodeElm::undump(
-            x1,
-            y1,
-            x2,
-            y2,
-            f,
-            toks,
-            models,
-            "default",
-            false,
+            x1, y1, x2, y2, f, toks, models, "default", false,
         )?),
         x if x == 'z' as i32 => Box::new(ZenerElm::undump(x1, y1, x2, y2, f, toks, models)?),
         162 => Box::new(LedElm::undump(x1, y1, x2, y2, f, toks, models)?),
-        x if x == 't' as i32 => Box::new(TransistorElm::undump(
-            x1, y1, x2, y2, f, toks, models,
-        )?),
+        x if x == 't' as i32 => Box::new(TransistorElm::undump(x1, y1, x2, y2, f, toks, models)?),
         x if x == 'f' as i32 => {
             let dm = models.get_default_diode();
             Box::new(MosfetElm::undump(x1, y1, x2, y2, f, toks, &dm))
@@ -222,7 +210,10 @@ pub fn is_ported(tint: i32) -> bool {
     {
         return true;
     }
-    if matches!(tint, 209 | 207 | 172 | 162 | 150 | 151 | 152 | 153 | 154 | 416) {
+    if matches!(
+        tint,
+        209 | 207 | 172 | 162 | 150 | 151 | 152 | 153 | 154 | 416
+    ) {
         return true;
     }
     matches!(tint,

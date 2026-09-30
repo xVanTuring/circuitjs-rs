@@ -113,13 +113,7 @@ pub const DIODE_FLAGS_SIMPLE: i32 = 1;
 
 impl DiodeModel {
     /// `DiodeModel(sc, sr, ec, bv, d)`.
-    pub fn new_default(
-        sc: f64,
-        sr: f64,
-        ec: f64,
-        bv: f64,
-        description: Option<&str>,
-    ) -> Self {
+    pub fn new_default(sc: f64, sr: f64, ec: f64, bv: f64, description: Option<&str>) -> Self {
         let mut m = DiodeModel {
             flags: 0,
             name: String::new(),
@@ -165,9 +159,9 @@ impl DiodeModel {
     /// Port of `setEmissionCoefficient`.
     pub fn set_emission_coefficient(&mut self) {
         if self.forward_current > 0.0 && self.forward_voltage > 0.0 {
-            self.emission_coefficient =
-                (self.forward_voltage / (self.forward_current / self.saturation_current + 1.0).ln())
-                    / VT;
+            self.emission_coefficient = (self.forward_voltage
+                / (self.forward_current / self.saturation_current + 1.0).ln())
+                / VT;
         }
     }
 
@@ -572,7 +566,11 @@ impl ModelStore {
     /// `TransistorModel.createModelMap()`.
     pub fn new() -> Self {
         let mut s = ModelStore::default();
-        add_diode(&mut s, "spice-default", DiodeModel::new_default(1e-14, 0.0, 1.0, 0.0, None));
+        add_diode(
+            &mut s,
+            "spice-default",
+            DiodeModel::new_default(1e-14, 0.0, 1.0, 0.0, None),
+        );
         add_diode(
             &mut s,
             "default",
@@ -856,7 +854,11 @@ mod tests {
         ];
         for c in cases {
             let e = escape(c);
-            assert_eq!(unescape(&e), c, "round trip failed for {c:?} (escaped {e:?})");
+            assert_eq!(
+                unescape(&e),
+                c,
+                "round trip failed for {c:?} (escaped {e:?})"
+            );
         }
     }
 
@@ -1039,6 +1041,9 @@ mod tests {
         let m2 = s.custom_logic_with_name("nope");
         assert_eq!(m2.name, "nope");
         // "default" is labelled differently, as in the original.
-        assert_eq!(s.custom_logic_with_name("default").info_text, "custom logic");
+        assert_eq!(
+            s.custom_logic_with_name("default").info_text,
+            "custom logic"
+        );
     }
 }

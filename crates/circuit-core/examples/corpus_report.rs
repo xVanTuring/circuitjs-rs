@@ -136,7 +136,11 @@ fn main() {
 
     println!("circuits found           : {}", files.len());
     println!("analysed                 : {analysed}");
-    println!("no elements recognised   : {} {:?}", no_elements.len(), no_elements);
+    println!(
+        "no elements recognised   : {} {:?}",
+        no_elements.len(),
+        no_elements
+    );
     println!("ran clean                : {ran_clean}");
     println!("  of which non-zero volts: {live_voltage}");
     println!(

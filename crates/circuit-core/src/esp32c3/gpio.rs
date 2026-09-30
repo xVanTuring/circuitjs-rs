@@ -525,8 +525,11 @@ mod tests {
         g.write_gpio(OUT_W1TS, 1 << 3, 200);
         assert!(g.take_hit());
         assert!(!g.take_hit(), "taking it clears it");
-        let since: Vec<(u64, usize)> =
-            g.changes_since(mark).iter().map(|c| (c.tick, c.pad)).collect();
+        let since: Vec<(u64, usize)> = g
+            .changes_since(mark)
+            .iter()
+            .map(|c| (c.tick, c.pad))
+            .collect();
         assert_eq!(since, [(100, 8), (200, 3)]);
         // The watcher's view does not take them from the host.
         assert_eq!(g.take_changes().len(), 4);

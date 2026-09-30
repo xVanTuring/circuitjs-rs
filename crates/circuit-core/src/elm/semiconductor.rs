@@ -168,9 +168,7 @@ impl Diode {
             return self.leakage * ((voltdiff * self.vdcoef).exp() - 1.0);
         }
         self.leakage
-            * ((voltdiff * self.vdcoef).exp()
-                - ((-voltdiff - self.zoffset) * VZCOEF).exp()
-                - 1.0)
+            * ((voltdiff * self.vdcoef).exp() - ((-voltdiff - self.zoffset) * VZCOEF).exp() - 1.0)
     }
 }
 
@@ -404,8 +402,12 @@ impl Elm for DiodeElm {
 impl DiodeElm {
     pub fn draw_diode(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
         const HS: f64 = 8.0;
-        let (point1, point2, lead1, lead2) =
-            (self.base.point1, self.base.point2, self.base.lead1, self.base.lead2);
+        let (point1, point2, lead1, lead2) = (
+            self.base.point1,
+            self.base.point2,
+            self.base.lead1,
+            self.base.lead2,
+        );
         self.set_bbox_pts(point1, point2, HS);
         let (v1, v2) = (self.base.volts[0], self.base.volts[1]);
         self.draw2leads(d, ctx);
@@ -964,7 +966,8 @@ impl Elm for TransistorElm {
         }
 
         // Base charge terms.
-        let q1 = 1.0 / (1.0 - self.model.inv_early_volt_f * vbc - self.model.inv_early_volt_r * vbe);
+        let q1 =
+            1.0 / (1.0 - self.model.inv_early_volt_f * vbc - self.model.inv_early_volt_r * vbe);
         let (qb, dqbdve, dqbdvc);
         if oik == 0.0 && oikr == 0.0 {
             qb = q1;
@@ -1148,7 +1151,12 @@ impl Elm for TransistorElm {
         let hs = 16.0;
         let hs2 = hs * dsign * self.pnp as f64;
         let (coll0, emit0) = interp_point2(point1, point2, 1.0, hs2);
-        let (coll1, emit1) = interp_point2(point1, point2, 1.0 - 13.0 / dn, 6.0 * dsign * self.pnp as f64);
+        let (coll1, emit1) = interp_point2(
+            point1,
+            point2,
+            1.0 - 13.0 / dn,
+            6.0 * dsign * self.pnp as f64,
+        );
         let base_pt = interp_point(point1, point2, 1.0 - 16.0 / dn);
         let (rect0, rect1) = interp_point2(point1, point2, 1.0 - 16.0 / dn, hs);
         let (rect2, rect3) = interp_point2(point1, point2, 1.0 - 13.0 / dn, hs);
@@ -1289,8 +1297,7 @@ pub const MOS_FLAG_BODY_TERMINAL: i32 = 64;
 pub const MOS_FLAGS_GLOBAL: i32 = MOS_FLAG_HIDE_BULK | MOS_FLAG_DIGITAL;
 
 /// The original's `static int globalFlags`.
-pub static MOS_GLOBAL_FLAGS: std::sync::atomic::AtomicI32 =
-    std::sync::atomic::AtomicI32::new(0);
+pub static MOS_GLOBAL_FLAGS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 impl MosfetElm {
     pub fn new(x: i32, y: i32, pnpflag: bool, default_model: &DiodeModel) -> Self {
@@ -1465,8 +1472,8 @@ impl MosfetElm {
             // saturation; Gds = 0
             self.gm = self.beta * (vgs - self.vt);
             gds = 1e-8;
-            self.ids = 0.5 * self.beta * (vgs - self.vt) * (vgs - self.vt)
-                + (vds - (vgs - self.vt)) * gds;
+            self.ids =
+                0.5 * self.beta * (vgs - self.vt) * (vgs - self.vt) + (vds - (vgs - self.vt)) * gds;
             self.mode = 2;
         }
 
@@ -1665,7 +1672,9 @@ impl Elm for MosfetElm {
         );
         arr[2] = format!(
             "Vgs = {}",
-            units::get_voltage_text(self.base.volts[0] - self.base.volts[if self.pnp == -1 { 2 } else { 1 }])
+            units::get_voltage_text(
+                self.base.volts[0] - self.base.volts[if self.pnp == -1 { 2 } else { 1 }]
+            )
         );
         arr[3] = format!(
             "{} = {}",
@@ -1701,7 +1710,8 @@ impl Elm for MosfetElm {
         self.set_bbox_pts(self.base.point1, self.base.point2, 16.0);
         let (point1, point2) = (self.base.point1, self.base.point2);
         let dn = self.base.dn;
-        let hs2 = 16.0 * self.base.dsign as f64
+        let hs2 = 16.0
+            * self.base.dsign as f64
             * if self.base.flags & MOS_FLAG_FLIP != 0 {
                 -1.0
             } else {
@@ -1806,8 +1816,10 @@ impl Elm for MosfetElm {
         self.draw_dots_range(d, ctx, src1, drn1, cc);
         self.draw_dots_range(d, ctx, drn1, drn0, cc);
         if self.show_bulk() {
-            self.curcount_body1 = crate::elm::dot_count_add(self.diode_current1, self.curcount_body1, ctx.s);
-            self.curcount_body2 = crate::elm::dot_count_add(self.diode_current2, self.curcount_body2, ctx.s);
+            self.curcount_body1 =
+                crate::elm::dot_count_add(self.diode_current1, self.curcount_body1, ctx.s);
+            self.curcount_body2 =
+                crate::elm::dot_count_add(self.diode_current2, self.curcount_body2, ctx.s);
             self.draw_dots_range(d, ctx, src0, body0, -self.curcount_body1);
             self.draw_dots_range(d, ctx, body0, drn0, self.curcount_body2);
         }

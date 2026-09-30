@@ -84,9 +84,7 @@ pub struct ScrollTable {
 const PIXELS_PER_ROW: f64 = 100.0;
 
 /// `ScrollValuePopup.e12`, kept in the order the original listed it.
-const E12: [f64; 12] = [
-    1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2,
-];
+const E12: [f64; 12] = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
 
 impl ScrollTable {
     /// Decades of the ladder for a part, as `ScrollValuePopup.setupValues`
@@ -105,7 +103,12 @@ impl ScrollTable {
     }
 
     /// Build the ladder and place `current_value` in it.
-    pub fn new(minpow: i32, maxpow: i32, current_value: f64, matches: impl Fn(f64, f64) -> bool) -> ScrollTable {
+    pub fn new(
+        minpow: i32,
+        maxpow: i32,
+        current_value: f64,
+        matches: impl Fn(f64, f64) -> bool,
+    ) -> ScrollTable {
         let mut values = Vec::new();
         for i in minpow..=maxpow {
             // Every decade runs the full E12 series except the last, which is
@@ -486,7 +489,10 @@ impl Session {
     /// `tempMouseMode`: the gesture in progress, or the configured mode when
     /// the button is up.
     fn handles(&self) -> Handles {
-        let hovered = self.editor.mouse_elm.map(|elm| (elm, self.editor.mouse_handle));
+        let hovered = self
+            .editor
+            .mouse_elm
+            .map(|elm| (elm, self.editor.mouse_handle));
         match self.gesture {
             Gesture::DragHandle { elm, handle, .. } => Handles::Endpoints {
                 active: Some((elm, Some(handle))),
@@ -1097,9 +1103,7 @@ impl Session {
     /// transform, and changing in or out of X-Y mode resets the graph — which is
     /// what empties the X-Y ring.
     pub fn set_scope_display(&mut self, i: usize, mode: &str) {
-        use circuit_core::scope::{
-            FLAG_LOG_SPECTRUM, FLAG_PLOT2D, FLAG_PLOT_XY, FLAG_SHOW_FFT,
-        };
+        use circuit_core::scope::{FLAG_LOG_SPECTRUM, FLAG_PLOT2D, FLAG_PLOT_XY, FLAG_SHOW_FFT};
         let Some(s) = self.sim.scopes.get_mut(i) else {
             return;
         };
@@ -1381,7 +1385,10 @@ r 32 32 0 32 0 1000
             s.render(&mut metrics);
         }
         let total = phase(&s) - first;
-        assert!(total > 2.5, "twenty frames must move the dots visibly, got {total}");
+        assert!(
+            total > 2.5,
+            "twenty frames must move the dots visibly, got {total}"
+        );
     }
 
     #[test]
@@ -1450,11 +1457,23 @@ r 32 32 0 32 0 1000
         assert_eq!(values[11], 8.2);
         assert_eq!(values[12], 10.0);
         assert_eq!(*values.last().unwrap(), 1e6);
-        assert_eq!(table.current(), 36, "1 kΩ is the first row of the kΩ decade");
+        assert_eq!(
+            table.current(),
+            36,
+            "1 kΩ is the first row of the kΩ decade"
+        );
 
         // Capacitors are in picofarads, inductors in microhenries.
-        assert_eq!(ScrollTable::new(-11, -3, 1e-6, |a, b| a == b).values().len(), 8 * 12 + 1);
-        assert_eq!(ScrollTable::new(-6, 0, 1e-3, |a, b| a == b).values().len(), 6 * 12 + 1);
+        assert_eq!(
+            ScrollTable::new(-11, -3, 1e-6, |a, b| a == b)
+                .values()
+                .len(),
+            8 * 12 + 1
+        );
+        assert_eq!(
+            ScrollTable::new(-6, 0, 1e-3, |a, b| a == b).values().len(),
+            6 * 12 + 1
+        );
 
         // 4.7 kΩ is the ninth row of the kΩ decade, so it is found, not
         // inserted.
@@ -1506,12 +1525,10 @@ r 32 32 0 32 0 1000
         // A narrower strip shrinks the ring to match.
         s.set_scope_layout(0, 10, 20, 100, 120);
         assert_eq!(s.sim.scopes[0].scope_point_count, 128);
-        assert!(
-            s.sim.scopes[0]
-                .plots
-                .iter()
-                .all(|p| p.min_values.len() == 128 && p.max_values.len() == 128)
-        );
+        assert!(s.sim.scopes[0]
+            .plots
+            .iter()
+            .all(|p| p.min_values.len() == 128 && p.max_values.len() == 128));
         // Out-of-range indices are ignored, not panics.
         s.set_scope_layout(3, 0, 0, 10, 10);
     }
@@ -1625,7 +1642,10 @@ r 32 32 0 32 0 1000
         s.set_scope_plot_scale(0, 1, 0.25);
         assert_eq!(s.sim.scopes[0].plots[1].man_scale, 0.25);
         assert!(s.sim.scopes[0].plots[1].man_scale_set);
-        assert_eq!(s.sim.scopes[0].plots[0].man_scale, 1.0, "plot 0 is untouched");
+        assert_eq!(
+            s.sim.scopes[0].plots[0].man_scale, 1.0,
+            "plot 0 is untouched"
+        );
 
         s.set_scope_plot_position(0, 0, -30.0);
         assert_eq!(s.sim.scopes[0].plots[0].man_v_position, -30);
@@ -1688,12 +1708,17 @@ r 32 32 0 32 0 1000
         // are compared numerically because the divisions do not land on words.
         assert_eq!(json_field(&info, "count"), 32.0);
         assert!((json_field(&info, "binHz") - 781.25).abs() < 1e-9, "{info}");
-        assert!((json_field(&info, "nyquistHz") - 25000.0).abs() < 1e-6, "{info}");
+        assert!(
+            (json_field(&info, "nyquistHz") - 25000.0).abs() < 1e-6,
+            "{info}"
+        );
         assert_eq!(json_field(&info, "units"), 0.0);
         assert_eq!(json_field(&info, "scale"), 0.5);
         let bins = s.scope_spectrum(0, 0);
         assert_eq!(bins.len(), 32);
-        let peak = (0..bins.len()).max_by(|a, b| bins[*a].partial_cmp(&bins[*b]).unwrap()).unwrap();
+        let peak = (0..bins.len())
+            .max_by(|a, b| bins[*a].partial_cmp(&bins[*b]).unwrap())
+            .unwrap();
         assert_eq!(peak, 4, "the 3125 Hz tone is bin 4");
         assert!((peak as f64 * 781.25 - 3125.0).abs() < 1e-9);
         assert!((bins[peak] - 0.5).abs() < 1e-9, "half the amplitude at +f");
@@ -1718,7 +1743,14 @@ r 32 32 0 32 0 1000
         assert!((s.scope_time_at(0, 0.0) - -64.0 * 2e-5).abs() < 1e-15);
 
         let grid = s.scope_grid_info(0);
-        for key in ["\"mid\"", "\"max\"", "\"mult\"", "\"offset\"", "\"width\":64", "\"height\":41"] {
+        for key in [
+            "\"mid\"",
+            "\"max\"",
+            "\"mult\"",
+            "\"offset\"",
+            "\"width\":64",
+            "\"height\":41",
+        ] {
             assert!(grid.contains(key), "missing {key} in {grid}");
         }
 
@@ -1774,7 +1806,10 @@ o 0 4 0 4096 0.5 1 0 2 0 3
             json_field(&s.scope_xy_info(0), "scaleY"),
         );
         for p in s.scope_xy_data(0).chunks(2) {
-            assert!(p[0].abs() <= scale_x && p[1].abs() <= scale_y, "point {p:?}");
+            assert!(
+                p[0].abs() <= scale_x && p[1].abs() <= scale_y,
+                "point {p:?}"
+            );
         }
 
         // Leaving 2D mode clears it and stops the feed.
