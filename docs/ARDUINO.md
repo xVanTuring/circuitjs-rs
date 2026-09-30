@@ -489,7 +489,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **233** 起（Java 原版在这一段只用到 216，217–232 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带）；分配前先
+新的 dump type 从 **234** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）

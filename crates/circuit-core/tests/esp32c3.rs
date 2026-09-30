@@ -689,3 +689,87 @@ fn holding_rst_low_stops_the_board() {
     assert!(c.v(0, 112) < 0.1, "RST pulled low: {}", c.v(0, 112));
     assert_eq!(c.sim.elms[b].take_serial().unwrap(), b"", "held in reset");
 }
+
+// ---------------------------------------------------------------------------
+// ESP32-C3 Super Mini
+// ---------------------------------------------------------------------------
+
+/// `fixtures/esp32c3/super_mini.ino.txt`, compiled for
+/// `esp32:esp32:nologo_esp32c3_super_mini` (core 3.3.11, the board
+/// definition's defaults: "USB CDC On Boot" on, so `Serial` is the chip's
+/// USB port; `LED_BUILTIN` is GPIO8, lit low). Same partition table.
+const SUPER_MINI: &[u8] = include_bytes!("fixtures/esp32c3/super_mini.bin");
+
+/// A Super Mini at (0, 0) running `app`, `TICKS_PER_STEP` a step.
+fn super_mini_line(app: &[u8]) -> String {
+    let mut e = Esp32c3Elm::new_board(&circuit_core::elm::esp32c3::SUPER_MINI, 0, 0);
+    e.ticks_per_step = TICKS_PER_STEP as i64;
+    e.load_firmware_bin(app).expect("the application boots");
+    e.dump()
+}
+
+fn super_mini_info(c: &Circuit) -> Vec<String> {
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Esp32c3SuperMini)].get_info(&mut info);
+    info
+}
+
+#[test]
+fn the_super_mini_prints_on_usb_and_blinks_its_active_low_led() {
+    let mut c = Circuit::new(&super_mini_line(SUPER_MINI));
+    let b = c.elm(ElmKind::Esp32c3SuperMini);
+    assert_eq!(super_mini_info(&c)[0], "ESP32-C3 Super Mini");
+    // 400 ms of firmware: start-up and two whole blinks of 200 ms.
+    let mut out = Vec::new();
+    let mut lit = Vec::new();
+    for _ in 0..800 {
+        c.run(1);
+        out.extend(c.sim.elms[b].take_serial().unwrap());
+        let now = super_mini_info(&c)[4].clone();
+        if lit.last() != Some(&now) {
+            lit.push(now);
+        }
+    }
+    let text = String::from_utf8(out).unwrap();
+    // The first read comes in the step setup() turned the pull-up on, and a
+    // pad reads the voltage the last step solved: 0 V until then. From the
+    // next step on the pull-up holds the open pin high.
+    assert!(
+        text.starts_with("on 0\r\noff\r\non 1\r\noff\r\n"),
+        "{text:?}"
+    );
+    assert_eq!(super_mini_info(&c)[5], "serial console: USB Serial/JTAG");
+    // Driven high in setup(), then low and high by turns.
+    assert_eq!(lit[..4], ["LED: off", "LED: on", "LED: off", "LED: on"]);
+}
+
+#[test]
+fn the_super_mini_reads_its_header_pins() {
+    // IO3 is the left column's fifth post: (0, 80). Ground it through 1 Ω.
+    let body = join(&[
+        super_mini_line(SUPER_MINI),
+        res((0, 80), (-32, 80), 1.0),
+        gnd((-32, 80)),
+    ]);
+    let mut c = Circuit::new(&body);
+    assert!(c.sim.bad_connection_list.is_empty());
+    let b = c.elm(ElmKind::Esp32c3SuperMini);
+    c.run(300);
+    let text = String::from_utf8(c.sim.elms[b].take_serial().unwrap()).unwrap();
+    assert!(text.starts_with("on 0\r\n"), "{text:?}");
+    // GPIO8 on the right column's fourth post, (112, 64), is driven.
+    assert!(c.v(112, 64) < 0.1 || c.v(112, 64) > 3.2, "{}", c.v(112, 64));
+}
+
+#[test]
+fn the_super_mini_survives_save_and_reload() {
+    let line = super_mini_line(SUPER_MINI);
+    let mut c = Circuit::new(&line);
+    assert!(c.dump().contains(&line), "{}", c.dump());
+    c.reload();
+    assert_eq!(c.elm(ElmKind::Esp32c3SuperMini), 0);
+    // 300 ms of firmware.
+    c.run(600);
+    let out = c.sim.elms[0].take_serial().unwrap();
+    assert!(out.starts_with(b"on 0\r\noff\r\non 1\r\n"), "{out:?}");
+}

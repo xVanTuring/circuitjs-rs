@@ -60,7 +60,7 @@ ESP32 示例用 `node scripts/build-esp32-examples.mjs --check` 可重新生成�
 1. **SPI 主机（GPSPI2）**：先像 Uno 一样做回环；有 SPI 从设备元件后再接到总线上。
 2. ~~独立的 WS2812 灯带元件~~：已完成（2026-10-01，`elm/neopixel.rs`，dump type 232），Uno 与 ESP32 上都有
    Adafruit NeoPixel 库的固件测试（`tests/neopixel.rs`）。
-3. **ESP32-C3 Super Mini 板子元件**：新 dump type；芯片模型复用，只是排针布局不同；控制台已经能跟着 USB CDC 走。
+3. ~~ESP32-C3 Super Mini 板子元件~~：已完成（2026-10-01，dump type 233），有固件测试（USB 控制台、低电平点亮的 LED、读引脚、保存重载）。
 4. ~~ESP32 板子接上 `run_firmware` 与 `PinDevice`~~：已完成（2026-10-01），HC-SR04、DHT22、74HC165 在 ESP32 上
    有固件测试（`tests/esp32c3_parts.rs`）。
 

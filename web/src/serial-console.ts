@@ -34,7 +34,7 @@ const LOG_LIMIT = 8000;
 
 interface Board {
   index: number;
-  /** The element kind: `ArduinoUno` or `Esp32c3DevKit`. */
+  /** The element kind: `ArduinoUno`, `Esp32c3DevKit` or `Esp32c3SuperMini`. */
   kind: string;
   /** The firmware status line, or '' when the board has none. */
   firmware: string;
@@ -42,16 +42,21 @@ interface Board {
   log: string;
 }
 
-/** Element kinds that carry firmware and a console. */
-const BOARD_KINDS = ['ArduinoUno', 'Esp32c3DevKit'];
+/** Element kinds that carry firmware and a console, and what each is called. */
+const BOARD_NAMES: Record<string, string> = {
+  ArduinoUno: 'Arduino Uno',
+  Esp32c3DevKit: 'ESP32-C3',
+  Esp32c3SuperMini: 'ESP32-C3 Super Mini',
+};
+const BOARD_KINDS = Object.keys(BOARD_NAMES);
 
-/** The ESP32-C3 board takes a binary image; the Uno takes Intel HEX. */
+/** The ESP32-C3 boards take a binary image; the Uno takes Intel HEX. */
 function isBinaryBoard(kind: string): boolean {
-  return kind === 'Esp32c3DevKit';
+  return kind.startsWith('Esp32c3');
 }
 
 function boardName(board: Board): string {
-  return `${isBinaryBoard(board.kind) ? 'ESP32-C3' : 'Arduino Uno'} #${board.index}`;
+  return `${BOARD_NAMES[board.kind] ?? board.kind} #${board.index}`;
 }
 
 /** The wasm module's optional firmware surface; absent on an older `pkg/`. */

@@ -54,12 +54,143 @@ use crate::sim::State;
 /// The first type code after the Uno's family (217–225).
 pub const ESP32C3_DEVKIT_DUMP_TYPE: i32 = 231;
 pub const CLASS_NAME: &str = "Esp32c3DevKitElm";
+/// Next free after the WS2812 strip (232).
+pub const ESP32C3_SUPER_MINI_DUMP_TYPE: i32 = 233;
+pub const SUPER_MINI_CLASS_NAME: &str = "Esp32c3SuperMiniElm";
 
-pub const POST_COUNT: usize = 30;
-const ROWS: usize = 15;
 const PITCH: i32 = 16;
-const BOARD_W: i32 = 144;
-const BOARD_H: i32 = PITCH * (ROWS as i32 + 1);
+
+/// What the board has on GPIO8 besides the header pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnboardLed {
+    /// A WS2812, decoded from the pad's pulses.
+    Rgb,
+    /// A plain LED from 3V3 through a resistor to the pad: lit while the pad
+    /// drives low.
+    ActiveLow,
+}
+
+/// The GPIO the on-board LED hangs on, on both boards.
+const LED_GPIO: usize = 8;
+
+/// What sets one ESP32-C3 board apart from another: the header and what is
+/// on the board. The chip and everything behind the pads are the same.
+pub struct Board {
+    pub dump_type: i32,
+    pub class_name: &'static str,
+    pub kind: ElmKind,
+    pub name: &'static str,
+    /// Posts down each side; the left column is posts `0..rows`, the right
+    /// column the rest, both from the top.
+    rows: usize,
+    width: i32,
+    labels: &'static [&'static str],
+    /// The GPIO behind each header post, in drive order, and the post.
+    gpio_posts: &'static [(usize, usize)],
+    /// The post RST (CHIP_PU) is on, when the header has one.
+    rst_post: Option<usize>,
+    led: OnboardLed,
+    /// Where the module's metal can is drawn, as (left, top, width, height)
+    /// from the anchor, and the heights of the title, the LED and the
+    /// firmware status.
+    can: (i32, i32, i32, i32),
+    title_y: i32,
+    led_y: i32,
+    status_y: i32,
+}
+
+impl Board {
+    fn height(&self) -> i32 {
+        PITCH * (self.rows as i32 + 1)
+    }
+
+    fn post_count(&self) -> usize {
+        self.labels.len()
+    }
+
+    /// Drives: the GPIO posts, then RST if there is one.
+    fn drive_count(&self) -> usize {
+        self.gpio_posts.len() + usize::from(self.rst_post.is_some())
+    }
+}
+
+/// Espressif's ESP32-C3-DevKitM-1: J1 (left, top to bottom) then J3 (right,
+/// top to bottom), per the board's user guide; a WS2812 on GPIO8.
+pub static DEVKITM1: Board = Board {
+    dump_type: ESP32C3_DEVKIT_DUMP_TYPE,
+    class_name: CLASS_NAME,
+    kind: ElmKind::Esp32c3DevKit,
+    name: "ESP32-C3-DevKitM-1",
+    rows: 15,
+    width: 144,
+    labels: &[
+        "GND", "3V3", "3V3", "IO2", "IO3", "GND", "RST", "GND", "IO0", "IO1", "IO10", "GND", "5V",
+        "5V", "GND", "GND", "TX", "RX", "GND", "IO9", "IO8", "GND", "IO7", "IO6", "IO5", "IO4",
+        "GND", "IO18", "IO19", "GND",
+    ],
+    gpio_posts: &[
+        (2, 3),
+        (3, 4),
+        (0, 8),
+        (1, 9),
+        (10, 10),
+        (21, 16),
+        (20, 17),
+        (9, 19),
+        (8, 20),
+        (7, 22),
+        (6, 23),
+        (5, 24),
+        (4, 25),
+        (18, 27),
+        (19, 28),
+    ],
+    rst_post: Some(6),
+    led: OnboardLed::Rgb,
+    can: (40, 20, 64, 72),
+    title_y: 60,
+    led_y: 108,
+    status_y: 152,
+};
+
+/// The widely sold "ESP32-C3 Super Mini": eight pins a side, USB on top
+/// (5V, GND, 3V3, GPIO4..GPIO0 down the left; GPIO5..GPIO10, GPIO20 (RX),
+/// GPIO21 (TX) down the right), no RST pin, and a blue LED on GPIO8 that
+/// lights when the pin goes low. Its only USB port is the chip's own, so
+/// sketches for it are usually built with "USB CDC On Boot".
+pub static SUPER_MINI: Board = Board {
+    dump_type: ESP32C3_SUPER_MINI_DUMP_TYPE,
+    class_name: SUPER_MINI_CLASS_NAME,
+    kind: ElmKind::Esp32c3SuperMini,
+    name: "ESP32-C3 Super Mini",
+    rows: 8,
+    width: 112,
+    labels: &[
+        "5V", "GND", "3V3", "IO4", "IO3", "IO2", "IO1", "IO0", "IO5", "IO6", "IO7", "IO8", "IO9",
+        "IO10", "RX", "TX",
+    ],
+    gpio_posts: &[
+        (4, 3),
+        (3, 4),
+        (2, 5),
+        (1, 6),
+        (0, 7),
+        (5, 8),
+        (6, 9),
+        (7, 10),
+        (8, 11),
+        (9, 12),
+        (10, 13),
+        (20, 14),
+        (21, 15),
+    ],
+    rst_post: None,
+    led: OnboardLed::ActiveLow,
+    can: (32, 20, 48, 40),
+    title_y: 76,
+    led_y: 96,
+    status_y: 128,
+};
 
 const HIGH_V: f64 = 3.3;
 const THRESHOLD: f64 = HIGH_V / 2.0;
@@ -71,39 +202,8 @@ const R_FLOAT: f64 = 1e8;
 /// Real time at the default 5 µs maximum timestep.
 pub const DEFAULT_TICKS_PER_STEP: i64 = 800;
 
-/// J1 (left, top to bottom) then J3 (right, top to bottom).
-const PIN_LABELS: [&str; POST_COUNT] = [
-    "GND", "3V3", "3V3", "IO2", "IO3", "GND", "RST", "GND", "IO0", "IO1", "IO10", "GND", "5V",
-    "5V", "GND", "GND", "TX", "RX", "GND", "IO9", "IO8", "GND", "IO7", "IO6", "IO5", "IO4", "GND",
-    "IO18", "IO19", "GND",
-];
-
-/// The GPIO behind each header post, in drive order, and the post it is on.
-const GPIO_POSTS: [(usize, usize); 15] = [
-    (2, 3),
-    (3, 4),
-    (0, 8),
-    (1, 9),
-    (10, 10),
-    (21, 16),
-    (20, 17),
-    (9, 19),
-    (8, 20),
-    (7, 22),
-    (6, 23),
-    (5, 24),
-    (4, 25),
-    (18, 27),
-    (19, 28),
-];
-const RST_POST: usize = 6;
-/// Drives: the 15 GPIO posts, then RST.
-const N_DRIVE: usize = GPIO_POSTS.len() + 1;
-
-/// The board's addressable RGB LED sits on GPIO8: a chain of one WS2812,
-/// decoded as the strip element decodes its data line.
-const RGB_LED_GPIO: usize = 8;
-
+/// The DevKitM-1's addressable RGB LED: a chain of one WS2812, decoded as
+/// the strip element decodes its data line.
 fn rgb_led() -> Ws2812Chain {
     Ws2812Chain::new(1)
 }
@@ -127,6 +227,8 @@ fn pin_drive(d: PadDrive) -> PinDrive {
 
 pub struct Esp32c3Elm {
     pub base: Base,
+    /// Which board this is.
+    board: &'static Board,
     pub soc: Esp32c3,
     /// The flash image as uploaded; `dump` packs this, not the live flash, so
     /// it is the round-trip fixed point.
@@ -138,22 +240,24 @@ pub struct Esp32c3Elm {
     pub boot_error: Option<String>,
     pub ticks_per_step: i64,
     pins: Vec<PinGeom>,
-    drive_vs: [i32; N_DRIVE],
-    drive_current: [f64; N_DRIVE],
-    drive_curcount: [f64; N_DRIVE],
+    drive_vs: Vec<i32>,
+    drive_current: Vec<f64>,
+    drive_curcount: Vec<f64>,
     in_reset: bool,
     /// The levels last presented to the pads.
     levels: u32,
     /// What each header GPIO was doing when its trace last ended.
-    pin_drive: [PinDrive; GPIO_POSTS.len()],
-    /// The on-board RGB LED on GPIO8.
+    pin_drive: Vec<PinDrive>,
+    /// The DevKitM-1's RGB LED on GPIO8 (unused on a board without one).
     pub rgb_led: Ws2812Chain,
 }
 
 impl Esp32c3Elm {
-    fn blank(base: Base) -> Self {
+    fn blank(board: &'static Board, base: Base) -> Self {
+        let drives = board.drive_count();
         let mut e = Esp32c3Elm {
             base,
+            board,
             soc: Esp32c3::new(),
             flash: Vec::new(),
             token: "-".to_string(),
@@ -165,14 +269,14 @@ impl Esp32c3Elm {
                     stub: Point { x: 0, y: 0 },
                     label: Point { x: 0, y: 0 },
                 };
-                POST_COUNT
+                board.post_count()
             ],
-            drive_vs: [-1; N_DRIVE],
-            drive_current: [0.0; N_DRIVE],
-            drive_curcount: [0.0; N_DRIVE],
+            drive_vs: vec![-1; drives],
+            drive_current: vec![0.0; drives],
+            drive_curcount: vec![0.0; drives],
             in_reset: false,
             levels: 0,
-            pin_drive: [PinDrive::Released; GPIO_POSTS.len()],
+            pin_drive: vec![PinDrive::Released; board.gpio_posts.len()],
             rgb_led: rgb_led(),
         };
         e.base.no_diagonal = true;
@@ -180,15 +284,34 @@ impl Esp32c3Elm {
         e
     }
 
+    /// A DevKitM-1 anchored at (`x`, `y`).
     pub fn new(x: i32, y: i32) -> Self {
-        let mut e = Self::blank(Base::at(x, y));
+        Self::new_board(&DEVKITM1, x, y)
+    }
+
+    pub fn new_board(board: &'static Board, x: i32, y: i32) -> Self {
+        let mut e = Self::blank(board, Base::at(x, y));
         e.set_points();
         e.alloc_nodes();
         e
     }
 
+    /// A DevKitM-1 from its dump line.
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
-        let mut e = Self::blank(Base::at_points(x1, y1, x2, y2, f));
+        Self::undump_board(&DEVKITM1, x1, y1, x2, y2, f, toks)
+    }
+
+    #[allow(clippy::too_many_arguments)] // `undump` plus the board
+    pub fn undump_board(
+        board: &'static Board,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        toks: &mut Tokens,
+    ) -> Option<Self> {
+        let mut e = Self::blank(board, Base::at_points(x1, y1, x2, y2, f));
         if let Some(t) = toks.next_i32() {
             e.ticks_per_step = i64::from(t).max(0);
         }
@@ -223,7 +346,7 @@ impl Esp32c3Elm {
     }
 
     fn sync_pin_drive(&mut self) {
-        for (k, &(gpio, _)) in GPIO_POSTS.iter().enumerate() {
+        for (k, &(gpio, _)) in self.board.gpio_posts.iter().enumerate() {
             self.pin_drive[k] = pin_drive(self.soc.pad_drive(gpio));
         }
     }
@@ -252,15 +375,21 @@ impl Esp32c3Elm {
 
     /// The circuit node behind GPIO`pad`, when a header post carries it.
     fn pad_node(&self, pad: usize) -> Option<crate::elm::NodeRef> {
-        let &(_, post) = GPIO_POSTS.iter().find(|&&(gpio, _)| gpio == pad)?;
+        let &(_, post) = self
+            .board
+            .gpio_posts
+            .iter()
+            .find(|&&(gpio, _)| gpio == pad)?;
         self.base.nodes.get(post).copied()
     }
 
     /// Hand each watched header GPIO its trace from `from` to `to`.
     fn publish_pin_traces(&mut self, st: &mut State, from: u64, to: u64) {
         let changes = self.soc.take_pad_changes();
-        let watched: Vec<usize> = (0..GPIO_POSTS.len())
-            .filter(|&k| st.pin_traces.watched(self.base.nodes[GPIO_POSTS[k].1]))
+        let gpio_posts = self.board.gpio_posts;
+        let rgb = self.board.led == OnboardLed::Rgb;
+        let watched: Vec<usize> = (0..gpio_posts.len())
+            .filter(|&k| st.pin_traces.watched(self.base.nodes[gpio_posts[k].1]))
             .collect();
         let mut traces: Vec<PinTrace> = watched
             .iter()
@@ -273,11 +402,11 @@ impl Esp32c3Elm {
             })
             .collect();
         for c in &changes {
-            if c.pad == RGB_LED_GPIO {
+            if rgb && c.pad == LED_GPIO {
                 self.rgb_led
                     .edge(c.tick, c.drive == PadDrive::High, TICKS_PER_SECOND);
             }
-            let Some(k) = GPIO_POSTS.iter().position(|&(g, _)| g == c.pad) else {
+            let Some(k) = gpio_posts.iter().position(|&(g, _)| g == c.pad) else {
                 continue;
             };
             let drive = pin_drive(c.drive);
@@ -292,10 +421,12 @@ impl Esp32c3Elm {
                 });
             }
         }
-        self.rgb_led.settle(to, TICKS_PER_SECOND);
+        if rgb {
+            self.rgb_led.settle(to, TICKS_PER_SECOND);
+        }
         for (trace, k) in traces.into_iter().zip(watched) {
             st.pin_traces
-                .publish(self.base.nodes[GPIO_POSTS[k].1], trace);
+                .publish(self.base.nodes[gpio_posts[k].1], trace);
         }
     }
 
@@ -307,7 +438,8 @@ impl Esp32c3Elm {
     /// shown what is on the wire.
     fn run_chip(&mut self, st: &State, devices: &mut [&mut dyn PinDevice]) {
         let ticks = self.ticks_per_step as u64;
-        let board_nodes: Vec<NodeRef> = GPIO_POSTS
+        let gpio_posts = self.board.gpio_posts;
+        let board_nodes: Vec<NodeRef> = gpio_posts
             .iter()
             .map(|&(_, post)| self.base.nodes[post])
             .collect();
@@ -317,9 +449,9 @@ impl Esp32c3Elm {
             return;
         };
 
-        // Board pins are indices into GPIO_POSTS.
+        // Board pins are indices into the board's GPIO posts.
         let pins = wiring.board_pins();
-        let watch = pins.iter().fold(0u32, |m, &k| m | 1 << GPIO_POSTS[k].0);
+        let watch = pins.iter().fold(0u32, |m, &k| m | 1 << gpio_posts[k].0);
         let settled = self.levels;
         let mut levels = self.levels;
         let mut first = true;
@@ -329,12 +461,12 @@ impl Esp32c3Elm {
             // the run begins, where each of them stands.
             if std::mem::take(&mut first) {
                 for &k in &pins {
-                    let drive = pin_drive(soc.pad_drive(GPIO_POSTS[k].0));
+                    let drive = pin_drive(soc.pad_drive(gpio_posts[k].0));
                     wiring.board_drove(devices, k, drive, now, TICKS_PER_SECOND);
                 }
             }
             for c in changes {
-                if let Some(&k) = pins.iter().find(|&&k| GPIO_POSTS[k].0 == c.pad) {
+                if let Some(&k) = pins.iter().find(|&&k| gpio_posts[k].0 == c.pad) {
                     wiring.board_drove(devices, k, pin_drive(c.drive), c.tick, TICKS_PER_SECOND);
                 }
             }
@@ -342,7 +474,7 @@ impl Esp32c3Elm {
             // What is on the wire now.
             let mut next = levels;
             for &k in &pins {
-                let gpio = GPIO_POSTS[k].0;
+                let gpio = gpio_posts[k].0;
                 if wiring.level(devices, k, settled >> gpio & 1 != 0) {
                     next |= 1 << gpio;
                 } else {
@@ -358,12 +490,21 @@ impl Esp32c3Elm {
         self.levels = levels;
     }
 
-    fn drive_post(i: usize) -> usize {
-        if i < GPIO_POSTS.len() {
-            GPIO_POSTS[i].1
-        } else {
-            RST_POST
+    /// The header post drive `i` is on: a GPIO's, or RST's after them.
+    fn drive_post(&self, i: usize) -> usize {
+        match self.board.gpio_posts.get(i) {
+            Some(&(_, post)) => post,
+            None => self.board.rst_post.unwrap_or(0),
         }
+    }
+
+    fn drive_count(&self) -> usize {
+        self.board.drive_count()
+    }
+
+    /// Whether an active-low on-board LED is lit: its pad drives low.
+    pub fn plain_led_lit(&self) -> bool {
+        self.board.led == OnboardLed::ActiveLow && self.soc.pad_drive(LED_GPIO) == PadDrive::Low
     }
 }
 
@@ -377,11 +518,11 @@ impl Elm for Esp32c3Elm {
     }
 
     fn kind(&self) -> ElmKind {
-        ElmKind::Esp32c3DevKit
+        self.board.kind
     }
 
     fn dump_type(&self) -> i32 {
-        ESP32C3_DEVKIT_DUMP_TYPE
+        self.board.dump_type
     }
 
     fn dump(&self) -> String {
@@ -394,15 +535,15 @@ impl Elm for Esp32c3Elm {
     }
 
     fn post_count(&self) -> usize {
-        POST_COUNT
+        self.board.post_count()
     }
 
     fn internal_node_count(&self) -> usize {
-        N_DRIVE
+        self.drive_count()
     }
 
     fn voltage_source_count(&self) -> usize {
-        N_DRIVE
+        self.drive_count()
     }
 
     fn post(&self, n: usize) -> Point {
@@ -412,10 +553,11 @@ impl Elm for Esp32c3Elm {
     fn set_points(&mut self) {
         let x = self.base.x;
         let y = self.base.y;
-        for i in 0..POST_COUNT {
-            let side = (i / ROWS) as i32;
-            let row = (i % ROWS) as i32;
-            let px = x + side * BOARD_W;
+        let b = self.board;
+        for i in 0..b.post_count() {
+            let side = (i / b.rows) as i32;
+            let row = (i % b.rows) as i32;
+            let px = x + side * b.width;
             let py = y + PITCH + row * PITCH;
             let into = if side == 0 { 1 } else { -1 };
             self.pins[i] = PinGeom {
@@ -431,10 +573,10 @@ impl Elm for Esp32c3Elm {
             };
         }
         self.base.point1 = self.pins[0].post;
-        self.base.point2 = self.pins[POST_COUNT - 1].post;
-        self.base.x2 = x + BOARD_W;
-        self.base.y2 = y + BOARD_H;
-        self.set_bbox(x + 8, y, x + BOARD_W - 8, y + BOARD_H);
+        self.base.point2 = self.pins[b.post_count() - 1].post;
+        self.base.x2 = x + b.width;
+        self.base.y2 = y + b.height();
+        self.set_bbox(x + 8, y, x + b.width - 8, y + b.height());
     }
 
     fn set_voltage_source(&mut self, j: usize, vs: i32) {
@@ -448,17 +590,17 @@ impl Elm for Esp32c3Elm {
     }
 
     fn has_ground_connection(&self, n1: usize) -> bool {
-        (0..N_DRIVE).any(|i| Self::drive_post(i) == n1)
+        (0..self.drive_count()).any(|i| self.drive_post(i) == n1)
     }
 
     fn get_current_into_node(&self, n: usize) -> f64 {
-        (0..N_DRIVE)
-            .find(|&i| Self::drive_post(i) == n)
+        (0..self.drive_count())
+            .find(|&i| self.drive_post(i) == n)
             .map_or(0.0, |i| self.drive_current[i])
     }
 
     fn set_current(&mut self, vn: i32, c: f64) {
-        for i in 0..N_DRIVE {
+        for i in 0..self.drive_count() {
             if self.drive_vs[i] == vn {
                 self.drive_current[i] = c;
             }
@@ -470,24 +612,24 @@ impl Elm for Esp32c3Elm {
     }
 
     fn stamp(&mut self, st: &mut State) {
-        let vs = self.drive_vs;
-        for (i, &vs) in vs.iter().enumerate() {
+        let posts = self.board.post_count();
+        for (i, &vs) in self.drive_vs.iter().enumerate() {
             if vs < 0 {
                 continue;
             }
-            st.stamp_voltage_source_dynamic(0, self.base.nodes[POST_COUNT + i], vs as usize);
-            st.stamp_non_linear(self.base.nodes[POST_COUNT + i]);
-            st.stamp_non_linear(self.base.nodes[Self::drive_post(i)]);
+            st.stamp_voltage_source_dynamic(0, self.base.nodes[posts + i], vs as usize);
+            st.stamp_non_linear(self.base.nodes[posts + i]);
+            st.stamp_non_linear(self.base.nodes[self.drive_post(i)]);
         }
     }
 
     fn do_step(&mut self, st: &mut State) {
-        let vss = self.drive_vs;
-        for (i, &vs) in vss.iter().enumerate() {
+        let posts = self.board.post_count();
+        for (i, &vs) in self.drive_vs.iter().enumerate() {
             if vs < 0 {
                 continue;
             }
-            let (v, r) = match GPIO_POSTS.get(i) {
+            let (v, r) = match self.board.gpio_posts.get(i) {
                 Some(&(gpio, _)) => match self.soc.pad_drive(gpio) {
                     PadDrive::High => (HIGH_V, R_DRIVE),
                     PadDrive::Low => (0.0, R_DRIVE),
@@ -497,14 +639,14 @@ impl Elm for Esp32c3Elm {
                 },
                 None => (HIGH_V, R_RST_PULLUP),
             };
-            let internal = self.base.nodes[POST_COUNT + i];
+            let internal = self.base.nodes[posts + i];
             st.update_voltage_source(0, internal, vs as usize, v);
-            st.stamp_resistor(internal, self.base.nodes[Self::drive_post(i)], r);
+            st.stamp_resistor(internal, self.base.nodes[self.drive_post(i)], r);
         }
     }
 
     fn start_iteration(&mut self, st: &mut State) {
-        for &(_, post) in &GPIO_POSTS {
+        for &(_, post) in self.board.gpio_posts {
             st.pin_traces.announce(self.base.nodes[post]);
         }
     }
@@ -519,7 +661,7 @@ impl Elm for Esp32c3Elm {
     fn run_firmware(&mut self, st: &mut State, devices: &mut [&mut dyn PinDevice]) {
         let from = self.soc.bus.now;
         let mut levels = 0u32;
-        for &(gpio, post) in &GPIO_POSTS {
+        for &(gpio, post) in self.board.gpio_posts {
             if self.post_volts(post) > THRESHOLD {
                 levels |= 1 << gpio;
             }
@@ -530,13 +672,17 @@ impl Elm for Esp32c3Elm {
         }
         // GPIO0..GPIO5 are the ADC inputs.
         let mut adc = [0.0; 6];
-        for &(gpio, post) in &GPIO_POSTS {
+        for &(gpio, post) in self.board.gpio_posts {
             if gpio < adc.len() {
                 adc[gpio] = self.post_volts(post);
             }
         }
         self.soc.set_pad_voltages(adc);
-        let held = self.post_volts(RST_POST) < THRESHOLD;
+        // A board without a RST pin is never held.
+        let held = self
+            .board
+            .rst_post
+            .is_some_and(|p| self.post_volts(p) < THRESHOLD);
         if held {
             self.in_reset = true;
         } else if self.in_reset {
@@ -575,10 +721,8 @@ impl Elm for Esp32c3Elm {
         self.rgb_led = rgb_led();
         self.in_reset = false;
         self.levels = 0;
-        for i in 0..N_DRIVE {
-            self.drive_current[i] = 0.0;
-            self.drive_curcount[i] = 0.0;
-        }
+        self.drive_current.fill(0.0);
+        self.drive_curcount.fill(0.0);
         let n = self.base.volts.len();
         self.base.volts[..n].fill(0.0);
     }
@@ -587,26 +731,30 @@ impl Elm for Esp32c3Elm {
         let hl = ctx.needs_highlight(self.base.selected);
         let x = self.base.x;
         let y = self.base.y;
+        let b = self.board;
+        let (bw, bh) = (b.width, b.height());
 
         // The PCB and the module's shield can.
         d.set_color(&crate::color::Color::rgb(36, 36, 40));
-        d.fill_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.fill_rect(x + 8, y, bw - 16, bh);
         let edge = if hl {
             ctx.s.select_color.clone()
         } else {
             ctx.s.light_gray_color.clone()
         };
         d.set_color(&edge);
-        d.draw_rect(x + 8, y, BOARD_W - 16, BOARD_H);
+        d.draw_rect(x + 8, y, bw - 16, bh);
         d.set_color(&crate::color::Color::rgb(170, 172, 176));
-        d.fill_rect(x + 40, y + 20, BOARD_W - 80, 72);
+        let (cx, cy, cw, ch) = b.can;
+        d.fill_rect(x + cx, y + cy, cw, ch);
 
-        let curcounts = self.drive_curcount;
-        for (i, g) in self.pins.iter().enumerate() {
+        let curcounts = self.drive_curcount.clone();
+        for i in 0..self.pins.len() {
+            let g = self.pins[i];
             let col = ctx.voltage_color(self.post_volts(i), hl);
             d.set_color(&col);
             crate::elm::draw_thick_line(d, g.stub, g.post);
-            if let Some(di) = (0..N_DRIVE).find(|&k| Self::drive_post(k) == i) {
+            if let Some(di) = (0..self.drive_count()).find(|&k| self.drive_post(k) == i) {
                 let cur = self.drive_current[di];
                 self.drive_curcount[di] = crate::elm::dot_count_add(cur, curcounts[di], ctx.s);
             }
@@ -614,13 +762,13 @@ impl Elm for Esp32c3Elm {
             d.set_color(&white);
             crate::elm::draw_post(d, g.post, &white);
             d.set_font(9.0, false);
-            let w = ctx.measure(PIN_LABELS[i], 9.0, false);
+            let w = ctx.measure(b.labels[i], 9.0, false);
             let lx = g.label.x - (w / 2.0) as i32;
-            d.draw_string(PIN_LABELS[i], lx, g.label.y + 3);
+            d.draw_string(b.labels[i], lx, g.label.y + 3);
         }
 
         // Outputs driven high get a marker at the header.
-        for &(gpio, post) in &GPIO_POSTS {
+        for &(gpio, post) in b.gpio_posts {
             if self.soc.pad_drive(gpio) == PadDrive::High {
                 let g = self.pins[post];
                 d.set_color(&crate::color::Color::RED);
@@ -628,19 +776,25 @@ impl Elm for Esp32c3Elm {
             }
         }
 
-        // The RGB LED. Its colour is drawn brighter than the bytes say, so
-        // that the dim values sketches use (the core's RGB_BRIGHTNESS is 64)
-        // still read as a colour on screen; an LED that is off is dark grey.
-        d.set_color(&shown_colour(self.rgb_led.pixel(0)));
-        d.fill_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
+        // The on-board LED. An RGB LED's colour is drawn brighter than the
+        // bytes say, so that the dim values sketches use (the core's
+        // RGB_BRIGHTNESS is 64) still read as a colour on screen; an LED that
+        // is off is dark grey.
+        let led = match b.led {
+            OnboardLed::Rgb => shown_colour(self.rgb_led.pixel(0)),
+            OnboardLed::ActiveLow if self.plain_led_lit() => crate::color::Color::rgb(60, 120, 255),
+            OnboardLed::ActiveLow => crate::color::Color::rgb(64, 64, 64),
+        };
+        d.set_color(&led);
+        d.fill_rect(x + bw / 2 - 6, y + b.led_y, 12, 12);
         d.set_color(&ctx.s.light_gray_color.clone());
-        d.draw_rect(x + BOARD_W / 2 - 6, y + 108, 12, 12);
+        d.draw_rect(x + bw / 2 - 6, y + b.led_y, 12, 12);
 
         d.set_color(&crate::color::Color::rgb(30, 30, 30));
         d.set_font(11.0, true);
         let title = "ESP32-C3";
         let w = ctx.measure(title, 11.0, true);
-        d.draw_string(title, x + BOARD_W / 2 - (w / 2.0) as i32, y + 60);
+        d.draw_string(title, x + bw / 2 - (w / 2.0) as i32, y + b.title_y);
         let white = ctx.s.white_color.clone();
         d.set_color(&white);
         d.set_font(9.0, false);
@@ -650,11 +804,7 @@ impl Elm for Esp32c3Elm {
             (None, false) => format!("{} KiB firmware", self.token.len() * 3 / 4 / 1024),
         };
         let w = ctx.measure(&status, 9.0, false);
-        d.draw_string(
-            &status,
-            x + BOARD_W / 2 - (w / 2.0) as i32,
-            y + BOARD_H / 2 + 24,
-        );
+        d.draw_string(&status, x + bw / 2 - (w / 2.0) as i32, y + b.status_y);
     }
 
     fn edit_info(&self, n: usize) -> Option<EditInfo> {
@@ -710,7 +860,7 @@ impl Elm for Esp32c3Elm {
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
-        arr[0] = "ESP32-C3-DevKitM-1".to_string();
+        arr[0] = self.board.name.to_string();
         arr[1] = match (&self.boot_error, self.flash.is_empty()) {
             (Some(e), _) => format!("firmware does not boot: {e}"),
             (None, true) => "no firmware loaded".to_string(),
@@ -724,8 +874,16 @@ impl Elm for Esp32c3Elm {
             Some(h) => format!("halted: {h}"),
             None => format!("PC {:#010x}", self.soc.hart.pc),
         };
-        if let Some((r, g, b)) = self.rgb_led.pixel(0) {
-            arr[4] = format!("RGB LED: {r} {g} {b}");
+        match self.board.led {
+            OnboardLed::Rgb => {
+                if let Some((r, g, b)) = self.rgb_led.pixel(0) {
+                    arr[4] = format!("RGB LED: {r} {g} {b}");
+                }
+            }
+            OnboardLed::ActiveLow => {
+                let lit = if self.plain_led_lit() { "on" } else { "off" };
+                arr[4] = format!("LED: {lit}");
+            }
         }
         if self.soc.console_on_usb() {
             arr[5] = "serial console: USB Serial/JTAG".to_string();
@@ -733,15 +891,18 @@ impl Elm for Esp32c3Elm {
     }
 }
 
-pub const OWNED_TYPES: &[i32] = &[ESP32C3_DEVKIT_DUMP_TYPE];
-pub const OWNED_CLASSES: &[&str] = &[CLASS_NAME];
+pub const OWNED_TYPES: &[i32] = &[ESP32C3_DEVKIT_DUMP_TYPE, ESP32C3_SUPER_MINI_DUMP_TYPE];
+pub const OWNED_CLASSES: &[&str] = &[CLASS_NAME, SUPER_MINI_CLASS_NAME];
+
+/// Every ESP32-C3 board this family builds.
+static BOARDS: [&Board; 2] = [&DEVKITM1, &SUPER_MINI];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
 }
 
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
-    (tint == ESP32C3_DEVKIT_DUMP_TYPE).then_some(ElmKind::Esp32c3DevKit)
+    BOARDS.iter().find(|b| b.dump_type == tint).map(|b| b.kind)
 }
 
 #[allow(clippy::too_many_arguments)] // the family entry point's shape
@@ -756,10 +917,10 @@ pub fn create_ce(
     _models: &mut ModelStore,
     _grid_size: i32,
 ) -> Option<Box<dyn Elm>> {
-    if tint != ESP32C3_DEVKIT_DUMP_TYPE {
-        return None;
-    }
-    Some(Box::new(Esp32c3Elm::undump(x1, y1, x2, y2, f, toks)?))
+    let board = BOARDS.iter().find(|b| b.dump_type == tint)?;
+    Some(Box::new(Esp32c3Elm::undump_board(
+        board, x1, y1, x2, y2, f, toks,
+    )?))
 }
 
 pub fn construct_element(
@@ -768,7 +929,8 @@ pub fn construct_element(
     y1: i32,
     _models: &mut ModelStore,
 ) -> Option<Box<dyn Elm>> {
-    (name == CLASS_NAME).then(|| Box::new(Esp32c3Elm::new(x1, y1)) as Box<dyn Elm>)
+    let board = BOARDS.iter().find(|b| b.class_name == name)?;
+    Some(Box::new(Esp32c3Elm::new_board(board, x1, y1)))
 }
 
 #[cfg(test)]
@@ -792,21 +954,51 @@ mod tests {
         assert_eq!((e.post(0).x, e.post(0).y), (96, 80));
         assert_eq!((e.post(14).x, e.post(14).y), (96, 304));
         // J3 pin 6 is IO8, on the right.
-        assert_eq!(PIN_LABELS[20], "IO8");
+        assert_eq!(DEVKITM1.labels[20], "IO8");
         assert_eq!((e.post(20).x, e.post(20).y), (240, 160));
-        // Every GPIO post names its GPIO.
-        for &(gpio, post) in &GPIO_POSTS {
-            let label = PIN_LABELS[post];
-            let named = match gpio {
-                21 => "TX".to_string(),
-                20 => "RX".to_string(),
-                g => format!("IO{g}"),
-            };
-            assert_eq!(label, named);
-        }
         assert!(e.has_ground_connection(20), "IO8 is driven");
-        assert!(e.has_ground_connection(RST_POST));
+        assert!(e.has_ground_connection(6), "RST is driven");
         assert!(!e.has_ground_connection(1), "3V3 is passive");
+    }
+
+    #[test]
+    fn every_gpio_post_names_its_gpio_on_every_board() {
+        for board in BOARDS {
+            assert_eq!(board.labels.len(), 2 * board.rows, "{}", board.name);
+            for &(gpio, post) in board.gpio_posts {
+                let named = match gpio {
+                    21 => "TX".to_string(),
+                    20 => "RX".to_string(),
+                    g => format!("IO{g}"),
+                };
+                assert_eq!(board.labels[post], named, "{}", board.name);
+            }
+            // Every label that names a GPIO is a driven post.
+            for (post, label) in board.labels.iter().enumerate() {
+                let driven = board.gpio_posts.iter().any(|&(_, p)| p == post);
+                let gpio_like = label.starts_with("IO") || *label == "TX" || *label == "RX";
+                assert_eq!(driven, gpio_like, "{} post {post} {label}", board.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_super_mini_has_eight_pins_a_side_and_no_rst() {
+        let e = Esp32c3Elm::new_board(&SUPER_MINI, 0, 0);
+        assert_eq!(e.kind(), ElmKind::Esp32c3SuperMini);
+        assert_eq!(e.post_count(), 16);
+        assert_eq!(e.voltage_source_count(), 13, "thirteen GPIOs, no RST");
+        // Left, top to bottom: 5V, GND, 3V3, IO4..IO0.
+        assert_eq!(
+            SUPER_MINI.labels[..8],
+            ["5V", "GND", "3V3", "IO4", "IO3", "IO2", "IO1", "IO0"]
+        );
+        assert_eq!((e.post(7).x, e.post(7).y), (0, 128), "IO0");
+        // Right: IO5 at the top, TX at the bottom.
+        assert_eq!((e.post(8).x, e.post(8).y), (112, 16), "IO5");
+        assert_eq!((e.post(15).x, e.post(15).y), (112, 128), "TX");
+        assert_eq!(e.dump(), "233 0 0 112 144 0 800 -");
+        assert!(!e.plain_led_lit(), "released at power-on");
     }
 
     #[test]

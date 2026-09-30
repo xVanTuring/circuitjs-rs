@@ -236,6 +236,7 @@ pub enum ElmKind {
     Dht22,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
+    Esp32c3SuperMini,
     // addressable LEDs, decoded from a board's pin trace
     Ws2812Strip,
 }
@@ -340,7 +341,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // Nor is the display: its four posts are not a chip's pin array.
         ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
         // The ESP32-C3 board, for the same reasons as the Uno.
-        Esp32c3DevKit => CircuitElm,
+        Esp32c3DevKit | Esp32c3SuperMini => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
@@ -505,6 +506,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Hc165,
     ElmKind::Dht22,
     ElmKind::Esp32c3DevKit,
+    ElmKind::Esp32c3SuperMini,
     ElmKind::Ws2812Strip,
 ];
 

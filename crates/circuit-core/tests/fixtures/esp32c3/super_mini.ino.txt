@@ -1,0 +1,21 @@
+// For the ESP32-C3 Super Mini board definition (Nologo ESP32C3 Super Mini):
+// Serial is the chip's own USB port ("USB CDC On Boot" is on by default),
+// LED_BUILTIN is GPIO8, which lights the blue LED when driven low. Every
+// 100 ms the LED goes on, the sketch prints "on" and IO3's level (IO3 has
+// its pull-up on), then the LED goes off and it prints "off".
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, HIGH);
+  pinMode(3, INPUT_PULLUP);
+}
+
+void loop() {
+  digitalWrite(LED_BUILTIN, LOW);
+  Serial.print("on ");
+  Serial.println(digitalRead(3));
+  delay(100);
+  digitalWrite(LED_BUILTIN, HIGH);
+  Serial.println("off");
+  delay(100);
+}

@@ -55,7 +55,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 | ROM | `esp32c3/rom.rs`、`esp32c3/md5.rs` | 用 Rust 按地址实现 ROM 函数（136 个入口），不加载乐鑫的 ROM 镜像 |
 | 启动 | `esp32c3/image.rs`、`flash.rs`、`firmware.rs` | 分区表、应用镜像（校验和）、MMU 映射；上传文件（合并镜像或应用镜像）与电路文件里的压缩载体 |
 | 外设 | `esp32c3/` 其余文件 | 见下节 |
-| 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **231**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大） |
+| 板元件 | `crates/circuit-core/src/elm/esp32c3.rs` | ESP32-C3-DevKitM-1（dump type **231**）：两排 15 针、GPIO 桥、RST、ADC 输入、I²C 接入、引脚跳变发布、板载 RGB LED；编辑对话框里可改"每个时间步的时钟周期数"（默认 800，即 5 µs 步长下与电路同速；固件等待多时调大）。ESP32-C3 Super Mini（dump type **233**，类名 `Esp32c3SuperMiniElm`）是同一个元件换一份板型描述（`Board`）：两排 8 针（左 5V、GND、3V3、IO4…IO0，右 IO5…IO10、IO20 (RX)、IO21 (TX)），没有 RST 引脚，GPIO8 上是低电平点亮的蓝色 LED（只画出来，不接进电路）；Arduino-ESP32 的 `nologo_esp32c3_super_mini` 板定义默认打开 "USB CDC On Boot"，控制台跟着走 USB |
 | 端到端测试 | `crates/circuit-core/tests/esp32c3.rs` | 20 个：9 组 `arduino-cli` 固件（闪灯串口 / 输入与 NVS / 模拟量与 PWM / I²C / 板载 RGB LED / 重启与 panic / 两种看门狗 / 周期计数器 / USB CDC 串口）+ 板子在电路里（闪灯负载、分压读数、LCD1602 I2C 显示、RGB LED、RST、存档往返、空板、控制台切到 USB） |
 | fixture | `crates/circuit-core/tests/fixtures/esp32c3/` | `blink_serial` / `io` / `analog` / `i2c` / `rgb` / `restart` / `wdt` / `cycles` / `usb_cdc` 九个应用镜像（`.bin`）+ 源码（`.ino.txt`）+ 默认分区表 |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | `uploadFirmwareBin(i, bytes)`；串口沿用 `takeArduinoSerial` / `arduinoSerialInput` |
@@ -240,7 +240,8 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 1. **SPI 主机（GPSPI2）**：像 Uno 一样先做回环；以后有 SPI 从设备元件再接总线。
 2. ~~WS2812 灯带元件~~：已完成（`elm/neopixel.rs`，dump type 232），板载 RGB LED 也改用它的解码器 `Ws2812Chain`。
 3. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
-4. **更多开发板**（ESP32-C3 SuperMini、XIAO ESP32C3）：只是排针布局不同，芯片模型复用；控制台已经能跟着 USB CDC 走。
+4. **更多开发板**：Super Mini 已完成（dump type 233）。再加一块（如 XIAO ESP32C3）只需在 `elm/esp32c3.rs` 里写一份 `Board`
+   （排针标签、GPIO 与端点的对应、有没有 RST、板载 LED 的种类、画图位置），加进 `BOARDS`，再分配 dump type 和 `ElmKind`。
 5. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。
 6. Wi-Fi/蓝牙：不做。
 
