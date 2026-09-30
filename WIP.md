@@ -30,9 +30,9 @@ Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602
 
 ### 未验证 / 待补
 
-- 74HC165 用 `shiftIn` 读的方式没测过（只测了"逐位 `digitalRead` 加时钟脉冲"）。
-- DHT22 只用照 Adafruit 库算法手写的草图测过，库本身未装：
-  `arduino-cli lib install "DHT sensor library" "Adafruit Unified Sensor"`，装好后补一组库 fixture。
+- ~~74HC165 用 `shiftIn` 读~~：已测（2026-10-01）。AVR 核心的 `shiftIn` 先拉高时钟再读，读到的每一位都已被移过一次
+  （两片级联读出 `4A78` 而不是 `A53C`），与真机一致；Arduino-ESP32 的 `shiftIn` 先读后拉，读出 `A53C`。
+- ~~DHT22 库本身~~：已测（2026-10-01，Adafruit DHT sensor library 1.4.7，Uno 与 ESP32 各一组）。
 - `avr/cpu.rs` 里有一个 `ROL 1001 010d dddd 1111` 分支，解码的其实是 CALL 的编码空间（真正的 ROL 是 `ADC Rd,Rd`）。328P 固件用不到，没动。
 
 ## ESP32 仿真：`esp32` 分支（合并进 `main`，未推送）

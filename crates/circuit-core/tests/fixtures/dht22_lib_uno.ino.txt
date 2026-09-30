@@ -1,0 +1,25 @@
+// A DHT22 on D2, read with the Adafruit DHT sensor library 1.4.7 itself
+// (dht22_uno.ino.txt spells out its algorithm instead). The library reads
+// the sensor at most once every 2 s, so every 2.1 s this prints
+// "temperature humidity", or "failed".
+#include <DHT.h>
+
+DHT dht(2, DHT22);
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+}
+
+void loop() {
+  float t = dht.readTemperature();
+  float h = dht.readHumidity();
+  if (isnan(t) || isnan(h)) {
+    Serial.println(F("failed"));
+  } else {
+    Serial.print(t, 1);
+    Serial.print(' ');
+    Serial.println(h, 1);
+  }
+  delay(2100);
+}

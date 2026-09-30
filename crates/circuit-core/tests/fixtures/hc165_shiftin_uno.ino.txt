@@ -1,0 +1,29 @@
+// The two-74HC165 chain of hc165_uno.ino.txt (PL on D8, CP on D12, Q7 on
+// D11), read with the core's shiftIn instead: load with PL low, then two
+// shiftIn(DATA, CLOCK, MSBFIRST). The AVR core's shiftIn raises the clock
+// before it reads, so every bit it reads has already been shifted once,
+// as on the bench. Every 50 ms both bytes are printed in hex.
+const int LOAD = 8;
+const int DATA = 11;
+const int CLOCK = 12;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LOAD, OUTPUT);
+  pinMode(CLOCK, OUTPUT);
+  pinMode(DATA, INPUT);
+  digitalWrite(LOAD, HIGH);
+}
+
+void loop() {
+  digitalWrite(LOAD, LOW);
+  delayMicroseconds(5);
+  digitalWrite(LOAD, HIGH);
+  byte first = shiftIn(DATA, CLOCK, MSBFIRST);
+  byte second = shiftIn(DATA, CLOCK, MSBFIRST);
+  if (first < 0x10) Serial.print('0');
+  Serial.print(first, HEX);
+  if (second < 0x10) Serial.print('0');
+  Serial.println(second, HEX);
+  delay(50);
+}

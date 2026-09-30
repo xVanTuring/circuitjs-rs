@@ -215,8 +215,19 @@ const DHT22_HEX: &str = include_str!("fixtures/dht22_uno.hex");
 /// A board and a DHT22 at (-200, 32) — VCC, SDA, NC, GND down its left edge
 /// — at `celsius` and `rh`, SDA to D2 over a labelled net.
 fn board_and_dht(cycles_per_step: u32, celsius: f64, rh: f64, dht_first: bool) -> String {
+    board_running_and_dht(DHT22_HEX, cycles_per_step, celsius, rh, dht_first)
+}
+
+/// `board_and_dht` with the board running `hex`.
+fn board_running_and_dht(
+    hex: &str,
+    cycles_per_step: u32,
+    celsius: f64,
+    rh: f64,
+    dht_first: bool,
+) -> String {
     let mut parts = vec![
-        uno(DHT22_HEX, cycles_per_step),
+        uno(hex, cycles_per_step),
         format!("230 -200 32 -104 80 0 {celsius} {rh}"),
     ];
     if dht_first {
@@ -250,6 +261,33 @@ fn a_sketch_reads_the_dht22_bit_by_bit_whatever_the_step() {
         c.assert_clean();
         assert_eq!(lines, ["24.0 40.0", "24.0 40.0"], "{what}");
         assert_eq!(info(&c, ElmKind::Dht22)[3], "replies = 2", "{what}");
+    }
+}
+
+/// `dht22_lib_uno.ino.txt`, compiled the same way with the Adafruit DHT
+/// sensor library 1.4.7 itself, printing every 2.1 s.
+const DHT22_LIB_HEX: &str = include_str!("fixtures/dht22_lib_uno.hex");
+
+#[test]
+fn the_adafruit_dht_library_itself_reads_the_sensor_on_the_uno() {
+    // 2.1 s of loop is 33.6 M cycles: 513 steps of 65536. The library's
+    // own expectPulse counts loop iterations against a timeout computed from
+    // F_CPU, the way the spelled-out sketch does.
+    for dht_first in [false, true] {
+        let mut c = Circuit::new(&board_running_and_dht(
+            DHT22_LIB_HEX,
+            65536,
+            -5.5,
+            72.5,
+            dht_first,
+        ));
+        let lines = serial_lines(&mut c, 2, 2000);
+        c.assert_clean();
+        assert_eq!(
+            lines,
+            ["-5.5 72.5", "-5.5 72.5"],
+            "sensor first: {dht_first}"
+        );
     }
 }
 

@@ -344,7 +344,12 @@ const HC165_HEX: &str = include_str!("fixtures/hc165_uno.hex");
 /// to D11, the far chip's Q7 into the near chip's DS, PL and CP shared, CE
 /// and the far chip's DS on LO. The near chip reads 0xA5, the far one 0x3C.
 fn hc165_chain(order: [usize; 3]) -> String {
-    let img = avr::parse_hex(HC165_HEX).expect("the fixture parses");
+    hc165_chain_running(HC165_HEX, order)
+}
+
+/// `hc165_chain` with the board running `hex`.
+fn hc165_chain_running(hex: &str, order: [usize; 3]) -> String {
+    let img = avr::parse_hex(hex).expect("the fixture parses");
     let uno = format!(
         "217 0 0 176 240 0 65536 {} {}",
         img.start,
@@ -402,5 +407,33 @@ fn a_sketch_reads_a_chain_of_two_165s_whatever_order_the_parts_are_in() {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.len() >= 3, "{order:?}: {text:?}");
         assert!(lines.iter().all(|l| *l == "A53C"), "{order:?}: {text:?}");
+    }
+}
+
+/// `hc165_shiftin_uno.ino.txt`, compiled the same way: the same chain read
+/// with two `shiftIn(DATA, CLOCK, MSBFIRST)`.
+const HC165_SHIFTIN_HEX: &str = include_str!("fixtures/hc165_shiftin_uno.hex");
+
+#[test]
+fn the_avr_cores_shiftin_reads_a_165_one_bit_late_as_on_the_bench() {
+    // The AVR core's shiftIn raises CP before each digitalRead, and the
+    // rising edge has already moved the next bit into Q7. So the first byte
+    // is the near chip's D6..D0 and the far chip's D7 — 0xA5 << 1 | 0x3C >>
+    // 7 = 0x4A — and the second the far chip's D6..D0 and a LO from its DS:
+    // 0x3C << 1 = 0x78. (Arduino-ESP32's shiftIn reads first, and gets
+    // A53C: see `esp32c3_parts.rs`.)
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let mut c = Circuit::new(&hc165_chain_running(HC165_SHIFTIN_HEX, order));
+        let uno = c.elm(ElmKind::ArduinoUno);
+        let mut text = String::new();
+        for _ in 0..60 {
+            c.run(1);
+            let out = c.sim.elms[uno].take_serial().expect("a console");
+            text.push_str(&String::from_utf8(out).unwrap());
+        }
+        c.assert_clean();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() >= 3, "{order:?}: {text:?}");
+        assert!(lines.iter().all(|l| *l == "4A78"), "{order:?}: {text:?}");
     }
 }

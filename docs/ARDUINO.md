@@ -313,7 +313,8 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 `shiftOut` 到 74HC595（含级联）、从 74HC165 逐位读入（`digitalRead` 加时钟脉冲，含级联）、`Servo`（`attach`/`write`，脉宽落在周期上：0°/90°/180° 实测 0.544/1.472/2.400 ms）、
 步进电机（四根线直接接引脚，`Stepper` 库；或经 A4988 用 STEP/DIR 脉冲，`AccelStepper` 的加减速，整步到 1/16 步，电机按半步显示）、
 浮点运算（`float` 的加减乘除、整数与浮点互转、`sqrt`，按位与主机的 IEEE 单精度结果一致）、
-DHT22 单总线读数（照 Adafruit DHT 库 `read()` 的算法：拉低 1.1 ms、关中断、数循环次数比较每位高低电平；库本身未装，没测）、
+DHT22 单总线读数（照 Adafruit DHT 库 `read()` 的算法手写的草图，以及 Adafruit DHT sensor library 1.4.7 本身）、
+`shiftIn` 读 74HC165（AVR 核心先拉高时钟再读，读到的位比 `digitalRead` 加时钟脉冲的写法晚一位，与真机一致）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获；HC-SR04 的回波当场量到，100 cm 读 5769–5770 µs，比理论 5800 µs 少约 0.5%，
 来自 `pulseIn` 把循环次数换算成微秒的固定系数）。
 
