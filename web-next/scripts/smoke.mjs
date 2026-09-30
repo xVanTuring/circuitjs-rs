@@ -58,6 +58,11 @@ function ensureBuild() {
 function serve(root) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    // Full Chrome asks for this on its own; a 404 would show up as a console error.
+    if (url.pathname === '/favicon.ico') {
+      res.writeHead(204).end();
+      return;
+    }
     let file = path.join(root, decodeURIComponent(url.pathname));
     if (!file.startsWith(root)) {
       res.writeHead(403).end('forbidden');
@@ -80,7 +85,8 @@ async function main() {
   ensureBuild();
   const { chromium } = await import('playwright');
   const { server, port } = await serve(dist);
-  const browser = await chromium.launch();
+  // The installed Google Chrome, so `npx playwright install` is not needed.
+  const browser = await chromium.launch({ channel: 'chrome' });
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   // A thrown selector timeout must still close these: the point of the harness is
   // to report a failure, and a live server plus a live browser keep node running
