@@ -24,7 +24,16 @@ pub(super) struct TimerRegs8 {
     ocr_b: usize,
     timsk: usize,
     pub(super) tifr: usize,
+    /// The divisor each `CSn[2:0]` value selects; 0 is stopped.
+    prescalers: [u64; 8],
 }
+
+/// Timer0 and Timer1 (datasheet tables 15-9 and 16-5): 6 and 7 clock from
+/// the T0/T1 pins, which the model does not sample, so they count as
+/// stopped rather than inventing edges.
+const PRESCALERS_0_1: [u64; 8] = [0, 1, 8, 64, 256, 1024, 0, 0];
+/// Timer2 (table 18-9) has a prescaler of its own, with two more steps.
+const PRESCALERS_2: [u64; 8] = [0, 1, 8, 32, 64, 128, 256, 1024];
 
 pub(super) const TIMER0: TimerRegs8 = TimerRegs8 {
     tccr_a: 0x44,
@@ -34,6 +43,7 @@ pub(super) const TIMER0: TimerRegs8 = TimerRegs8 {
     ocr_b: 0x48,
     timsk: 0x6E,
     tifr: 0x35,
+    prescalers: PRESCALERS_0_1,
 };
 
 pub(super) const TIMER2: TimerRegs8 = TimerRegs8 {
@@ -44,6 +54,7 @@ pub(super) const TIMER2: TimerRegs8 = TimerRegs8 {
     ocr_b: 0xB4,
     timsk: 0x70,
     tifr: 0x37,
+    prescalers: PRESCALERS_2,
 };
 
 /// Addresses and vectors of the 16-bit timer.
@@ -129,18 +140,9 @@ pub(super) fn timer_irq_flag(v: u32) -> Option<(usize, usize, u8)> {
     })
 }
 
-/// `CSn[2:0]` to a prescaler divisor; 0 means the timer is stopped.
+/// Timer1's `CS1[2:0]` to a prescaler divisor; 0 means the timer is stopped.
 fn prescaler(cs: u8) -> u64 {
-    match cs & 7 {
-        1 => 1,
-        2 => 8,
-        3 => 64,
-        4 => 256,
-        5 => 1024,
-        // 6 and 7 clock from the T0/T1 pins, which the model does not sample:
-        // treat them as stopped rather than inventing edges.
-        _ => 0,
-    }
+    PRESCALERS_0_1[(cs & 7) as usize]
 }
 
 fn rd16(data: &[u8; DATA_END], lo: usize) -> u16 {
@@ -165,7 +167,7 @@ fn pwm_pin(com: u8, tcnt: u8, ocr: u8) -> Option<bool> {
 
 /// One prescaled tick of an 8-bit timer: counter, flags and compare outputs.
 fn tick8(data: &mut [u8; DATA_END], st: &mut TimerState, r: &TimerRegs8, now: u64) {
-    let p = prescaler(data[r.tccr_b]);
+    let p = r.prescalers[(data[r.tccr_b] & 7) as usize];
     if p == 0 {
         st.last_tick = now;
         return;
@@ -534,6 +536,32 @@ mod tests {
         avr.run(192);
         // 192 CPU cycles are 3 prescaler ticks; the counter only sees those.
         assert_eq!(avr.read_data(TIMER0.tcnt), 3);
+    }
+
+    #[test]
+    fn timer2_has_its_own_prescaler_table() {
+        // Datasheet table 18-9: Timer2's CS2 selects /1, /8, /32, /64, /128,
+        // /256 and /1024 — not Timer0's /64 at 3 and /1024 at 5. The
+        // Arduino core's tone() runs Timer2 at CS = 5, /128.
+        for (cs, div) in [
+            (1u8, 1u64),
+            (2, 8),
+            (3, 32),
+            (4, 64),
+            (5, 128),
+            (6, 256),
+            (7, 1024),
+        ] {
+            let mut avr = prog(&[0x0000; 2100]);
+            avr.write_data(TIMER2.tccr_b, cs);
+            avr.run(div * 5);
+            assert_eq!(avr.read_data(TIMER2.tcnt), 5, "CS2 = {cs}");
+        }
+        // Timer0 keeps its own table: CS = 5 is /1024.
+        let mut avr = prog(&[0x0000; 2100]);
+        avr.write_data(TIMER0.tccr_b, 5);
+        avr.run(1024 * 2);
+        assert_eq!(avr.read_data(TIMER0.tcnt), 2);
     }
 
     #[test]
