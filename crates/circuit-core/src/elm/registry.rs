@@ -51,6 +51,7 @@ pub fn create_ce(
     try_family!(crate::elm::digital::create_ce);
     try_family!(crate::elm::arduino::create_ce);
     try_family!(crate::elm::esp32c3::create_ce);
+    try_family!(crate::elm::pico::create_ce);
     try_family!(crate::elm::display::create_ce);
     try_family!(crate::elm::leds::create_ce);
     try_family!(crate::elm::shift::create_ce);
@@ -127,6 +128,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::digital::construct_element);
     try_family!(crate::elm::arduino::construct_element);
     try_family!(crate::elm::esp32c3::construct_element);
+    try_family!(crate::elm::pico::construct_element);
     try_family!(crate::elm::display::construct_element);
     try_family!(crate::elm::leds::construct_element);
     try_family!(crate::elm::shift::construct_element);
@@ -199,6 +201,7 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::digital::is_ported(tint)
         || crate::elm::arduino::is_ported(tint)
         || crate::elm::esp32c3::is_ported(tint)
+        || crate::elm::pico::is_ported(tint)
         || crate::elm::display::is_ported(tint)
         || crate::elm::leds::is_ported(tint)
         || crate::elm::shift::is_ported(tint)
@@ -240,6 +243,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::digital::kind_for_type(tint))
         .or_else(|| crate::elm::arduino::kind_for_type(tint))
         .or_else(|| crate::elm::esp32c3::kind_for_type(tint))
+        .or_else(|| crate::elm::pico::kind_for_type(tint))
         .or_else(|| crate::elm::display::kind_for_type(tint))
         .or_else(|| crate::elm::leds::kind_for_type(tint))
         .or_else(|| crate::elm::shift::kind_for_type(tint))

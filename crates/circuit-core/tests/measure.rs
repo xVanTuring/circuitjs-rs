@@ -998,6 +998,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.
     ElmKind::Esp32c3DevKit,
+    // So does the Raspberry Pi Pico.
+    ElmKind::RaspberryPiPico,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

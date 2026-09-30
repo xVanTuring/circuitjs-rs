@@ -35,6 +35,7 @@ pub mod logic;
 pub mod magnetics;
 pub mod measure;
 pub mod passive;
+pub mod pico;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
@@ -235,6 +236,8 @@ pub enum ElmKind {
     Dht22,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
+    // the Raspberry Pi Pico (also original to this port)
+    RaspberryPiPico,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -336,8 +339,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
         ArduinoUno | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 => CircuitElm,
-        // The ESP32-C3 board, for the same reasons as the Uno.
-        Esp32c3DevKit => CircuitElm,
+        // The ESP32-C3 and Pico boards, for the same reasons as the Uno.
+        Esp32c3DevKit | RaspberryPiPico => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
@@ -502,6 +505,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Hc165,
     ElmKind::Dht22,
     ElmKind::Esp32c3DevKit,
+    ElmKind::RaspberryPiPico,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same
