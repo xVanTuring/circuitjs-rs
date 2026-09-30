@@ -897,10 +897,9 @@ impl Elm for PirElm {
 
     fn step_finished(&mut self, st: &mut State) {
         self.powered = self.base.volts[PIR_VCC] - self.base.volts[PIR_GND] > PIR_MIN_SUPPLY;
-        if std::mem::take(&mut self.moved) && self.powered {
-            if self.high_until.is_none() || self.retrigger {
-                self.high_until = Some(st.t + self.hold);
-            }
+        let moved = std::mem::take(&mut self.moved) && self.powered;
+        if moved && (self.high_until.is_none() || self.retrigger) {
+            self.high_until = Some(st.t + self.hold);
         }
         if self.high_until.is_some_and(|t| st.t >= t) || !self.powered {
             self.high_until = None;
