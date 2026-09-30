@@ -994,6 +994,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     // A sensor reports what it senses to the firmware, not to the panel.
     ElmKind::Hcsr04,
     ElmKind::Dht22,
+    ElmKind::Ds18b20,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

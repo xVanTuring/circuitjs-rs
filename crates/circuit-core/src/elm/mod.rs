@@ -233,6 +233,7 @@ pub enum ElmKind {
     Hcsr04,
     Hc165,
     Dht22,
+    Ds18b20,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
 }
@@ -342,7 +343,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // chip's logic pins.
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
-        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 => CircuitElm,
+        Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ds18b20 => CircuitElm,
     })
 }
 
@@ -501,6 +502,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Hcsr04,
     ElmKind::Hc165,
     ElmKind::Dht22,
+    ElmKind::Ds18b20,
     ElmKind::Esp32c3DevKit,
 ];
 

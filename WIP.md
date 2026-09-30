@@ -21,8 +21,7 @@ Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602
 
 ### 下一步候选（按常用程度）
 
-1. **DS18B20**（单总线测温，`PinDevice`）：按"模块板自带 4.7 kΩ 上拉"来做——放开时 `pin_output` 返回 `PullUp`，电路里也真的接 4.7 kΩ 到 VCC。
-   原因见 `docs/ARDUINO.md` §4 候选表里"外部上拉电阻"那一条。
+1. ~~**DS18B20**（单总线测温，`PinDevice`）~~：已完成，见下面的 `parts` 分支。
 2. **SSD1306 OLED**（I²C 只写器件，照 LCD I2C 的配方）。
 3. **TM1637 四位数码管**：可以做成 `PinDevice`，第 9 个时钟拉低 DIO 应答。
 4. **MAX7219 点阵**（`LedControl` 用 `shiftOut`，只听不答）。
@@ -34,6 +33,14 @@ Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602
 - DHT22 只用照 Adafruit 库算法手写的草图测过，库本身未装：
   `arduino-cli lib install "DHT sensor library" "Adafruit Unified Sensor"`，装好后补一组库 fixture。
 - `avr/cpu.rs` 里有一个 `ROL 1001 010d dddd 1111` 分支，解码的其实是 CALL 的编码空间（真正的 ROL 是 `ADC Rd,Rd`）。328P 固件用不到，没动。
+
+## 常用元件第二批：`parts` 分支（从 `main` 的 `b8c5831` 分出，未合并）
+
+dump type 234–239 留给这一批。每个元件一个提交（从旧到新）：
+
+| 元件 | 内容 |
+|---|---|
+| DS18B20（234） | 单总线测温模块（自带 4.7 kΩ 上拉），`OneWire` 2.3.8 + `DallasTemperature` 4.0.6 真实库测试，含同一总线上两个 |
 
 ## ESP32 仿真：`esp32` 分支（合并进 `main`，未推送）
 

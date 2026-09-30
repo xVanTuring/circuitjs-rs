@@ -57,7 +57,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | I²C 总线 | `crates/circuit-core/src/i2c.rs` | 元件之间的事务级总线：登记、快照、路由；挂在 `State` 上 |
 | 引脚跳变 | `crates/circuit-core/src/pin_trace.rs` | 板子把一个时间步内每个引脚的跳变（带 CPU 周期戳）交给接在同一节点上的元件；挂在 `State` 上 |
 | 当场应答 | `crates/circuit-core/src/pin_device.rs` | 反方向：板子运行固件时把引脚变化当场交给接在同一节点上的器件模型（`PinDevice`），器件在同一时间步内把电平送回输入寄存器 |
-| 传感器 | `crates/circuit-core/src/elm/sensors.rs` | HC-SR04 超声波测距（**228**）：TRIG 触发后按距离回送 ECHO 脉冲，`pulseIn` 当场量到；DHT22 温湿度（**230**）：起始信号之后按数据手册时序回送 40 位 |
+| 传感器 | `crates/circuit-core/src/elm/sensors.rs` | HC-SR04 超声波测距（**228**）：TRIG 触发后按距离回送 ECHO 脉冲，`pulseIn` 当场量到；DHT22 温湿度（**230**）：起始信号之后按数据手册时序回送 40 位；DS18B20 单总线测温（**234**）：复位/存在脉冲、ROM 命令含搜索、按分辨率计时的转换、带 CRC 的暂存器 |
 | 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD 16x2 / 20x4 I2C 元件（dump type **218** / **219**） |
 | LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）；每个通道一个 `Diode`，亮度按帧平均 |
 | 移位寄存器 | `crates/circuit-core/src/elm/shift.rs` | 74HC595（**222**）：按跳变记录回放输入，发布自己的输出供级联；74HC165（**229**）：当场应答，时钟沿后固件立刻读到下一位，级联经"只有器件的网络"传递 |
@@ -70,8 +70,8 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 移位寄存器测试 | `crates/circuit-core/tests/shift.rs` | 7 个：595 手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序）；165 手动装入与移出、无电源、Uno 读两片级联（四种元件顺序，读出 `A53C`） |
 | 舵机测试 | `crates/circuit-core/tests/servo.rs` | 4 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时）、`Servo` 真实库的 `write(0/90/180)` |
 | 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 10 个（含 `Stepper` 与 `AccelStepper` 真实库，后者对加减速的到达时间下断言）：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
-| 传感器测试 | `crates/circuit-core/tests/sensors.rs` | 7 个：Uno 用 `pulseIn` 测 HC-SR04 回波（每步 65536 / 8000 周期、两种元件顺序，读数 5769–5770 µs）、运行中改距离、逻辑输入触发（按仿真时间回送）、无电源；Uno 照 Adafruit DHT 库的算法读 DHT22（同样排列步长与顺序，读出 `24.0 40.0`）、改成 −12.3 °C / 65.5%、无电源时读取失败 |
-| fixture | `crates/circuit-core/tests/fixtures/` | 26 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22）+ 1 段手写汇编（lcd_i2c） |
+| 传感器测试 | `crates/circuit-core/tests/sensors.rs` | 11 个：Uno 用 `pulseIn` 测 HC-SR04 回波（每步 65536 / 8000 周期、两种元件顺序，读数 5769–5770 µs）、运行中改距离、逻辑输入触发（按仿真时间回送）、无电源；Uno 照 Adafruit DHT 库的算法读 DHT22（同样排列步长与顺序，读出 `24.0 40.0`）、改成 −12.3 °C / 65.5%、无电源时读取失败；OneWire 2.3.8 + DallasTemperature 4.0.6 真实库读 DS18B20（每步 65536 / 8000 周期、两种元件顺序：找到 1 个、外部供电、12 位，ROM 与 CRC，上电读数 −127，12 位转换约 627 ms 后读出 23.5625，改成 9 位后约 80 ms 读出 23.5）、同一总线上两个 DS18B20 按搜索顺序编号、运行中改温度、无电源时找不到 |
+| fixture | `crates/circuit-core/tests/fixtures/` | 27 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22 / ds18b20）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -232,6 +232,21 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   低 80 µs、放开 80 µs，再发 40 位（每位低 50 µs，高 26 µs 为 0、70 µs 为 1），最后低 50 µs 放开。数据是湿度×10、温度×10（最高位为符号）、
   前四字节之和。它听到的是"除自己以外"对这根线做了什么，所以自己拉低不会被当成新的起始信号。VCC–GND 低于 3 V 不应答。
   不接板子时不工作（单总线协议只对固件有意义）。
+- `Ds18b20Elm`（`elm/sensors.rs`）：dump type 234，GND / DQ / VCC 三个端点（左边缘，间距 16，Wokwi 的顺序），本体 80×80。
+  按常见的模块板建模：板上有 DQ 到 VCC 的 4.7 kΩ 上拉，`stamp` 里真的接上，放开时 `pin_output` 返回 `PullUp`（原因见 §4"外部上拉电阻"）。
+  末尾字段依次是温度（°C，−55–125，默认 22）、序列号（ROM 的 6 个字节，编辑框里可改；新放的元件按放置位置给一个，
+  所以放在不同位置的两个元件不会重号）、EEPROM 里的 TH / TL / 配置字节（默认 75 / 70 / 0x7F，即 12 位）。
+  1-Wire 时序照数据手册：低电平至少 440 µs（手册要求 480 µs）算复位，放开后 30 µs 拉低 120 µs 作为存在脉冲；
+  写时隙在下降沿后 30 µs 采样（主机在此之前放开就是 1）；读时隙要回 0 时从主机的下降沿起拉低 30 µs。
+  ROM 命令：READ ROM 33h、SKIP ROM CCh、MATCH ROM 55h、SEARCH ROM F0h、ALARM SEARCH ECh（只有上次转换超出 TL..TH 的才参与）。
+  功能命令：CONVERT T 44h（转换中读时隙回 0、完成后回 1）、WRITE SCRATCHPAD 4Eh（TH、TL、配置，配置只有 R1/R0 两位可写）、
+  READ SCRATCHPAD BEh（9 字节，末字节是 CRC8）、COPY SCRATCHPAD 48h（2 ms）、RECALL E² B8h、READ POWER SUPPLY B4h（回 1，外部供电）。
+  转换时间 12 位 625 ms，每少一位减半（9 位 78.125 ms）。上电时温度寄存器是 0550h（+85 °C），暂存器第 6 字节是 0Ch，
+  转换之后第 6 字节变成 `10h − (寄存器低 4 位)`：DallasTemperature 用"0550h 加 0Ch"识别"上电后还没转换过"并报 −127，
+  这样真实 85 °C 的转换结果不会被误认。分辨率以下的低位清零（9 位时低 3 位为 0）。
+  它听到的是"除自己以外"对这根线做了什么；自己拉低时看不到别人的下降沿，所以同一总线上两个元件同时回存在脉冲、同时回 0 时
+  不会把对方当成主机的时隙；读时隙因为别的元件还拉着而晚结束，也不会被当成主机写的 0（`read_slot`）。
+  VCC–GND 低于 3 V 不应答，掉电时回到上电状态（EEPROM 保留）。不建模寄生供电。不接板子时不工作。
 - `Hc165Elm`（`elm/shift.rs`）：dump type 229，左列 D0..D7，右列 PL / CP / CE / DS / Q7 / Q7N / VCC / GND（间距 16），尺寸 96×112。
   照 NXP 数据手册：PL 低时异步装入 D0..D7（保持低就一直装入）；时钟是 CP 与 CE 的"或"，上升沿且 PL 高时 DS 移入第 0 级；Q7 是第 7 级，Q7N 取反，
   经 25 Ω 驱动到 VCC/GND。VCC–GND 低于 2 V 不工作，上电时寄存器清零，并按当时的电平记下各输入（PL 已经是低就装入）。
@@ -281,7 +296,7 @@ A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
   `takeArduinoSerial` 这几个可选方法，老 `pkg/` 或 mock 后端下就自动不出现）。两边都按 kind 找板子、
   每帧排空、上传 .hex、输入回车发送；`\r\n` 显示成一次换行，和终端一致。
 - 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C、LCD 20x4 I2C、
-  LCD 16x2、LCD 20x4、RGB LED、LED 条形图、74HC595、74HC165、舵机、步进电机、A4988、HC-SR04、DHT22），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
+  LCD 16x2、LCD 20x4、RGB LED、LED 条形图、74HC595、74HC165、舵机、步进电机、A4988、HC-SR04、DHT22、DS18B20），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
   在两个前端的"无源元件"分组里。
 
 **示例电路**：`assets/arduino/<name>.ino` + 电路板（默认 `board.txt`：Uno + 六个 LED + 一个按钮；
@@ -305,6 +320,8 @@ LCD 例子用 `board-lcd.txt`，串口显示到液晶屏的例子用 `board-seri
 步进电机（四根线直接接引脚，`Stepper` 库；或经 A4988 用 STEP/DIR 脉冲，`AccelStepper` 的加减速，整步到 1/16 步，电机按半步显示）、
 浮点运算（`float` 的加减乘除、整数与浮点互转、`sqrt`，按位与主机的 IEEE 单精度结果一致）、
 DHT22 单总线读数（照 Adafruit DHT 库 `read()` 的算法：拉低 1.1 ms、关中断、数循环次数比较每位高低电平；库本身未装，没测）、
+`OneWire` + `DallasTemperature` 读 DS18B20（`begin` 的搜索、`getAddress`、`getResolution`/`setResolution`（含写 EEPROM）、
+`isParasitePowerMode`、默认的轮询等待转换、`getTempCByIndex`，一条总线上可以挂多个）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获；HC-SR04 的回波当场量到，100 cm 读 5769–5770 µs，比理论 5800 µs 少约 0.5%，
 来自 `pulseIn` 把循环次数换算成微秒的固定系数）。
 
@@ -457,6 +474,15 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 - **手写电路别让端点落在别的导线中段**：编辑器画线时会自动把导线切开，手写文件不会，
   于是顶点成了孤立节点、界面还会标"bad connection"。`board.txt` 的接地排是一段一段的，
   `arduino_examples.rs` 里也有一条 `bad_connection_list` 必须为空的断言兜住。
+- **做 DS18B20 时踩的三处**：
+  1. **同一总线上的另一个器件会让时隙晚结束。** 读时隙里一个器件回 0、另一个回 1 时，回 1 的那个要等对方放开（30 µs）才听到线变高，
+     按"低电平宽度"判断就成了主机写的 0；搜索时这正好落在"读主机方向位"那一步，两个器件的搜索全乱。
+     改成记住这个时隙是器件自己回答的（`read_slot`），结束时不当成写入。单元测试 `a_search_finds_two_parts_on_one_bus_lowest_branch_first`
+     用两个器件和板子同一套 `Wiring` 兜住；只挂一个器件时测不出来。
+  2. **暂存器的"保留"字节也有人读。** DallasTemperature 4.0.6 把"温度 0550h 且第 6 字节 0Ch"当成上电后没转换过，报 −127；
+     所以上电读数在固件里是 −127 而不是 85，转换之后第 6 字节必须变（否则真实的 85 °C 也会被当成掉线）。
+  3. **库本身读不出 −55 °C**：−55 °C 换成库的 1/128 度单位正好是 −7040，等于 `DEVICE_DISCONNECTED_RAW`，`getTempC` 返回 −127。
+     这是库的行为，不是仿真的错；测试改用 −40 °C。
 - **新增元件会让 `tests/measure.rs` 的 `every_kind_is_classified` 失败**，这是有意的守卫：把新 `ElmKind`
   归到 `MEASURING` 或 `NOT_MEASURING`。
 
@@ -471,8 +497,8 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SSD1306 OLED**（128×64，I2C 0x3C/0x3D） | 总线已经在了，加的是从设备（按下面"加一个 I²C 从设备元件"的配方）：命令/数据由控制字节 0x00/0x40 区分，GDDRAM 按页寻址（8 页 × 128 列），命令集（显示开关、对比度、寻址模式、列/页范围、翻转、反显）。渲染同样按行合并矩形——8192 个点逐点画不行。只写器件，现有的"晚一步"读方向不影响它。 |
 | **Grove SH1107**（128×128，I2C 0x3C） | 骨架与 SSD1306 相同，差别在寻址（页高度、列偏移、纵向寻址模式）。做完 SSD1306 之后很便宜。 |
 | **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
-| **DS18B20 / HX711 / 红外接收** | 机制已具备（`pin_device.rs`，HC-SR04、74HC165、DHT22 已经在用）：实现 `PinDevice`，`pin_driven` 里对时钟沿/起始信号做出反应，要自己延时变化的输出用 `next_change` + `advance_to`。红外接收还需要一个"按遥控器按钮"的画布交互。 |
-| **外部上拉电阻（做 DS18B20 前先看）** | 分段运行时，没有任何一方驱动的线读的是**上一步解出的节点电压**（`wire_level` 的 `settled`），不是"电阻把它拉到哪"。OneWire 库放开总线时用 `INPUT`（不开内部上拉），靠外部 4.7 kΩ；如果上一步结束时线正好被拉低，这一步里放开后仍会读成低。DHT22 没这个问题（Adafruit 库用 `INPUT_PULLUP`，板子的 `PullUp` 参与判定）。做法：把 DS18B20 做成常见的"模块板自带 4.7 kΩ 上拉"——放开时 `pin_output` 返回 `PullUp`，`stamp` 里也真的接 4.7 kΩ 到 VCC。 |
+| **HX711 / 红外接收** | DS18B20 已完成（234，见 §1）。机制已具备（`pin_device.rs`，HC-SR04、74HC165、DHT22、DS18B20 已经在用）：实现 `PinDevice`，`pin_driven` 里对时钟沿/起始信号做出反应，要自己延时变化的输出用 `next_change` + `advance_to`。红外接收还需要一个"按遥控器按钮"的画布交互。 |
+| **外部上拉电阻（DS18B20 就是这样做的）** | 分段运行时，没有任何一方驱动的线读的是**上一步解出的节点电压**（`wire_level` 的 `settled`），不是"电阻把它拉到哪"。OneWire 库放开总线时用 `INPUT`（不开内部上拉），靠外部 4.7 kΩ；如果上一步结束时线正好被拉低，这一步里放开后仍会读成低。DHT22 没这个问题（Adafruit 库用 `INPUT_PULLUP`，板子的 `PullUp` 参与判定）。做法：把 DS18B20 做成常见的"模块板自带 4.7 kΩ 上拉"——放开时 `pin_output` 返回 `PullUp`，`stamp` 里也真的接 4.7 kΩ 到 VCC。 |
 | **TM1637 四位数码管** | CLK/DIO 两线协议，每个字节第 9 个时钟由器件拉低 DIO 应答。做成 `PinDevice`：`pin_driven` 里识别起始/停止与时钟沿收字节，应答时 DIO 输出 `Low`。常用库（`TM1637Display`）会读应答但基本不依赖结果。显示 4 位七段加冒号，亮度命令 0x88–0x8F。 |
 | **MAX7219 点阵 / 数码管** | `LedControl` 用 `shiftOut` 送 16 位（地址 + 数据），LOAD 上升沿锁存；只听不答，照 74HC595 用 `LogicInputs` 回放跳变记录即可，级联时发布 DOUT。 |
 | **蜂鸣器** | 有源蜂鸣器只看电平；无源蜂鸣器要显示 `tone()` 的频率：按跳变记录量周期（照舵机量脉宽的做法）。 |
@@ -480,7 +506,8 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **232** 起（Java 原版在这一段只用到 216，217–231 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1）；分配前先
+新的 dump type 从 **240** 起（Java 原版在这一段只用到 216，217–231 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1；
+232–233 预留给其他分支；234–239 是 `parts` 分支的常用元件：234 DS18B20，其余预留）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -582,8 +609,8 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/elm/stepper.rs` | 步进电机与 A4988：`field`/`Rotor`（线圈方向 → 半步位置）、`Translator`（步进表、MS 引脚、最近半步的线圈方向）、`StepperMotorElm`（226）、`A4988Elm`（227） |
 | `crates/circuit-core/tests/stepper.rs` | 步进电机与 A4988 在真实电路里：逻辑输入拨线圈与驱动器、ENABLE/VMOT/RESET、Uno 经 A4988 与直接驱动（排列元件顺序） |
 | `crates/circuit-core/src/pin_device.rs` | 当场应答：`PinDevice` trait、`Wiring`（按节点建网络、告知器件、沿只有器件的网络传递、算板子读到的电平）、`combine` / `wire_level` |
-| `crates/circuit-core/src/elm/sensors.rs` | 传感器：`Hcsr04` / `Hcsr04Elm`（228）、`Dht22` / `Dht22Elm`（230） |
-| `crates/circuit-core/tests/sensors.rs` | 传感器在真实电路里：Uno 的 `pulseIn` 测回波、照 Adafruit 算法读 DHT22（都排列元件顺序与每步周期数）、运行中改读数、逻辑输入触发、无电源 |
+| `crates/circuit-core/src/elm/sensors.rs` | 传感器：`Hcsr04` / `Hcsr04Elm`（228）、`Dht22` / `Dht22Elm`（230）、`Ds18b20` / `Ds18b20Elm`（234，含 1-Wire 的 `crc8`） |
+| `crates/circuit-core/tests/sensors.rs` | 传感器在真实电路里：Uno 的 `pulseIn` 测回波、照 Adafruit 算法读 DHT22、DallasTemperature 读一个和两个 DS18B20（都排列元件顺序与每步周期数）、运行中改读数、逻辑输入触发、无电源 |
 | `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
 | `crates/circuit-core/tests/fixtures/` | 20 组 `.hex` + `.ino.txt`（清单见 §1 的状态表），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
 | `crates/circuit-core/tests/harness/mod.rs` | 电路 harness：`Circuit::new` / `c.v(x,y)` / `c.run_until(t)` / `assert_clean` |

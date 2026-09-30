@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`) and an ESP32-C3-DevKitM-1 (`231`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`) and a DS18B20 1-Wire temperature sensor (`234`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -297,6 +297,13 @@ neighbour's bit from before the shared clock edge, in any placement order. A
 **DHT22** (`elm/sensors.rs`, `230`) answers a start signal on its open-drain
 data line with the datasheet's forty-bit frame, which a sketch timing each
 bit with counted `digitalRead` loops, as the Adafruit library does, decodes.
+A **DS18B20** module (`elm/sensors.rs`, `234`) speaks 1-Wire on DQ with its
+own 4.7 kΩ pull-up: reset and presence, READ/SKIP/MATCH ROM, SEARCH ROM and
+ALARM SEARCH (several on one bus are told apart by the serial number in the
+edit dialog), CONVERT T with a conversion time that follows the resolution,
+the scratchpad with its CRC, and the EEPROM copy of TH, TL and the
+configuration, which is saved with the circuit. The OneWire and
+DallasTemperature libraries find and read it unchanged.
 
 The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `231`), which
 runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes

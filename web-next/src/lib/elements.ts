@@ -198,6 +198,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'A4988Elm', label: 'Add A4988 Stepper Driver' },
       { className: 'Hcsr04Elm', label: 'Add HC-SR04 Ultrasonic Sensor' },
       { className: 'Dht22Elm', label: 'Add DHT22 Temperature and Humidity Sensor' },
+      { className: 'Ds18b20Elm', label: 'Add DS18B20 Temperature Sensor' },
     ],
   },
 ];

@@ -249,6 +249,7 @@ const BY_CLASS: Record<string, string> = {
   StepperMotorElm: 'motor',
   Hcsr04Elm: 'speaker',
   Dht22Elm: 'thermistor',
+  Ds18b20Elm: 'thermistor',
   AmmeterElm: 'meter',
   ProbeElm: 'probe',
   TestPointElm: 'test-point',
