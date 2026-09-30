@@ -1004,6 +1004,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     // A buzzer shows the pitch it sounds in its info panel, as a servo shows
     // its angle: an actuator, not a meter.
     ElmKind::Buzzer,
+    // So does a motor driver, with the drive it puts on each bridge.
+    ElmKind::L298n,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

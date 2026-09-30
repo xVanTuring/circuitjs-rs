@@ -380,6 +380,13 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   DIR 高时按 Wokwi 文档的接法（2A→A+、2B→A-、1A→B+、1B→B-）电机顺时针转。输出只有高低电平：取最近的半步，线圈 1（1A/1B）为余弦的符号、
   线圈 2（2A/2B）为正弦的符号，经 1 Ω 接到 VMOT 或 GND；ENABLE 高、SLEEP 低、RESET 低、VDD 低于 3 V 或 VMOT 低于 8 V 时输出释放。
   输入被声明过时声明并发布 4 个输出的记录（照 595，变化记在触发它的周期 +1）。
+- `L298nElm`（`elm/motor_driver.rs`）：dump type 255，L298N 双 H 桥电机驱动模块。左列 ENA / IN1 / IN2 / IN3 / IN4 / ENB / +12V / GND，
+  右列 OUT1–OUT4（与 IN1–IN4 同高），尺寸 160×144。桥 A 是 OUT1/OUT2（ENA、IN1、IN2），桥 B 是 OUT3/OUT4。使能为高时输出跟随输入
+  （高接 +12V、低接 GND，开关 1 Ω），使能为低时两端悬空；输入阈值 2.3 V、输入漏电 1 MΩ。输入按引脚跳变记录回放，
+  每个输出"被驱动为高"的比例按**最近一个完整 PWM 周期**（上升沿到上升沿）量出，两个周期没有跳变就回到电平本身；下一步每个输出是它的平均：
+  到 +12V 的电导 f / 1 Ω、到 GND 的电导 (1 − f) / 1 Ω，等效为 f × 电源电压串 1 Ω，电源电流从 +12V 端点流入。悬空的时间算作低（电机电流经下管或二极管续流，
+  即慢衰减）。所以 `analogWrite(9, 191)` 给电机的就是 191/255 的电压，不会因为 490 Hz 的 PWM 与 1 ms 的步长对不齐而每步跳动。
+  不做 L298 约 2 V 的饱和压降、板载 5 V 稳压、电流检测和过热保护。信息面板显示每个桥"forward/reverse 百分比"、"brake"或"off"。
 
 **Uno 元件（`elm/arduino.rs`）**：dump type **217**、类名 `ArduinoUnoElm`、28 排针
 （0..13 = D0..D13，14 = AREF，15..20 = A0..A5，21 = IOREF，22 = RST，23 = 3V3，24 = 5V，
@@ -620,7 +627,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **255** 起（248–252 留给 `parts2` 分支，253 是 PIR，254 是双轴摇杆；Java 原版在这一段只用到 216，217–247 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050）；分配前先
+新的 dump type 从 **256** 起（248–252 留给 `parts2` 分支，253 是 PIR，254 是双轴摇杆，255 是 L298N；Java 原版在这一段只用到 216，217–247 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -725,6 +732,8 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/tests/servo.rs` | 舵机在真实电路里：方波源、无电源、Uno 手写脉冲、`Servo` 真实库 |
 | `crates/circuit-core/src/elm/stepper.rs` | 步进电机与 A4988：`field`/`Rotor`（线圈方向 → 半步位置）、`Translator`（步进表、MS 引脚、最近半步的线圈方向）、`StepperMotorElm`（226）、`A4988Elm`（227） |
 | `crates/circuit-core/tests/stepper.rs` | 步进电机与 A4988 在真实电路里：逻辑输入拨线圈与驱动器、ENABLE/VMOT/RESET、Uno 经 A4988 与直接驱动（排列元件顺序） |
+| `crates/circuit-core/src/elm/motor_driver.rs` | L298N 双 H 桥电机驱动模块：`DutyMeter`（按整个 PWM 周期量占空比）、`L298nElm`（255） |
+| `crates/circuit-core/tests/motor_driver.rs` | L298N 在真实电路里：正转/反转/刹车/关断、电源电流、带直流电机正反转、Uno 用 `analogWrite` 调速（每步读数不跳） |
 | `crates/circuit-core/src/pin_device.rs` | 当场应答：`PinDevice` trait、`Wiring`（按节点建网络、告知器件、沿只有器件的网络传递、算板子读到的电平）、`combine` / `wire_level` |
 | `crates/circuit-core/src/elm/sensors.rs` | 传感器：`Hcsr04` / `Hcsr04Elm`（228）、`Dht22` / `Dht22Elm`（230）、`Ds18b20` / `Ds18b20Elm`（234，含 1-Wire 的 `crc8`） |
 | `crates/circuit-core/tests/sensors.rs` | 传感器在真实电路里：Uno 的 `pulseIn` 测回波、照 Adafruit 算法读 DHT22、DallasTemperature 读一个和两个 DS18B20（都排列元件顺序与每步周期数）、运行中改读数、逻辑输入触发、无电源 |

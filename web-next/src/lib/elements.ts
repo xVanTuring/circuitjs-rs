@@ -211,6 +211,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'RotaryEncoderElm', label: 'Add Rotary Encoder' },
       { className: 'PirElm', label: 'Add PIR Motion Sensor' },
       { className: 'JoystickElm', label: 'Add Joystick' },
+      { className: 'L298nElm', label: 'Add L298N Motor Driver' },
       { className: 'Ds3231Elm', label: 'Add DS3231 Real-Time Clock' },
       { className: 'Mpu6050Elm', label: 'Add MPU-6050 Accelerometer and Gyroscope' },
     ],

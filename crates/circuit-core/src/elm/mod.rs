@@ -38,6 +38,7 @@ pub mod leds;
 pub mod logic;
 pub mod magnetics;
 pub mod measure;
+pub mod motor_driver;
 pub mod neopixel;
 pub mod oled;
 pub mod passive;
@@ -249,6 +250,8 @@ pub enum ElmKind {
     SevenSeg4,
     // a buzzer that shows the pitch it is driven at (also original to this port)
     Buzzer,
+    // an L298N dual H-bridge motor driver module (also original to this port)
+    L298n,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
@@ -379,6 +382,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Tm1637 | Max7219 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
         Buzzer => CircuitElm,
+        L298n => CircuitElm,
     })
 }
 
@@ -543,6 +547,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Tm1637,
     ElmKind::Max7219,
     ElmKind::Buzzer,
+    ElmKind::L298n,
     ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,

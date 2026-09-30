@@ -63,6 +63,7 @@ pub fn create_ce(
     try_family!(crate::elm::oled::create_ce);
     try_family!(crate::elm::ledmodules::create_ce);
     try_family!(crate::elm::buzzer::create_ce);
+    try_family!(crate::elm::motor_driver::create_ce);
     try_family!(crate::elm::magnetics::create_ce);
     try_family!(crate::elm::discrete::create_ce);
 
@@ -145,6 +146,7 @@ pub fn construct_element(name: &str, x1: i32, y1: i32) -> Option<Box<dyn Elm>> {
     try_family!(crate::elm::oled::construct_element);
     try_family!(crate::elm::ledmodules::construct_element);
     try_family!(crate::elm::buzzer::construct_element);
+    try_family!(crate::elm::motor_driver::construct_element);
     try_family!(crate::elm::magnetics::construct_element);
     try_family!(crate::elm::discrete::construct_element);
 
@@ -223,6 +225,7 @@ pub fn is_ported(tint: i32) -> bool {
         || crate::elm::oled::is_ported(tint)
         || crate::elm::ledmodules::is_ported(tint)
         || crate::elm::buzzer::is_ported(tint)
+        || crate::elm::motor_driver::is_ported(tint)
         || crate::elm::magnetics::is_ported(tint)
         || crate::elm::discrete::is_ported(tint)
     {
@@ -270,6 +273,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
         .or_else(|| crate::elm::oled::kind_for_type(tint))
         .or_else(|| crate::elm::ledmodules::kind_for_type(tint))
         .or_else(|| crate::elm::buzzer::kind_for_type(tint))
+        .or_else(|| crate::elm::motor_driver::kind_for_type(tint))
         .or_else(|| crate::elm::magnetics::kind_for_type(tint))
         .or_else(|| crate::elm::discrete::kind_for_type(tint))
     {
