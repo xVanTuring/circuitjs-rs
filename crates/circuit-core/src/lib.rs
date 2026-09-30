@@ -23,6 +23,7 @@
 //! | [`i2c`] | the transaction-level I²C bus two wired elements talk over |
 //! | [`rv32`] | a 32-bit RISC-V hart (RV32IMC + Zicsr, machine mode) for the ESP32-C3 |
 //! | [`esp32c3`] | the ESP32-C3 chip: memory map, flash and MMU, ROM functions, peripherals |
+//! | [`armv6m`] | an ARMv6-M (Cortex-M0+) core: Thumb, NVIC, SysTick, exceptions |
 //! | [`sim`] | node analysis, matrix stamping, the time-stepping loop |
 //! | [`parse`] | the CircuitJS1 text format (`.txt` save files, `cct=` URLs) |
 //! | [`models`] | named diode/transistor/logic/subcircuit model registries |
@@ -34,6 +35,7 @@
 //! This is a derivative work of CircuitJS1, which is GPL-2.0-or-later.
 //! See `COPYING.txt` in the repository root.
 
+pub mod armv6m;
 pub mod avr;
 pub mod color;
 pub mod draw;
