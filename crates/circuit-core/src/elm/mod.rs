@@ -267,6 +267,7 @@ pub enum ElmKind {
     // the second batch of parts (also original to this port)
     Hx711,
     IrReceiver,
+    Bmp280,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -386,6 +387,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Hx711 => CircuitElm,
         // A receiver module with its remote drawn beside it.
         IrReceiver => CircuitElm,
+        // An I²C module, like the MPU-6050.
+        Bmp280 => CircuitElm,
     })
 }
 
@@ -560,6 +563,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Mpu6050,
     ElmKind::Hx711,
     ElmKind::IrReceiver,
+    ElmKind::Bmp280,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

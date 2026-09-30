@@ -79,7 +79,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 10 个（含 `Stepper` 与 `AccelStepper` 真实库，后者对加减速的到达时间下断言）：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
 | 传感器测试 | `crates/circuit-core/tests/sensors.rs` | 11 个：Uno 用 `pulseIn` 测 HC-SR04 回波（每步 65536 / 8000 周期、两种元件顺序，读数 5769–5770 µs）、运行中改距离、逻辑输入触发（按仿真时间回送）、无电源；Uno 照 Adafruit DHT 库的算法读 DHT22（同样排列步长与顺序，读出 `24.0 40.0`）、改成 −12.3 °C / 65.5%、无电源时读取失败；OneWire 2.3.8 + DallasTemperature 4.0.6 真实库读 DS18B20（每步 65536 / 8000 周期、两种元件顺序：找到 1 个、外部供电、12 位，ROM 与 CRC，上电读数 −127，12 位转换约 627 ms 后读出 23.5625，改成 9 位后约 80 ms 读出 23.5）、同一总线上两个 DS18B20 按搜索顺序编号、运行中改温度、无电源时找不到 |
 | 称重测试 | `crates/circuit-core/tests/hx711.rs` | 4 个：照 bogde HX711 库的 `read()` 手写的草图（库没有安装）：上电约 400 ms 后第一次读数、A128 / A64 / B32 三种增益（428000 / 214000 / 0）、掉电后 DOUT 为高、恢复后约 400 ms 读到 A128（芯片复位，不管草图上次要的是 B32）、之后又按上次的脉冲数回到 B32（每步 65536 / 8000 周期、两种元件顺序）；运行中改成 −25 g 读出 −2500（24 位补码的符号扩展）；无电源时一直不就绪；不接板子时 DOUT 为高。`tests/esp32c3_parts.rs` 里另有一个 ESP32-C3 的测试（库在 ESP32 上用的 `shiftInSlow`） |
-| fixture | `crates/circuit-core/tests/fixtures/` | 33 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22 / ds18b20 / ssd1306 / tm1637 / max7219 / sevseg4 / hx711 / ir_nec）+ 1 段手写汇编（lcd_i2c） |
+| fixture | `crates/circuit-core/tests/fixtures/` | 34 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22 / ds18b20 / ssd1306 / tm1637 / max7219 / sevseg4 / hx711 / ir_nec / bmp280）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -198,8 +198,23 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   第一步就生效）。上电睡眠（`PWR_MGMT_1` = 0x40），`WHO_AM_I` = 0x68；醒来后 0x3B 起的 14 个字节是加速度、温度、角速度
   （大端，按 `ACCEL_CONFIG`/`GYRO_CONFIG` 的量程换算，温度 = (T − 36.53) × 340），数值来自编辑框；`DEVICE_RESET` 恢复默认。
   不做 DMP、FIFO、中断、自检与采样率。
-- 固件测试（`tests/i2c_sensors.rs`，手写 `Wire` 读写，未装 RTClib/MPU6050 库）：读出起始时间、写入 2030-02-28 23:59:58
-  后逐秒读到跨月、温度；唤醒 MPU-6050 读 14 字节、改 ±8 g 再读；AD0 接高后 0x68 无应答；SDA 没接时读到 0xFF。
+- `Bmp280Elm`：dump type 251，GND / VCC / SDA / SCL / SDO 五个端点，SDO 低为 0x76、高为 0x77（悬空按低，按本步解出的电压定）。
+  末尾两个字段是温度（°C，−40–85，默认 25）与气压（hPa，300–1100，默认 1013.25），编辑框里可改。照 Bosch 数据手册 BST-BMP280-DS001：
+  芯片 ID 0xD0 = 0x58；0xE0 写 0xB6 复位（写别的值无效）；ctrl_meas 0xF4（osrs_t、osrs_p、模式：00 睡眠、01/10 强制、11 正常）；
+  config 0xF5（t_sb 待机时间，filter 与 spi3w_en 只记下）；status 0xF3（bit 3 measuring；bit 0 im_update 恒为 0）；
+  0x88..0x9F 是 12 个修正参数（小端），取数据手册 3.12 节例子里的值（dig_T1 = 27504 … dig_P9 = 6000）；0xF7..0xFC 是气压与温度的 20 位原始值，
+  上电为 0x80000，跳过的测量也读 0x80000。写入按"寄存器地址、数据"成对进行，读取时地址自动加 1。
+  原始值是**反算**出来的：在当前过采样对应的分辨率（×1 为 16 位，每翻一倍多 1 位，×16 为 20 位）上找一个原始值，使数据手册
+  3.11.3 节的 32 位整数补偿公式算出的结果最接近编辑框里的值（温度按 0.01 °C、气压按 1 Pa 四舍五入后比较，相同时取较小的原始值）；
+  气压用报告出去的温度原始值的 `t_fine` 反算，草图算出来的正好对得上。温度 ×2、气压 ×16 时两者都能精确命中；×1 时气压误差在 ±2 Pa 以内。
+  测量时间按仿真时间计，取数据手册的典型值 1 + 2·温度过采样 + (2·气压过采样 + 0.5) ms（×1/×1 为 5.5 ms，×2/×16 为 37.5 ms）：
+  强制模式写入后 measuring 置位，到时更新数据并回到睡眠模式（ctrl_meas 的模式位读回 00）；正常模式每"测量时间 + 待机时间"测一次。
+  写入在下一步才到达元件的器件模型，所以强制测量比草图发出命令晚一步开始。不建模 IIR 滤波（读数就是稳态值）、SPI 接口、噪声。
+  VCC–GND 低于 2.3 V 不应答，掉电后回到上电状态。
+- 固件测试（`tests/i2c_sensors.rs`，手写 `Wire` 读写，未装 RTClib/MPU6050/BMP280 库）：读出起始时间、写入 2030-02-28 23:59:58
+  后逐秒读到跨月、温度；唤醒 MPU-6050 读 14 字节、改 ±8 g 再读；AD0 接高后 0x68 无应答；SDA 没接时读到 0xFF；
+  BMP280 读 ID、复位、读修正参数，强制测量后轮询 status（等 39–40 ms），用数据手册的补偿公式算出 `T=2250 P=101325`，
+  编辑框改成 −10 °C / 900 hPa 后算出 `T=-1000 P=90000`，测完回到睡眠模式；SDO 接高后 0x76 无应答。
 
 **显示元件（`elm/display.rs`）**：
 - `Hd44780`：80 字节 DDRAM 在 0x40 分行、CGRAM 八个自定义字、四位接口与切换序列、entry mode、
@@ -444,12 +459,13 @@ DHT22 单总线读数（照 Adafruit DHT 库 `read()` 的算法手写的草图�
 `isParasitePowerMode`、默认的轮询等待转换、`getTempCByIndex`，一条总线上可以挂多个）、
 HX711（照 bogde HX711 库 `read()` 手写的读法：`shiftIn` 三个字节、增益脉冲、符号扩展、掉电与恢复）、
 红外遥控（NEC 帧与重复码，手写的边沿中断解码；IRremote 库没有装，未测）、
+BMP280（手写 `Wire` 读写加数据手册的 32 位整数补偿公式；Adafruit BMP280 库没有装，未测）、
 `pulseIn`（Arduino 用轮询实现，不依赖输入捕获；HC-SR04 的回波当场量到，100 cm 读 5769–5770 µs，比理论 5800 µs 少约 0.5%，
 来自 `pulseIn` 把循环次数换算成微秒的固定系数）。
 
 不可用/未建模：`EEPROM` 自编程（`SPM` 是 no-op，只有 bootloader 或自己写 flash 的 sketch 需要）、
-SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度通道的**真实温度**（没有热模型）、
-需要"先写寄存器地址再读"的 I²C 传感器（读方向晚一步，见 §4）。
+SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度通道的**真实温度**（没有热模型）。
+（"先写寄存器地址再读"的 I²C 传感器已经可以用：器件模型 `I2cTarget`，见上面的寄存器型 I²C 器件。）
 
 ---
 
@@ -618,7 +634,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | 目标 | 现状与做法 |
 |---|---|
 | **Grove SH1107**（128×128，I2C 0x3C） | SSD1306 已完成（235，`elm/oled.rs`）。SH1107 骨架与它相同，差别在寻址（页高度、列偏移、纵向寻址模式），可以照 `Ssd1306` 再写一个控制器结构体。 |
-| **I²C 传感器**（MPU6050、BMP280、DS3231 等） | 这类器件典型读法是"写寄存器地址 → 重复 START → 读"。每步 80 周期时一次传输跨十几步，从设备来得及更新队列；但示例板每步 8000/65536 周期时整段读写可能落进同一个时间步，读到旧值。**做第一个传感器前先把读方向改成当场应答**：让核心运行中能直接调用设备的协议状态（例如把设备状态机放进 `State` 上的总线对象，元件只负责画和取结果），这也是 Wokwi 的做法（§2 的对照）。改动涉及 `i2c.rs` 与 `avr/twi.rs` 之间的接口，要一并更新 `docs/DEVIATIONS.md`。 |
+| ~~**I²C 传感器**（MPU6050、BMP280、DS3231 等）~~ | 已完成：读方向改成了器件模型当场应答（`I2cTarget`），DS3231（246）、MPU-6050（247）、BMP280（251）在用，见 §1 的寄存器型 I²C 器件。 |
 | ~~**HX711 / 红外接收**~~ | 已完成：HX711（248）、红外接收头与遥控器（249），见 §1。其他协议（RC5、Sony SIRC）可以照 `NecLink` 另写一个发送器。 |
 | **外部上拉电阻（DS18B20 就是这样做的）** | 分段运行时，没有任何一方驱动的线读的是**上一步解出的节点电压**（`wire_level` 的 `settled`），不是"电阻把它拉到哪"。OneWire 库放开总线时用 `INPUT`（不开内部上拉），靠外部 4.7 kΩ；如果上一步结束时线正好被拉低，这一步里放开后仍会读成低。DHT22 没这个问题（Adafruit 库用 `INPUT_PULLUP`，板子的 `PullUp` 参与判定）。做法：把 DS18B20 做成常见的"模块板自带 4.7 kΩ 上拉"——放开时 `pin_output` 返回 `PullUp`，`stamp` 里也真的接 4.7 kΩ 到 VCC。 |
 | **TM1637 读按键** | TM1637 四位数码管已完成（236，见 §1）。读按键（数据命令 42h 之后芯片在 DIO 上送出 8 位键码）没做：显示模块上没有按键，要做得先有一个带按键的模块元件。 |
@@ -628,7 +644,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **251** 起（Java 原版在这一段只用到 216，217–250 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配）；分配前先
+新的 dump type 从 **252** 起（Java 原版在这一段只用到 216，217–251 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -739,6 +755,7 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/tests/hx711.rs` | HX711 在真实电路里：手写的 bogde 读法读三种增益、掉电恢复、运行中改重量、无电源、不接板子 |
 | `crates/circuit-core/src/elm/infrared.rs` | 红外：`frame_marks` / `repeat_marks`（NEC 的载波段）、`NecLink`（按 108 ms 节拍排队的发送与接收头输出）、`IrReceiverElm`（249） |
 | `crates/circuit-core/tests/infrared.rs` | 红外接收头在真实电路里：画布上按遥控器、手写 NEC 解码草图、地址、连点、不接板子、无电源 |
+| `crates/circuit-core/src/elm/i2c_sensors.rs` | 寄存器型 I²C 器件：`Ds3231` / `Ds3231Elm`（246）、`Mpu6050` / `Mpu6050Elm`（247）、`Bmp280Calibration`（数据手册的补偿公式）/ `Bmp280`（反算原始值、强制与正常模式计时）/ `Bmp280Elm`（251） |
 | `crates/circuit-core/tests/sensors.rs` | 传感器在真实电路里：Uno 的 `pulseIn` 测回波、照 Adafruit 算法读 DHT22、DallasTemperature 读一个和两个 DS18B20（都排列元件顺序与每步周期数）、运行中改读数、逻辑输入触发、无电源 |
 | `crates/circuit-core/tests/arduino_examples.rs` | 5 个随仓库发布的示例电路：LED 依次点亮 / 按钮跟随 / 串口回显 / LCD 问候与秒数 / 串口文字上屏、换行上卷、按钮清屏 + 无坏连接 |
 | `crates/circuit-core/tests/fixtures/` | 20 组 `.hex` + `.ino.txt`（清单见 §1 的状态表），外加 `lcd_i2c_uno.{hex,S.txt}`（手写汇编） |
