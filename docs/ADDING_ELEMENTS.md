@@ -44,9 +44,10 @@
 | `elm/i2c_sensors.rs` | 寄存器型 I²C 器件：DS3231 实时时钟、MPU-6050（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
 | `elm/buzzer.rs` | 有源/无源蜂鸣器（本仓库新增，按跳变记录量 `tone()` 的频率） |
 | `elm/hx711.rs` | HX711 称重传感器放大器连同称重传感器（本仓库新增，实现 `PinDevice`，按板子的时钟转换与移出数据） |
+| `elm/infrared.rs` | 红外接收头连同遥控器（本仓库新增，实现 `PinDevice`，在画布上按 `Elm::press_at` 操作，NEC 协议） |
 
 `elm/shift.rs` 里还有 74HC165（同样实现 `PinDevice`）：同一族的两种芯片听板子的方式不同，一个读跳变记录，一个当场应答。
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → i2c_sensors → oled → ledmodules → buzzer → hx711 → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → i2c_sensors → oled → ledmodules → buzzer → hx711 → infrared → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

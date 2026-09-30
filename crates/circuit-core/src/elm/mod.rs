@@ -33,6 +33,7 @@ pub mod display;
 pub mod esp32c3;
 pub mod hx711;
 pub mod i2c_sensors;
+pub mod infrared;
 pub mod inputs;
 pub mod ledmodules;
 pub mod leds;
@@ -265,6 +266,7 @@ pub enum ElmKind {
     Mpu6050,
     // the second batch of parts (also original to this port)
     Hx711,
+    IrReceiver,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -382,6 +384,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Buzzer => CircuitElm,
         // A sensor module drawn whole, like the HC-SR04.
         Hx711 => CircuitElm,
+        // A receiver module with its remote drawn beside it.
+        IrReceiver => CircuitElm,
     })
 }
 
@@ -555,6 +559,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ds3231,
     ElmKind::Mpu6050,
     ElmKind::Hx711,
+    ElmKind::IrReceiver,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

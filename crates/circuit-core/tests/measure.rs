@@ -1019,6 +1019,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Mpu6050,
     // So does the load-cell amplifier: its reading goes to the firmware.
     ElmKind::Hx711,
+    // The IR receiver and remote is worked by hand, like the keypad.
+    ElmKind::IrReceiver,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel
