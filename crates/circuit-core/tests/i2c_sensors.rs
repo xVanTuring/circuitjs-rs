@@ -156,3 +156,132 @@ fn ad0_high_moves_the_mpu6050_to_0x69() {
     c.sim.elms[c.elm(ElmKind::Mpu6050)].get_info(&mut info);
     assert_eq!(info[0], "MPU-6050 at 0x69");
 }
+
+const BMP280_HEX: &str = include_str!("fixtures/bmp280_uno.hex");
+
+/// A BMP280 module at (400, 64) — GND, VCC, SDA, SCL, SDO — at `celsius`
+/// and `hpa`.
+fn bmp280(celsius: f64, hpa: f64) -> String {
+    format!("251 400 64 528 128 0 {celsius} {hpa}")
+}
+
+/// A sketch line "T=<0.01 °C> P=<Pa> mode=<m> wait=<ms>" as its numbers.
+fn bmp_line(line: &str) -> (i32, u32, u32, u32) {
+    let field = |name: &str| -> i64 {
+        line.split(' ')
+            .find_map(|f| f.strip_prefix(name))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("{name} in {line:?}"))
+    };
+    (
+        field("T=") as i32,
+        field("P=") as u32,
+        field("mode=") as u32,
+        field("wait=") as u32,
+    )
+}
+
+#[test]
+fn a_sketch_runs_the_bmp280s_forced_measurements_through_the_datasheet_formulas() {
+    // The sketch resets the chip, reads the trimming values (the datasheet
+    // example's: dig_T1 27504, dig_T3 −1000, dig_P1 36477, dig_P9 6000),
+    // then every 200 ms starts a forced measurement at temperature ×2 and
+    // pressure ×16, polls status until it is done, and prints what the
+    // datasheet's own 32-bit compensation makes of the six data bytes. The
+    // raw values are chosen so that comes to what the dialog says: 22.5 °C
+    // and 1013.25 hPa, then −10 °C and 900 hPa. The measurement takes
+    // 1 + 2·2 + 2·16 + 0.5 = 37.5 ms of simulation time, which is firmware
+    // time here (1 ms a step, 16 000 cycles); the chip hears the write a step
+    // after the sketch sends it, so the sketch waits 38–40 ms. Afterwards the
+    // chip is back in sleep mode.
+    let mut c = Circuit::with_options(OPTIONS, &with_module(BMP280_HEX, &bmp280(22.5, 1013.25)));
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = printed(&mut c, 300);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[..3],
+        ["id 58", "ctrl 0", "cal 27504 -1000 36477 6000"],
+        "{text:?}"
+    );
+    let first = bmp_line(lines[3]);
+    assert_eq!((first.0, first.1, first.2), (2250, 101_325, 0), "{text:?}");
+    assert!((38..=40).contains(&first.3), "waited {} ms", first.3);
+
+    let i = c.elm(ElmKind::Bmp280);
+    for (row, value) in [(0, -10.0), (1, 900.0)] {
+        let mut ei = c.sim.elms[i].edit_info(row).expect("a row");
+        ei.value = value;
+        c.sim.elms[i].set_edit_value(row, &ei, &mut c.sim.st);
+    }
+    let text = printed(&mut c, 600);
+    c.assert_clean();
+    let last = text.lines().last().expect("more lines");
+    let next = bmp_line(last);
+    assert_eq!((next.0, next.1, next.2), (-1000, 90_000, 0), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[i].get_info(&mut info);
+    assert_eq!(info[0], "BMP280 at 0x76");
+    assert!(c.dump().contains("251 400 64 528 128 0 -10 900"));
+}
+
+#[test]
+fn sdo_high_moves_the_bmp280_to_0x77() {
+    let body = join(&[
+        with_module(BMP280_HEX, &bmp280(20.0, 1000.0)),
+        wire((400, 128), (360, 128)),
+        "R 360 128 320 128 0 0 40 5 0 0 0.5".to_string(),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 50);
+    assert!(text.starts_with("id FF"), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Bmp280)].get_info(&mut info);
+    assert_eq!(info[0], "BMP280 at 0x77");
+}
+
+const BH1750_HEX: &str = include_str!("fixtures/bh1750_uno.hex");
+
+/// A BH1750 module at (400, 64) — GND, VCC, SDA, SCL, ADDR — seeing `lux`.
+fn bh1750(lux: f64) -> String {
+    format!("252 400 64 528 128 0 {lux}")
+}
+
+#[test]
+fn a_sketch_drives_the_bh1750_by_opcodes() {
+    // 250 lx. Continuous H at MTreg 69: 250 × 1.2 = 300 counts, ready 120 ms
+    // after the command (the sketch waits the 180 ms maximum). MTreg 138
+    // doubles it to 600 and the measurement time to 240 ms (the sketch
+    // waits 360). One-time L at MTreg 138 sees 248 lx (4 lx steps):
+    // 248 × 1.2 × 2 = 595.2 → 595, then powers down, so the reset the
+    // sketch sends next is not taken and the count stays. H2 at MTreg 69:
+    // 250 × 1.2 × 2 = 600.
+    let mut c = Circuit::with_options(OPTIONS, &with_module(BH1750_HEX, &bh1750(250.0)));
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = printed(&mut c, 1000);
+    c.assert_clean();
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        ["H 300", "H138 600", "L 595", "L 595", "H2 600"],
+        "{text:?}"
+    );
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Bh1750)].get_info(&mut info);
+    assert_eq!(info[0], "BH1750 at 0x23");
+    assert_eq!(info[3], "MTreg = 69");
+}
+
+#[test]
+fn addr_high_moves_the_bh1750_to_0x5c() {
+    // The sketch talks to 0x23 and reads the released bus: 0xFFFF.
+    let body = join(&[
+        with_module(BH1750_HEX, &bh1750(250.0)),
+        wire((400, 128), (360, 128)),
+        "R 360 128 320 128 0 0 40 5 0 0 0.5".to_string(),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 300);
+    assert!(text.starts_with("H 65535"), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Bh1750)].get_info(&mut info);
+    assert_eq!(info[0], "BH1750 at 0x5c");
+}

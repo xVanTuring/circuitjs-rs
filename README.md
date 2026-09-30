@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), a PIR motion sensor (`253`), a two-axis joystick (`254`) and an L298N dual H-bridge motor driver (`255`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), an HX711 load-cell amplifier with its load cell (`248`), an IR receiver with its remote (`249`; `250` is left unused), a BMP280 pressure and temperature sensor (`251`), a BH1750 light sensor (`252`), a PIR motion sensor (`253`), a two-axis joystick (`254`) and an L298N dual H-bridge motor driver (`255`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -333,6 +333,13 @@ only listens, like the 74HC595: it replays the board's traces of DIN, CS and
 CLK into its 16-bit shift register, latches on LOAD, and traces DOUT for the
 next module, so LedControl drives a chain of them; digit registers, Code B
 decode, intensity, scan limit, shutdown and display test are modelled.
+An **HX711 load-cell amplifier** (`elm/hx711.rs`, `248`) comes with its load
+cell, whose weight, counts a gram and zero offset are set in its edit
+dialog. It pulls DOUT low when a conversion is ready (ten a second, the first
+400 ms after power-up), shifts the 24 bits out MSB first on PD_SCK's rising
+edges inside the run, takes one to three more pulses as the next gain (A128,
+B32, A64), and powers down when PD_SCK stays high over 60 µs. A copy of the
+bogde HX711 library's read reads it on the Uno and the ESP32-C3.
 
 A **WS2812 LED strip** (`elm/neopixel.rs`, `232`, 1–64 LEDs) decodes the
 board's pin trace on its data line: a high of 0.6 µs or more is a one, each
@@ -341,12 +348,16 @@ frame. The Adafruit NeoPixel library drives it from the Uno (cycle-counted
 assembly) and from the ESP32-C3 (the RMT peripheral); the ESP32-C3 board's
 own RGB LED uses the same decoder.
 
-Two parts are worked by clicking on them, which is not an edit: a **4×4
+Three parts are worked by clicking on them, which is not an edit: a **4×4
 keypad** (`elm/inputs.rs`, `243`), whose pressed key joins its row to its
 column — a scanning sketch that drives a column low and reads the rows at
-once hears it inside the same run — and a **KY-040 rotary encoder** (`244`),
+once hears it inside the same run — a **KY-040 rotary encoder** (`244`),
 turned a detent by a click on either half of the knob and pushed by a click
-in the middle, whose quadrature edges come 2 ms apart on the board's clock.
+in the middle, whose quadrature edges come 2 ms apart on the board's clock,
+and an **IR receiver with its remote** (`elm/infrared.rs`, `249`): a click on
+one of the remote's 21 keys sends an NEC frame (and a repeat code every
+108 ms while held), which the receiver's active-low OUT passes on with its
+edges on the board's clock.
 
 Two I²C devices have a register file (`elm/i2c_sensors.rs`): a **DS3231
 real-time clock** (`246`), whose time is a start set in its dialog plus the
@@ -355,7 +366,15 @@ which reports the acceleration, rotation and temperature set in its dialog
 in the range the sketch picked. Each hands the bus a copy of its device
 model (`crate::i2c::I2cTarget`), which the board's run drives as it goes,
 so writing a register number — or waking the sensor — and reading straight
-after is answered as the chip would.
+after is answered as the chip would. A **BMP280** (`251`) works the same
+way: chip id, soft reset, the datasheet example's trimming parameters,
+forced and normal mode with the typical conversion time on the simulation's
+clock, and raw readings worked back from the temperature and pressure in
+its dialog so that the datasheet's own 32-bit compensation formulas give
+those values again. A **BH1750 light sensor** (`252`) has no registers: its
+model takes each byte written as an opcode (power, reset, the continuous
+and one-time H, H2 and L modes, MTreg) and a read returns the count, lux ×
+1.2 × MTreg / 69, after the typical measurement time.
 
 The second board is an **ESP32-C3-DevKitM-1** (`elm/esp32c3.rs`, `231`), which
 runs the same `.bin` that `arduino-cli compile -b esp32:esp32:esp32c3` writes

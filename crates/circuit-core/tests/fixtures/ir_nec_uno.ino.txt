@@ -1,0 +1,92 @@
+// An NEC decoder for an IR receiver module (VS1838B: OUT idles high and
+// goes low while it sees the 38 kHz carrier) on D2. No IRremote library is
+// installed, so this decodes by hand: an INT0 interrupt on every edge notes
+// how long the level before it lasted (micros()), and once the line has
+// been quiet for 20 ms loop() reads the widths:
+//   a frame:  9 ms mark, 4.5 ms space, 32 bits LSB first (562.5 us mark,
+//             then 562.5 us space for 0 or 1687.5 us for 1), a final mark;
+//             the bits are address, ~address, command, ~command;
+//   a repeat: 9 ms mark, 2.25 ms space, a final mark.
+// It prints "NEC <address> <command>" in hex, or "REPEAT".
+const byte IR = 2;
+const byte MAX_EDGES = 80;
+
+volatile unsigned long lastEdge = 0;
+volatile uint16_t widths[MAX_EDGES];
+volatile byte count = 0;
+
+void onEdge() {
+  unsigned long now = micros();
+  unsigned long d = now - lastEdge;
+  lastEdge = now;
+  if (count < MAX_EDGES) {
+    widths[count++] = d > 65535UL ? 65535 : d;
+  }
+}
+
+bool near(uint16_t v, uint16_t target, uint16_t tol) {
+  return v + tol >= target && v <= target + tol;
+}
+
+void printHex(byte b) {
+  if (b < 16) Serial.print('0');
+  Serial.print(b, HEX);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(IR, INPUT);
+  attachInterrupt(digitalPinToInterrupt(IR), onEdge, CHANGE);
+}
+
+void loop() {
+  noInterrupts();
+  byte n = count;
+  unsigned long quiet = micros() - lastEdge;
+  interrupts();
+  if (n == 0 || quiet < 20000UL) return;
+
+  uint16_t w[MAX_EDGES];
+  noInterrupts();
+  n = count;
+  for (byte i = 0; i < n; i++) w[i] = widths[i];
+  count = 0;
+  interrupts();
+
+  // w[0] is the idle time before the first falling edge.
+  if (n == 68 && near(w[1], 9000, 1000) && near(w[2], 4500, 700)) {
+    uint32_t data = 0;
+    for (byte i = 0; i < 32; i++) {
+      uint16_t mark = w[3 + 2 * i];
+      uint16_t space = w[4 + 2 * i];
+      if (!near(mark, 562, 200)) {
+        Serial.println("bad mark");
+        return;
+      }
+      if (near(space, 1687, 300)) {
+        data |= 1UL << i;
+      } else if (!near(space, 562, 200)) {
+        Serial.println("bad space");
+        return;
+      }
+    }
+    byte addr = data;
+    byte naddr = data >> 8;
+    byte cmd = data >> 16;
+    byte ncmd = data >> 24;
+    if ((byte)~addr != naddr || (byte)~cmd != ncmd) {
+      Serial.println("bad check");
+      return;
+    }
+    Serial.print("NEC ");
+    printHex(addr);
+    Serial.print(' ');
+    printHex(cmd);
+    Serial.println();
+  } else if (n == 4 && near(w[1], 9000, 1000) && near(w[2], 2250, 500)) {
+    Serial.println("REPEAT");
+  } else {
+    Serial.print("? ");
+    Serial.println(n);
+  }
+}

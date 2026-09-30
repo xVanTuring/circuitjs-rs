@@ -1,0 +1,137 @@
+// A BMP280 on A4/A5 at 0x76 read with plain Wire calls, as the Bosch
+// datasheet (BST-BMP280-DS001) describes: chip id at 0xD0, a soft reset
+// through 0xE0, the trimming parameters at 0x88..0x9F, a forced measurement
+// started through ctrl_meas (0xF4: temperature x2, pressure x16, forced),
+// status 0xF3 polled until "measuring" clears, the six data bytes from 0xF7,
+// and the datasheet's 32-bit integer compensation formulas (section 3.11.3)
+// copied as they are. No BMP280 library is installed.
+#include <Wire.h>
+
+const byte BMP = 0x76;
+
+uint16_t dig_T1;
+int16_t dig_T2, dig_T3;
+uint16_t dig_P1;
+int16_t dig_P2, dig_P3, dig_P4, dig_P5, dig_P6, dig_P7, dig_P8, dig_P9;
+int32_t t_fine;
+
+void write8(byte reg, byte v) {
+  Wire.beginTransmission(BMP);
+  Wire.write(reg);
+  Wire.write(v);
+  Wire.endTransmission();
+}
+
+void readFrom(byte reg, byte n) {
+  Wire.beginTransmission(BMP);
+  Wire.write(reg);
+  Wire.endTransmission();
+  Wire.requestFrom(BMP, n);
+}
+
+byte read8(byte reg) {
+  readFrom(reg, 1);
+  return Wire.read();
+}
+
+uint16_t le16() {
+  uint16_t lo = Wire.read();
+  uint16_t hi = Wire.read();
+  return lo | (hi << 8);
+}
+
+int32_t bmp280_compensate_T_int32(int32_t adc_T) {
+  int32_t var1, var2, T;
+  var1 = ((((adc_T >> 3) - ((int32_t)dig_T1 << 1))) * ((int32_t)dig_T2)) >> 11;
+  var2 = (((((adc_T >> 4) - ((int32_t)dig_T1)) * ((adc_T >> 4) - ((int32_t)dig_T1))) >> 12) *
+          ((int32_t)dig_T3)) >> 14;
+  t_fine = var1 + var2;
+  T = (t_fine * 5 + 128) >> 8;
+  return T;
+}
+
+uint32_t bmp280_compensate_P_int32(int32_t adc_P) {
+  int32_t var1, var2;
+  uint32_t p;
+  var1 = (((int32_t)t_fine) >> 1) - (int32_t)64000;
+  var2 = (((var1 >> 2) * (var1 >> 2)) >> 11) * ((int32_t)dig_P6);
+  var2 = var2 + ((var1 * ((int32_t)dig_P5)) << 1);
+  var2 = (var2 >> 2) + (((int32_t)dig_P4) << 16);
+  var1 = (((dig_P3 * (((var1 >> 2) * (var1 >> 2)) >> 13)) >> 3) + ((((int32_t)dig_P2) * var1) >> 1)) >> 18;
+  var1 = ((((32768 + var1)) * ((int32_t)dig_P1)) >> 15);
+  if (var1 == 0) {
+    return 0;
+  }
+  p = (((uint32_t)(((int32_t)1048576) - adc_P) - (var2 >> 12))) * 3125;
+  if (p < 0x80000000) {
+    p = (p << 1) / ((uint32_t)var1);
+  } else {
+    p = (p / (uint32_t)var1) * 2;
+  }
+  var1 = (((int32_t)dig_P9) * ((int32_t)(((p >> 3) * (p >> 3)) >> 13))) >> 12;
+  var2 = (((int32_t)(p >> 2)) * ((int32_t)dig_P8)) >> 13;
+  p = (uint32_t)((int32_t)p + ((var1 + var2 + dig_P7) >> 4));
+  return p;
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  Serial.print("id ");
+  Serial.println(read8(0xD0), HEX);
+  write8(0xE0, 0xB6);
+  delay(2);
+  Serial.print("ctrl ");
+  Serial.println(read8(0xF4), HEX);
+
+  readFrom(0x88, 24);
+  dig_T1 = le16();
+  dig_T2 = le16();
+  dig_T3 = le16();
+  dig_P1 = le16();
+  dig_P2 = le16();
+  dig_P3 = le16();
+  dig_P4 = le16();
+  dig_P5 = le16();
+  dig_P6 = le16();
+  dig_P7 = le16();
+  dig_P8 = le16();
+  dig_P9 = le16();
+  Serial.print("cal ");
+  Serial.print(dig_T1);
+  Serial.print(' ');
+  Serial.print(dig_T3);
+  Serial.print(' ');
+  Serial.print(dig_P1);
+  Serial.print(' ');
+  Serial.println(dig_P9);
+}
+
+void loop() {
+  // Temperature x2 (010), pressure x16 (101), forced (01).
+  write8(0xF4, 0x55);
+  unsigned long t0 = millis();
+  bool sawMeasuring = false;
+  while (read8(0xF3) & 0x08) {
+    sawMeasuring = true;
+    delay(1);
+  }
+  unsigned long waited = millis() - t0;
+  readFrom(0xF7, 6);
+  uint32_t d[6];
+  for (byte i = 0; i < 6; i++) d[i] = Wire.read();
+  int32_t adc_P = (d[0] << 12) | (d[1] << 4) | (d[2] >> 4);
+  int32_t adc_T = (d[3] << 12) | (d[4] << 4) | (d[5] >> 4);
+  int32_t T = bmp280_compensate_T_int32(adc_T);
+  uint32_t P = bmp280_compensate_P_int32(adc_P);
+  Serial.print("T=");
+  Serial.print(T);
+  Serial.print(" P=");
+  Serial.print(P);
+  Serial.print(" mode=");
+  Serial.print(read8(0xF4) & 3);
+  Serial.print(" wait=");
+  Serial.print(sawMeasuring ? waited : 0);
+  Serial.println();
+  delay(200);
+}

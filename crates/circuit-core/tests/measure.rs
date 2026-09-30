@@ -1021,6 +1021,13 @@ const NOT_MEASURING: &[ElmKind] = &[
     // I²C sensors report to the firmware, like the other sensors.
     ElmKind::Ds3231,
     ElmKind::Mpu6050,
+    // So does the load-cell amplifier: its reading goes to the firmware.
+    ElmKind::Hx711,
+    // The IR receiver and remote is worked by hand, like the keypad.
+    ElmKind::IrReceiver,
+    // Another I²C sensor.
+    ElmKind::Bmp280,
+    ElmKind::Bh1750,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Parts that answer firmware inside a timestep ([`circuit_core::pin_device`]),
-//! on the ESP32-C3 board: the same HC-SR04, DHT22 and 74HC165 the Uno tests
-//! in `sensors.rs` and `shift.rs` use, driven by Arduino-ESP32 sketches.
+//! on the ESP32-C3 board: the same HC-SR04, DHT22, HX711 and 74HC165 the Uno
+//! tests in `sensors.rs`, `hx711.rs` and `shift.rs` use, driven by
+//! Arduino-ESP32 sketches.
 //!
 //! The fixtures are the `.ino.txt` sketches next to them, compiled by
 //! arduino-cli 1.5.1 for `esp32:esp32:esp32c3` (core 3.3.11) with the default
@@ -154,6 +155,41 @@ fn the_dht_library_reads_the_sensor_on_the_esp32() {
         c.assert_clean();
         assert_eq!(lines, ["-12.5 61.0", "-12.5 61.0"], "{what}");
         assert_eq!(info(&c, ElmKind::Dht22)[3], "replies = 2", "{what}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HX711
+// ---------------------------------------------------------------------------
+
+const HX711: &[u8] = include_bytes!("fixtures/esp32c3/hx711.bin");
+
+#[test]
+fn an_hx711_read_the_bogde_way_on_the_esp32() {
+    // An HX711 at (-300, 32) — VCC, DT, SCK, GND — with DT on IO2 and SCK
+    // on IO3, 1000 g on its cell at 420 counts a gram over 8000: 428 000
+    // counts at A128, 214 000 at A64. The sketch clocks with the library's
+    // shiftInSlow; 3.3 V supply.
+    for ticks in [1_600_000, 80_000] {
+        let body = join(&[
+            board(HX711, ticks),
+            "248 -300 32 -76 80 0 1000 420 8000".to_string(),
+            net_left(IO2, "DT"),
+            net_left(IO3, "SCK"),
+            net_left((-300, 48), "DT"),
+            net_left((-300, 64), "SCK"),
+            "R -300 32 -348 32 0 0 40 3.3 0 0 0.5".to_string(),
+            gnd((-300, 80)),
+        ]);
+        let mut c = Circuit::new(&body);
+        let limit = (2 * 160_000_000 / ticks) as u32;
+        let lines = serial_lines(&mut c, 4, limit);
+        c.assert_clean();
+        assert_eq!(
+            lines,
+            ["A128 428000", "A64 214000", "428000", "428000"],
+            "{ticks} ticks a step"
+        );
     }
 }
 
