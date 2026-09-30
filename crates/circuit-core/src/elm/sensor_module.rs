@@ -375,11 +375,13 @@ impl Elm for SensorModuleElm {
             d.draw_string(label, x + BODY_X + 3, p.y + 3);
             crate::elm::draw_post(d, p, &white);
         }
-        d.draw_string(self.kind.name(), x + BODY_X + 3, y + BODY_TOP + BODY_H - 4);
+        // The kind along the bottom and the reading beside the LED, both
+        // clear of the pin labels.
+        d.draw_string(self.kind.name(), x + BODY_X + 40, y + BODY_TOP + BODY_H - 4);
         d.draw_string(
             &format!("{:.0}%", self.reading() * 100.0),
             x + BODY_X + 40,
-            y + 2 * PITCH + 3,
+            y + PITCH + 3,
         );
     }
 }
