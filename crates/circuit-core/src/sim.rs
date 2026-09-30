@@ -1252,6 +1252,21 @@ impl Simulator {
     /// `max_outer_iters` bounds how many timesteps to take; the original
     /// derived the same number from wall-clock time each animation frame.
     pub fn run_circuit(&mut self, max_outer_iters: u32) {
+        self.run_circuit_until(max_outer_iters, &mut || false);
+    }
+
+    /// `run_circuit`, but asking `out_of_time` after every finished step and
+    /// dropping the rest of the frame's iterations as soon as it says yes.
+    ///
+    /// The original checked the clock the same way (`tm - lastFrameTime >
+    /// 500` in `runCircuit`), so a machine that cannot keep up slows the
+    /// simulation down instead of freezing the page. The core has no clock of
+    /// its own; the host brings one.
+    pub fn run_circuit_until(
+        &mut self,
+        max_outer_iters: u32,
+        out_of_time: &mut dyn FnMut() -> bool,
+    ) {
         // Note: a zero-size matrix is *not* a reason to stop. `simplifyMatrix`
         // reduces a purely resistive circuit to row constants, leaving
         // `matrix_size == 0`, and the solved values are then read back out of
@@ -1407,7 +1422,7 @@ impl Simulator {
                 .last_node_voltages
                 .copy_from_slice(&self.st.node_voltages);
 
-            if !self.sim_running {
+            if !self.sim_running || out_of_time() {
                 break;
             }
             let _ = time_step_count_at_frame_start;

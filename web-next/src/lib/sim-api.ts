@@ -28,6 +28,8 @@ export interface SimLike {
   setOption(name: string, v: number): boolean;
   optionNames(): string;
   run(elapsedMs: number): void;
+  /** `run` for the animation loop: drops the rest of the frame after 100 ms of work. */
+  runFrame(elapsedMs: number): void;
   setRunning(r: boolean): void;
   running(): boolean;
   reset(): void;

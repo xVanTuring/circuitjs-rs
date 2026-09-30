@@ -12,7 +12,7 @@
  * that compute them independently disagree with each other and with what is drawn.
  *
  * Reading order inside a frame is part of the core's contract and is preserved here:
- * `sim.run(elapsed)` first, then the read-outs, then every registered frame listener
+ * `sim.runFrame(elapsed)` first, then the read-outs, then every registered frame listener
  * (the circuit canvas now, the chart panel in a later phase).
  */
 
@@ -215,7 +215,7 @@ export class Session {
   private advance(elapsed: number): void {
     const sim = this.sim;
     if (sim === null) return;
-    sim.run(elapsed);
+    sim.runFrame(elapsed);
     this.syncReadouts();
     for (const cb of [...this.listeners]) {
       try {

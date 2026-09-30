@@ -187,6 +187,17 @@ impl ScrollTable {
     }
 }
 
+/// How long one animation frame may spend simulating, in milliseconds.
+///
+/// The steps `iteration_budget` asks for are computed up front; on a machine
+/// that cannot keep up (a high speed setting, a board running firmware) they
+/// take longer than the frame they stand for, the next frame asks for even
+/// more, and the page stops responding. Past this limit the frame drops the
+/// rest of its steps and the simulation runs slower than asked instead. The
+/// original's limit was 500 ms (`runCircuit`); 100 ms keeps the page redrawing
+/// about ten times a second while overloaded — see `docs/DEVIATIONS.md`.
+pub const FRAME_TIME_LIMIT_MS: f64 = 100.0;
+
 /// Number of outer iterations a frame that took `elapsed_ms` should run.
 ///
 /// The original's animation loop ran `160 * getIterCount()` iterations per
@@ -360,6 +371,12 @@ impl Session {
     /// or not: they say how fast a frame's worth of current should be animated,
     /// and the original updated both in `paint`, outside its `simRunning` test.
     pub fn run(&mut self, elapsed_ms: f64) {
+        self.run_frame(elapsed_ms, &mut || 0.0);
+    }
+
+    /// `run` for the animation loop: `now` is a millisecond clock, and the
+    /// frame stops early once it has spent `FRAME_TIME_LIMIT_MS` simulating.
+    pub fn run_frame(&mut self, elapsed_ms: f64, now: &mut dyn FnMut() -> f64) {
         self.advance_analysis();
         let running = self.sim.sim_running;
         self.sim.st.update_display_multipliers(running, elapsed_ms);
@@ -367,7 +384,9 @@ impl Session {
             return;
         }
         let iters = iteration_budget(elapsed_ms, self.sim.st.iter_count());
-        self.sim.run_circuit(iters);
+        let start = now();
+        self.sim
+            .run_circuit_until(iters, &mut || now() - start >= FRAME_TIME_LIMIT_MS);
     }
 
     pub fn set_running(&mut self, r: bool) {
@@ -1294,6 +1313,37 @@ r 32 32 0 32 0 1000
         s.run(16.0);
         assert_eq!(s.time(), t1, "a paused simulator must not advance");
         assert!(!s.running());
+    }
+
+    #[test]
+    fn a_frame_that_runs_out_of_time_drops_the_rest_of_its_steps() {
+        let mut s = session(DIVIDER);
+        s.set_running(true);
+        // A 100 ms frame at full speed asks for thousands of steps. A clock
+        // that moves 1 ms per look runs out after FRAME_TIME_LIMIT_MS looks.
+        let mut now = 0.0;
+        s.run_frame(100.0, &mut || {
+            now += 1.0;
+            now
+        });
+        let limit = FRAME_TIME_LIMIT_MS as u64;
+        assert!(
+            (limit - 1..=limit + 1).contains(&s.steps()),
+            "stopped after about {limit} steps, took {}",
+            s.steps()
+        );
+    }
+
+    #[test]
+    fn a_frame_with_time_to_spare_takes_every_step_it_asked_for() {
+        let mut limited = session(DIVIDER);
+        let mut free = session(DIVIDER);
+        limited.set_running(true);
+        free.set_running(true);
+        limited.run_frame(16.0, &mut || 0.0);
+        free.run(16.0);
+        assert!(free.steps() > 1);
+        assert_eq!(limited.steps(), free.steps());
     }
 
     #[test]

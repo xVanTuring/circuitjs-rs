@@ -215,6 +215,15 @@ impl Sim {
         self.s.run(elapsed_ms);
     }
 
+    /// `run` for the animation loop: gives up on the rest of the frame's
+    /// steps once they have taken 100 ms of wall-clock time, so a machine that
+    /// cannot keep up slows the simulation down instead of freezing the page.
+    /// `run` stays exact for callers that need a known number of steps.
+    #[wasm_bindgen(js_name = runFrame)]
+    pub fn run_frame(&mut self, elapsed_ms: f64) {
+        self.s.run_frame(elapsed_ms, &mut js_sys::Date::now);
+    }
+
     #[wasm_bindgen(js_name = setRunning)]
     pub fn set_running(&mut self, r: bool) {
         self.s.set_running(r);
