@@ -1,0 +1,27 @@
+// Hardware SPI0 on its default pins (MISO GP16, SCK GP18, MOSI GP19) at
+// 1 MHz, mode 0. GP17 is a 74HC595's latch, pulsed by hand around each
+// byte. Each transfer's result is printed on Serial1: with MOSI jumpered to
+// MISO it is the byte sent, with MISO left alone it is 00.
+#include <SPI.h>
+
+const int LATCH = 17;
+
+void setup() {
+  Serial1.begin(115200);
+  pinMode(LATCH, OUTPUT);
+  digitalWrite(LATCH, HIGH);
+  SPI.begin();
+  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
+  const uint8_t sent[] = {0x01, 0xA5, 0x3C};
+  for (uint8_t v : sent) {
+    digitalWrite(LATCH, LOW);
+    uint8_t got = SPI.transfer(v);
+    digitalWrite(LATCH, HIGH);
+    Serial1.printf("%02X>%02X\n", v, got);
+    delay(10);
+  }
+  SPI.endTransaction();
+}
+
+void loop() {
+}

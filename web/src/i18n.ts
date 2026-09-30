@@ -125,6 +125,7 @@ const ZH: Record<string, string> = {
   'Type and press Enter': '输入后回车',
   'Upload a sketch (.hex)': '上传 sketch（.hex）',
   'Upload firmware (.bin)': '上传固件（.bin）',
+  'Upload firmware (.uf2)': '上传固件（.uf2）',
   'Select this element': '选中该元件',
 };
 

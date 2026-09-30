@@ -463,6 +463,17 @@ const PART10: Record<string, CircuitZh> = {
   },
 };
 
+// ---- 树莓派 Pico ----
+// 本项目自己的示例：`scripts/build-pico-examples.mjs` 把 `assets/pico/*.ino` 编译后拼进电路板模板，
+// `sync-assets.mjs` 以 `pico-` 前缀放进 `public/circuits/` 并追加为一个菜单分组。
+const PART11: Record<string, CircuitZh> = {
+  'pico-button-lcd.txt': {
+    en: 'Pico Button, Pot and LCD',
+    name: 'Pico 按钮、电位器与液晶屏',
+    desc: '树莓派 Pico：GP14 上的按钮（接地、片内上拉）每按一次，GP16 上的 LED 亮灭切换一次，按下次数显示在 GP4/GP5 上的 LCD1602 I2C 屏第二行；GP26 上电位器的 ADC 读数（0～1023）显示在第一行，拖动电位器滑块即可改变；板载 LED（GP25）每秒闪一次。液晶屏库初始化要先等约 1 秒。',
+  },
+};
+
 /** 分组标题的中文译名（键为 `setuplist.txt` 里的 `+` 行原文）。 */
 export const GROUPS_ZH: Record<string, string> = {
   Basics: '基础',
@@ -517,6 +528,7 @@ export const GROUPS_ZH: Record<string, string> = {
   Varactor: '变容二极管',
   Arduino: 'Arduino 单片机',
   ESP32: 'ESP32 单片机',
+  'Raspberry Pi Pico': '树莓派 Pico',
 };
 
 /** 全部电路条目。分段只为让文件可读，合并后按文件键入。 */
@@ -531,4 +543,5 @@ export const CIRCUITS_ZH: Record<string, CircuitZh> = {
   ...PART8,
   ...PART9,
   ...PART10,
+  ...PART11,
 };

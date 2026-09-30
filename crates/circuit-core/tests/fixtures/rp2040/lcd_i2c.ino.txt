@@ -1,0 +1,26 @@
+// LiquidCrystal_I2C on the Pico's default Wire pins (SDA GP4, SCL GP5): a
+// 16x2 display with a PCF8574 backpack at 0x27 shows two lines, then the
+// seconds since start on the second line. Serial1 reports each step.
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+void setup() {
+  Serial1.begin(115200);
+  lcd.init();
+  lcd.backlight();
+  lcd.print("Hello, Pico!");
+  lcd.setCursor(0, 1);
+  lcd.print("I2C LCD 1602");
+  Serial1.println("lcd ready");
+}
+
+void loop() {
+  delay(1000);
+  lcd.setCursor(0, 1);
+  lcd.print("up ");
+  lcd.print(millis() / 1000);
+  lcd.print(" s        ");
+  Serial1.println(millis() / 1000);
+}

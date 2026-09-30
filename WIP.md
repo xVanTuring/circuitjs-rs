@@ -1,6 +1,30 @@
 Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602 I2C）已合并进 `main`。
 后续扩展的现状、候选方向与配方见 **`docs/ARDUINO.md`**。
 
+## Raspberry Pi Pico 仿真：`pico` 分支（worktree `../circuitjs-rs-pico`，未合并）
+
+ARMv6-M 核 + RP2040 片上系统（bootrom 用 Rust 实现）+ Raspberry Pi Pico 元件（dump type 240，241/242 也留给 Pico）。
+`arduino-cli` 编译的 arduino-pico 6.1.0 固件（.uf2 或 .bin）不用改就能跑，M0–M5 已完成：
+- GPIO 与引脚中断、`millis`/`delay`、ADC、硬件 PWM、UART（`Serial1`/`Serial2`）；
+- `Wire`（I²C LCD）、`SPI`（回环、74HC595）、`EEPROM.commit()`；
+- PIO：`Servo`、`tone`、Adafruit NeoPixel；
+- USB CDC：默认的 `Serial`（模拟主机枚举并打开串口，控制台跟过去）。
+
+两个前端都能上传 `.uf2`/`.bin`。菜单"电路 → Raspberry Pi Pico"里有一个示例（按钮、LED、电位器、I²C 液晶屏），
+`node scripts/build-pico-examples.mjs --check` 可逐字节重新生成。速度：本机约每秒 7500 万条指令（200 MHz 下约 0.74 倍实时），
+wasm 约 4500 万条（约 0.44 倍）；`delay` 里的草图靠 `WFE` 快进。
+不支持：core1（M6，可选）、DMA、RTC、I²C/SPI 从机、Pico W、RP2350。
+现状、有意偏离、踩过的坑、扩展配方见 **`docs/PICO.md`**。
+
+最后一次完整验证（`7ccdba3` 之后）：核心 1284 个测试、wasm 77 个、clippy 0 警告、两个前端 typecheck 与 smoke。
+
+### Pico 下一步
+
+1. **合并 `main` 后接入板间串口**（`State::uart` 的 `UartBus`：UART0/UART1 在功能选择路由到的引脚上收发）与 I²C 主机的
+   `bus.note(&ev)`，并加一个 Pico 与 Uno 串口对话的测试（`tests/serial_link.rs` 的帮手）。
+2. core1（M6）。
+3. DMA（PIO/SPI 用到的部分）。
+
 ## 常用元件：`arduino-parts` 分支（已快进合并进 `main`，未推送）
 
 照 Wokwi 元件清单补常用元件。提交（从旧到新）：

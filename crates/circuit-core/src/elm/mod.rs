@@ -44,6 +44,7 @@ pub mod motor_driver;
 pub mod neopixel;
 pub mod oled;
 pub mod passive;
+pub mod pico;
 pub mod registry;
 pub mod routing;
 pub mod semiconductor;
@@ -277,6 +278,8 @@ pub enum ElmKind {
     IrReceiver,
     Bmp280,
     Bh1750,
+    // the Raspberry Pi Pico (also original to this port)
+    RaspberryPiPico,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -380,8 +383,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 | Ssd1306 => {
             CircuitElm
         }
-        // The ESP32-C3 board, for the same reasons as the Uno.
-        Esp32c3DevKit | Esp32c3SuperMini => CircuitElm,
+        // The ESP32-C3 and Pico boards, for the same reasons as the Uno.
+        Esp32c3DevKit | Esp32c3SuperMini | RaspberryPiPico => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
         RgbLed | LedBarGraph | SevenSeg4 => CircuitElm,
@@ -579,6 +582,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::IrReceiver,
     ElmKind::Bmp280,
     ElmKind::Bh1750,
+    ElmKind::RaspberryPiPico,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

@@ -73,10 +73,10 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), an HX711 load-cell amplifier with its load cell (`248`), an IR receiver with its remote (`249`; `250` is left unused), a BMP280 pressure and temperature sensor (`251`), a BH1750 light sensor (`252`), a PIR motion sensor (`253`), a two-axis joystick (`254`), an L298N dual H-bridge motor driver (`255`) and a 28BYJ-48 stepper on its ULN2003 board (`256`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a Raspberry Pi Pico (`240`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`), an HX711 load-cell amplifier with its load cell (`248`), an IR receiver with its remote (`249`; `250` is left unused), a BMP280 pressure and temperature sensor (`251`), a BH1750 light sensor (`252`), a PIR motion sensor (`253`), a two-axis joystick (`254`), an L298N dual H-bridge motor driver (`255`) and a 28BYJ-48 stepper on its ULN2003 board (`256`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
-| Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
+| Tests | 1284 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, an ARMv6-M core checked against arm-none-eabi-as, and end-to-end Arduino, ESP32-C3 and Raspberry Pi Pico firmware tests) and 77 in `circuit-wasm` |
 | Front-end `web/` | the reference: loads/edits/simulates/renders, example-circuit menu, edit dialogs, undo/redo, scopes, the serial console, `?ctz=`/`?cct=`/`?startCircuit=` links, i18n (en + zh-Hans) |
 | Front-end `web-next/` | the modern one: everything above, plus a docked chart panel (time domain, spectrum, X-Y, crosshair), a measurement panel, a searchable element palette, a right-click menu, a command palette and a shortcut sheet, and a background grid on the circuit canvas. UI in four languages (en/zh/fr/ru, switch in the top bar or `?lang=`, remembered in localStorage); the 330 example circuits carry Chinese menu names and a one-line description shown in the Inspector after loading (`src/lib/circuit-zh.ts`); other languages fall back to the English names |
 | macOS front-end | **not built.** The core exports everything it needs (see `ARCHITECTURE.md`); the design decision that made this cheap was to put the pan/zoom/hit-test/render layer *in the core* rather than in each GUI. |
@@ -443,6 +443,40 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
   on this chip, so `analogReadMilliVolts` gives back the pad voltage to within
   ESP-IDF's rounding (−3.3 to +1.5 mV), up to 2453 mV at 12 dB.
 
+The third board is a **Raspberry Pi Pico** (`elm/pico.rs`, `240`), which runs
+the `.uf2` (or `.bin`) that `arduino-cli compile -b rp2040:rp2040:rpipico`
+writes (arduino-pico 6.1.0, pico-sdk 2.x) on a Cortex-M0+ core (`armv6m/`)
+inside a model of the RP2040 (`rp2040/`). The implementation notes are in
+`docs/PICO.md`; the choices a reader can see are:
+
+- **The bootrom is Rust, not Raspberry Pi's binary.** The ROM image the
+  firmware looks functions up in holds trap addresses; the memory, bit and
+  flash functions and the 32-entry float and double tables run natively.
+  Arithmetic and square root are bit-exact IEEE 754; sine, exponential and
+  the rest use fdlibm's algorithms, the same on every platform, so their last
+  bit can differ from the chip's.
+- **The boot is real from boot2 on.** The model checks boot2's CRC, runs it
+  from SRAM as the bootrom does, and from there the SDK's own start-up raises
+  the clocks: time is `clk_sys` cycles, converted exactly as the firmware
+  moves from the 6.5 MHz ring oscillator to 125 and then 200 MHz, and pin
+  changes are stamped in nanoseconds so traces stay comparable across that.
+  The default 5 µs of firmware per timestep is real time at the default step.
+- **The peripherals the Arduino API reaches are modelled from the pico-sdk
+  register headers**: resets, clocks and PLLs, the watchdog, SIO with the
+  hardware divider, GPIO and pads, TIMER, both UARTs, the ADC, PWM, both I²C
+  masters (on the same transaction-level bus as the other boards), both SPI
+  masters, both PIO blocks (so `Servo`, `tone` and NeoPixel work, with
+  edge-exact timing) and the USB controller with a host that enumerates it and
+  opens its CDC port, so the default `Serial` reaches the console. Twelve
+  sketches compiled by `arduino-cli` are end-to-end tests.
+- **One example ships in the Circuits menu** (`Raspberry Pi Pico` group,
+  `assets/pico/`, built by `scripts/build-pico-examples.mjs`): a push button
+  toggles an LED and counts on an I²C LCD, which also shows a potentiometer
+  read with `analogRead`.
+- **Not modelled**: core1 (`setup1`/`loop1`), DMA, the RTC, I²C and SPI slave
+  modes, the Pico W's radio and the RP2350. The ADC is ideal and the
+  temperature sensor reads 27 °C.
+
 ## Layout
 
 | Path | Contents |
@@ -459,6 +493,10 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `crates/circuit-core/src/esp32c3/` | the ESP32-C3 chip, one file per block: memory map and run loop, the ROM functions, boot image and MMU, flash, interrupt matrix, timers, RTC, eFuse, UART, USB Serial/JTAG, GPIO, ADC, LEDC, RMT, I²C |
 | `crates/circuit-core/src/elm/esp32c3.rs` | the ESP32-C3-DevKitM-1: 30 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver, the on-board RGB LED |
 | `crates/circuit-core/examples/esp32c3_run.rs` | runs a flash image headless and reports where it stopped and which registers it wanted |
+| `crates/circuit-core/src/armv6m/` | a Cortex-M0+ core: Thumb decoder, NVIC, SysTick, exception entry and return |
+| `crates/circuit-core/src/rp2040/` | the RP2040 chip, one file per block: memory map and run loop, UF2, the bootrom and its float tables, clocks and resets, SIO, GPIO, TIMER, SSI, UART, ADC, PWM, I²C, SPI, PIO, USB |
+| `crates/circuit-core/src/elm/pico.rs` | the Raspberry Pi Pico: 40 header pins, firmware carrier, GPIO/ADC/I²C bridge to the solver, the on-board LED |
+| `crates/circuit-core/examples/pico_run.rs` | runs a `.uf2` or `.bin` headless and reports where it stopped and which registers it wanted |
 | `crates/circuit-core/src/elm/display.rs` | display modules on the bus: the HD44780 controller, its PCF8574 backpack, the A00 font, and the LCD 16x2/20x4 I2C elements |
 | `crates/circuit-core/src/elm/oled.rs` | the SSD1306 OLED module on the bus: controller, GDDRAM and glass |
 | `crates/circuit-core/src/elm/leds.rs` | several LEDs in one part: the RGB LED and the LED bar graph |
@@ -471,6 +509,7 @@ implementation notes are in `docs/ESP32.md`; the choices a reader can see are:
 | `assets/arduino/` | the shipped Arduino examples: each sketch, the board it runs in (`board.txt`), and the circuit the generator writes beside them |
 | `scripts/build-arduino-examples.mjs` | compiles those sketches and splices the firmware into the board |
 | `assets/esp32/`, `scripts/build-esp32-examples.mjs` | the shipped ESP32-C3 example (a button, an LED, an I²C LCD and the on-board RGB LED) and its generator |
+| `assets/pico/`, `scripts/build-pico-examples.mjs` | the shipped Raspberry Pi Pico example (a button, an LED, a potentiometer and an I²C LCD) and its generator |
 | `scripts/sync-assets.mjs` | copies the reference's circuits *and* the examples into each front-end's `public/`, and builds the menu |
 | `web/src/renderer.ts` | Canvas2D replayer for the display list |
 | `web/src/serial-console.ts` | the reference front-end's serial console panel |

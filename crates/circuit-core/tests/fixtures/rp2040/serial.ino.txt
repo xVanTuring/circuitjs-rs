@@ -1,0 +1,29 @@
+// UART0 (Serial1 on GP0/GP1) at 115200: a greeting, float and double maths
+// through the bootrom's tables, the hardware divider, then the uptime every
+// 100 ms and an echo of whatever arrives.
+volatile int dividend = 1000003, divisor = 7;
+volatile float fx = 2.0f;
+volatile double dy = 0.5;
+
+void setup() {
+  Serial1.begin(115200);
+  Serial1.println("hello from pico");
+  float x = fx;
+  Serial1.printf("sqrtf=%.6f sinf=%.6f expf=%.6f logf=%.6f\n", sqrtf(x), sinf(x), expf(x), logf(x));
+  double y = dy;
+  Serial1.printf("sqrt=%.12f sin=%.12f atan2=%.12f\n", sqrt(y), sin(y), atan2(1.0, -y));
+  Serial1.printf("div=%d mod=%d\n", dividend / divisor, dividend % divisor);
+}
+
+void loop() {
+  static uint32_t last;
+  if (millis() - last >= 100) {
+    last += 100;
+    Serial1.println(millis());
+  }
+  while (Serial1.available()) {
+    int c = Serial1.read();
+    Serial1.print("echo=");
+    Serial1.println((char)c);
+  }
+}

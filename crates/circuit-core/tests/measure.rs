@@ -1030,6 +1030,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     // Another I²C sensor.
     ElmKind::Bmp280,
     ElmKind::Bh1750,
+    // The Raspberry Pi Pico, like the other boards.
+    ElmKind::RaspberryPiPico,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

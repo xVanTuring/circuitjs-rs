@@ -3,14 +3,15 @@
   Part of circuitjs-rs, a derivative work of CircuitJS1
   (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
 
-  The serial console for firmware elements: what a sketch on an Arduino Uno or an
-  ESP32-C3 board has printed, and the box to answer it.
+  The serial console for firmware elements: what a sketch on an Arduino Uno, an
+  ESP32-C3 board or a Raspberry Pi Pico has printed, and the box to answer it.
 
   The core hand out output a frame at a time — `takeArduinoSerial` drains — so the
   panel appends what arrived to a bounded log and the sketch's buffer stays small
   however much it prints. Uploading goes straight to the core's own loaders, so a
   sketch built with the Arduino IDE works without translation: Intel HEX for the
-  Uno (`uploadArduinoHex`), a `.bin` image for the ESP32-C3 (`uploadFirmwareBin`).
+  Uno (`uploadArduinoHex`), a `.bin` image for the ESP32-C3 and a `.uf2` (or
+  `.bin`) for the Pico (`uploadFirmwareBin`).
 
   The reference front-end has no equivalent: a sketch's serial output is invisible
   there, which makes every interactive sketch unobservable.
@@ -24,7 +25,7 @@
 
   interface Board {
     index: number;
-    /** The element kind: `ArduinoUno`, `Esp32c3DevKit` or `Esp32c3SuperMini`. */
+    /** The element kind: one of `BOARD_NAMES`' keys. */
     kind: string;
     /** The firmware status line, or '' when the board has none. */
     firmware: string;
@@ -38,16 +39,24 @@
     ArduinoNano: 'Arduino Nano',
     Esp32c3DevKit: 'ESP32-C3',
     Esp32c3SuperMini: 'ESP32-C3 Super Mini',
+    RaspberryPiPico: 'Raspberry Pi Pico',
   };
   const BOARD_KINDS = Object.keys(BOARD_NAMES);
 
-  /** The ESP32-C3 boards take a binary image; the Uno takes Intel HEX. */
+  /** The ESP32-C3 boards and the Pico take binary images; the AVR boards take Intel HEX. */
   function isBinaryBoard(kind: string): boolean {
-    return kind.startsWith('Esp32c3');
+    return kind.startsWith('Esp32c3') || kind === 'RaspberryPiPico';
   }
 
   function boardName(board: Board): string {
     return `${BOARD_NAMES[board.kind] ?? board.kind} #${board.index}`;
+  }
+
+  /** What the upload button offers for a board: the tooltip and file types. */
+  function uploadKind(kind: string): { title: string; accept: string } {
+    if (kind === 'RaspberryPiPico') return { title: 'Upload firmware (.uf2)', accept: '.uf2,.bin' };
+    if (kind.startsWith('Esp32c3')) return { title: 'Upload firmware (.bin)', accept: '.bin' };
+    return { title: 'Upload a sketch (.hex)', accept: '.hex,.txt' };
   }
 
   /** Frames between full rescans of the element list. */
@@ -189,14 +198,11 @@
               if (e.key === 'Enter') send(board.index);
             }}
           />
-          <label
-            class="upload"
-            title={isBinaryBoard(board.kind) ? t('Upload firmware (.bin)') : t('Upload a sketch (.hex)')}
-          >
+          <label class="upload" title={t(uploadKind(board.kind).title)}>
             {t('Upload')}
             <input
               type="file"
-              accept={isBinaryBoard(board.kind) ? '.bin' : '.hex,.txt'}
+              accept={uploadKind(board.kind).accept}
               data-testid="serial-upload"
               onchange={(e) => upload(board, e)}
             />

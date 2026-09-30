@@ -1,0 +1,24 @@
+// Inputs and outputs: falling edges on GP14 (pull-up) counted by an
+// interrupt, GP13 read with its pull-down, GP26 and the temperature sensor
+// through the ADC, and analogWrite(64) on GP15. Reports on Serial1 every
+// 50 ms.
+volatile uint32_t edges;
+
+void onEdge() {
+  edges++;
+}
+
+void setup() {
+  Serial1.begin(115200);
+  pinMode(14, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(14), onEdge, FALLING);
+  pinMode(13, INPUT_PULLDOWN);
+  analogReadResolution(12);
+  analogWrite(15, 64);
+}
+
+void loop() {
+  Serial1.printf("edges=%lu gp13=%d a0=%d temp=%.1f\n", edges, digitalRead(13), analogRead(26),
+                 analogReadTemp());
+  delay(50);
+}

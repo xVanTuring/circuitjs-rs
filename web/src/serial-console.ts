@@ -7,7 +7,9 @@
  *
  * A sketch on the Arduino Uno element talks to the world through USART0 (on the
  * ESP32-C3 board, UART0, or its USB Serial/JTAG port once the sketch opens
- * `Serial` there), which the core captures: `takeArduinoSerial` hands
+ * `Serial` there; on the Raspberry Pi Pico, UART0 — `Serial1` on GP0/GP1 — or the
+ * USB serial port — `Serial` — once the sketch opens it), which
+ * the core captures: `takeArduinoSerial` hands
  * out what it printed since the last call and `arduinoSerialInput` feeds it
  * what the keyboard typed. Without
  * this panel those bytes have nowhere to go, which makes every interactive
@@ -48,16 +50,24 @@ const BOARD_NAMES: Record<string, string> = {
   ArduinoNano: 'Arduino Nano',
   Esp32c3DevKit: 'ESP32-C3',
   Esp32c3SuperMini: 'ESP32-C3 Super Mini',
+  RaspberryPiPico: 'Raspberry Pi Pico',
 };
 const BOARD_KINDS = Object.keys(BOARD_NAMES);
 
-/** The ESP32-C3 boards take a binary image; the Uno takes Intel HEX. */
+/** The ESP32-C3 boards and the Pico take binary images; the AVR boards take Intel HEX. */
 function isBinaryBoard(kind: string): boolean {
-  return kind.startsWith('Esp32c3');
+  return kind.startsWith('Esp32c3') || kind === 'RaspberryPiPico';
 }
 
 function boardName(board: Board): string {
   return `${BOARD_NAMES[board.kind] ?? board.kind} #${board.index}`;
+}
+
+/** What the upload button offers for a board: the tooltip and file types. */
+function uploadKind(kind: string): { title: string; accept: string } {
+  if (kind === 'RaspberryPiPico') return { title: 'Upload firmware (.uf2)', accept: '.uf2,.bin' };
+  if (kind.startsWith('Esp32c3')) return { title: 'Upload firmware (.bin)', accept: '.bin' };
+  return { title: 'Upload a sketch (.hex)', accept: '.hex,.txt' };
 }
 
 /** The wasm module's optional firmware surface; absent on an older `pkg/`. */
@@ -249,11 +259,11 @@ export class SerialConsole {
     const upload = document.createElement('label');
     upload.className = 'console-button';
     upload.textContent = t('Upload');
-    const binary = isBinaryBoard(board.kind);
-    upload.title = binary ? t('Upload firmware (.bin)') : t('Upload a sketch (.hex)');
+    const offer = uploadKind(board.kind);
+    upload.title = t(offer.title);
     const file = document.createElement('input');
     file.type = 'file';
-    file.accept = binary ? '.bin' : '.hex,.txt';
+    file.accept = offer.accept;
     file.dataset.testid = 'serial-upload';
     file.addEventListener('change', () => void this.upload(board.index, file));
     upload.appendChild(file);

@@ -1,0 +1,20 @@
+// Adafruit NeoPixel (a PIO program on the RP2040) on GP16: one pixel set to
+// red 10, green 20, blue 30, then, 50 ms later, to green 255.
+#include <Adafruit_NeoPixel.h>
+
+Adafruit_NeoPixel strip(1, 16, NEO_GRB + NEO_KHZ800);
+
+void setup() {
+  Serial1.begin(115200);
+  strip.begin();
+  strip.setPixelColor(0, strip.Color(10, 20, 30));
+  strip.show();
+  Serial1.println("shown 10 20 30");
+  delay(50);
+  strip.setPixelColor(0, strip.Color(0, 255, 0));
+  strip.show();
+  Serial1.println("shown 0 255 0");
+}
+
+void loop() {
+}

@@ -1,0 +1,28 @@
+// An HC-SR04 with TRIG on GP3 and ECHO on GP2, as the Uno and ESP32-C3
+// sketches drive it: a trigger pulse, then pulseIn times the echo. Every
+// 100 ms it prints the echo width in microseconds and the distance in
+// centimetres (the module's datasheet: us / 58 = cm) on Serial1.
+//
+// The pulse is 11 us, not the usual 10: on the RP2040 delayMicroseconds
+// counts whole ticks of the 1 MHz timer from wherever the current
+// microsecond is, so delayMicroseconds(10) can end after only 9.x us, and
+// the model's HC-SR04 holds to the datasheet's 10 us minimum.
+const int TRIG = 3;
+const int ECHO = 2;
+
+void setup() {
+  Serial1.begin(115200);
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+}
+
+void loop() {
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(11);
+  digitalWrite(TRIG, LOW);
+  unsigned long duration = pulseIn(ECHO, HIGH);
+  Serial1.print(duration);
+  Serial1.print(' ');
+  Serial1.println(duration / 58);
+  delay(100);
+}

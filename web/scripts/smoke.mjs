@@ -503,6 +503,29 @@ async function main() {
       JSON.stringify(echoed.slice(-40)),
     );
 
+    // ---- Raspberry Pi Pico example -------------------------------------------
+    // The Pico's own example (`assets/pico/`): the board boots its packed flash
+    // image, prints on UART0 (Serial1), and the console names the board and
+    // offers a .uf2 upload. The board runs 4 ms of firmware a timestep; the
+    // greeting follows lcd.init()'s second of waiting, some 250 steps.
+    await open('startCircuit=pico-button-lcd.txt');
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="serial-out"]')?.textContent ?? '').includes('ready: press the button\n'),
+      null,
+      { timeout: 30000 },
+    ).catch(() => {});
+    const pico = await page.evaluate(() => ({
+      title: document.querySelector('.console-title')?.textContent ?? '',
+      out: document.querySelector('[data-testid="serial-out"]')?.textContent ?? '',
+      accept: document.querySelector('[data-testid="serial-upload"]')?.getAttribute('accept') ?? '',
+    }));
+    check(
+      'the Pico example boots and prints on its console',
+      pico.title.startsWith('Raspberry Pi Pico') && pico.out.includes('ready: press the button\n'),
+      `${JSON.stringify(pico.title)}: ${JSON.stringify(pico.out.slice(0, 60))}`,
+    );
+    check('the Pico console uploads .uf2 (or .bin)', pico.accept === '.uf2,.bin', pico.accept);
+
     // The panel belongs to the boards in the document, so a circuit without
     // one must not keep the height it was taking.
     await open('startCircuit=555int.txt');

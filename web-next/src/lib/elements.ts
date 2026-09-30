@@ -187,6 +187,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'ArduinoNanoElm', label: 'Add Arduino Nano' },
       { className: 'Esp32c3DevKitElm', label: 'Add ESP32-C3 DevKitM-1' },
       { className: 'Esp32c3SuperMiniElm', label: 'Add ESP32-C3 Super Mini' },
+      { className: 'RaspberryPiPicoElm', label: 'Add Raspberry Pi Pico' },
       { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
       { className: 'Lcd2004I2cElm', label: 'Add LCD 20x4 (I2C)' },
       { className: 'Ssd1306Elm', label: 'Add SSD1306 OLED (I2C)' },
