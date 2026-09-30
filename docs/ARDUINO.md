@@ -434,6 +434,11 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   到 +12V 的电导 f / 1 Ω、到 GND 的电导 (1 − f) / 1 Ω，等效为 f × 电源电压串 1 Ω，电源电流从 +12V 端点流入。悬空的时间算作低（电机电流经下管或二极管续流，
   即慢衰减）。所以 `analogWrite(9, 191)` 给电机的就是 191/255 的电压，不会因为 490 Hz 的 PWM 与 1 ms 的步长对不齐而每步跳动。
   不做 L298 约 2 V 的饱和压降、板载 5 V 稳压、电流检测和过热保护。信息面板显示每个桥"forward/reverse 百分比"、"brake"或"off"。
+- `Uln2003StepperElm`（`elm/uln2003.rs`）：dump type 256，28BYJ-48 减速步进电机连同 ULN2003 驱动板（套件里最常见的那一对）。
+  左列 IN1 / IN2 / IN3 / IN4 / + / -，尺寸 192×128。每个 IN 为高（2 V 以上）就接通一相、点亮板上对应的 A–D 指示灯，每相是跨在电源上的 50 Ω；
+  输入各 10 kΩ 到 GND。四相按 IN1、IN2、IN3、IN4 的顺序相隔四分之一电周期，所以 IN1 对 IN3、IN2 对 IN4 当作双极电机的两个线圈，
+  沿用 `stepper.rs` 的 `field`/`Rotor`：单相一步、相邻两相是中间的半步，输出轴一圈 4096 个半步（2048 整步），和草图里常写的数字一致。
+  电源低于 4 V 不转；输入按引脚跳变记录回放，同一周期的变化一起生效。Arduino 自带 `Stepper(2048, 8, 10, 9, 11)` 的四线时序正好一次一整步。
 
 **Uno 元件（`elm/arduino.rs`）**：dump type **217**、类名 `ArduinoUnoElm`、28 排针
 （0..13 = D0..D13，14 = AREF，15..20 = A0..A5，21 = IOREF，22 = RST，23 = 3V3，24 = 5V，
@@ -678,7 +683,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **256** 起（Java 原版在这一段只用到 216，217–255 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280、252 BH1750、253 PIR、254 双轴摇杆、255 L298N）；分配前先
+新的 dump type 从 **257** 起（Java 原版在这一段只用到 216，217–256 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280、252 BH1750、253 PIR、254 双轴摇杆、255 L298N、256 28BYJ-48 + ULN2003）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -784,6 +789,8 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/src/elm/stepper.rs` | 步进电机与 A4988：`field`/`Rotor`（线圈方向 → 半步位置）、`Translator`（步进表、MS 引脚、最近半步的线圈方向）、`StepperMotorElm`（226）、`A4988Elm`（227） |
 | `crates/circuit-core/tests/stepper.rs` | 步进电机与 A4988 在真实电路里：逻辑输入拨线圈与驱动器、ENABLE/VMOT/RESET、Uno 经 A4988 与直接驱动（排列元件顺序） |
 | `crates/circuit-core/src/elm/motor_driver.rs` | L298N 双 H 桥电机驱动模块：`DutyMeter`（按整个 PWM 周期量占空比）、`L298nElm`（255） |
+| `crates/circuit-core/src/elm/uln2003.rs` | 28BYJ-48 步进电机与 ULN2003 驱动板：`phase_field`（四相 → 场的位置）、`Uln2003StepperElm`（256） |
+| `crates/circuit-core/tests/uln2003.rs` | ULN2003 在真实电路里：每相电流、无电源不转、Uno 用 `Stepper` 库正转四分之一圈再反转半圈（两种元件顺序） |
 | `crates/circuit-core/tests/motor_driver.rs` | L298N 在真实电路里：正转/反转/刹车/关断、电源电流、带直流电机正反转、Uno 用 `analogWrite` 调速（每步读数不跳） |
 | `crates/circuit-core/src/pin_device.rs` | 当场应答：`PinDevice` trait、`Wiring`（按节点建网络、告知器件、沿只有器件的网络传递、算板子读到的电平）、`combine` / `wire_level` |
 | `crates/circuit-core/src/elm/sensors.rs` | 传感器：`Hcsr04` / `Hcsr04Elm`（228）、`Dht22` / `Dht22Elm`（230）、`Ds18b20` / `Ds18b20Elm`（234，含 1-Wire 的 `crc8`） |

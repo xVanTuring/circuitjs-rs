@@ -53,6 +53,7 @@ pub mod shift;
 pub mod sources;
 pub mod stepper;
 pub mod switches;
+pub mod uln2003;
 
 /// Index of an element in [`crate::sim::Simulator::elms`].
 pub type ElmRef = usize;
@@ -254,6 +255,8 @@ pub enum ElmKind {
     Buzzer,
     // an L298N dual H-bridge motor driver module (also original to this port)
     L298n,
+    // a 28BYJ-48 stepper on its ULN2003 board (also original to this port)
+    Uln2003Stepper,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
     Esp32c3SuperMini,
@@ -389,7 +392,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Tm1637 | Max7219 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
         Buzzer => CircuitElm,
-        L298n => CircuitElm,
+        L298n | Uln2003Stepper => CircuitElm,
         // A sensor module drawn whole, like the HC-SR04.
         Hx711 => CircuitElm,
         // A receiver module with its remote drawn beside it.
@@ -561,6 +564,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Max7219,
     ElmKind::Buzzer,
     ElmKind::L298n,
+    ElmKind::Uln2003Stepper,
     ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
     ElmKind::Esp32c3SuperMini,

@@ -144,6 +144,7 @@ const MENU_CLASSES: &[&str] = &[
     "TriacElm",
     "TriodeElm",
     "TriStateElm",
+    "Uln2003StepperElm",
     "TunnelDiodeElm",
     "VaractorElm",
     "VarRailElm",
@@ -186,6 +187,7 @@ const PORT_ONLY: &[&str] = &[
     "Ssd1306Elm",
     "StepperMotorElm",
     "Tm1637Elm",
+    "Uln2003StepperElm",
 ];
 
 /// The menu classes whose Java class (or an ancestor) sets `noDiagonal = true`:

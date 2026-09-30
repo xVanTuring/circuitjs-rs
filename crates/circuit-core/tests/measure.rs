@@ -1006,6 +1006,8 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Buzzer,
     // So does a motor driver, with the drive it puts on each bridge.
     ElmKind::L298n,
+    // A stepper shows its angle, like the bipolar one.
+    ElmKind::Uln2003Stepper,
     // Another logic chip.
     ElmKind::Hc165,
     // The ESP32-C3 board, like the Uno, shows what it runs but measures nothing.

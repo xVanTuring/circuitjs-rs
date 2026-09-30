@@ -1,0 +1,17 @@
+// A 28BYJ-48 on a ULN2003 board, IN1..IN4 on D8..D11, driven by the
+// Arduino Stepper library at 15 rpm: a quarter turn forward, then half a
+// turn back.
+#include <Stepper.h>
+
+Stepper stepper(2048, 8, 10, 9, 11);
+
+void setup() {
+  Serial.begin(115200);
+  stepper.setSpeed(15);
+  stepper.step(512);
+  Serial.println("forward");
+  stepper.step(-1024);
+  Serial.println("back");
+}
+
+void loop() {}
