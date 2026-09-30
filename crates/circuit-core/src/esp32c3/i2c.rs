@@ -318,12 +318,12 @@ impl I2c {
             let read = byte & 1 != 0;
             let ack = self.bus.responds(addr);
             self.addressed = Some((addr, read, ack));
-            self.traffic.push(I2cEvent::Addressed { addr, read, ack });
+            self.record(I2cEvent::Addressed { addr, read, ack });
             return ack;
         }
         match self.addressed {
             Some((_, false, true)) => {
-                self.traffic.push(I2cEvent::Written(byte));
+                self.record(I2cEvent::Written(byte));
                 true
             }
             _ => false,
@@ -336,9 +336,16 @@ impl I2c {
         self.stop();
     }
 
+    /// Log what the controller did on the wire, and let the bus snapshot
+    /// follow it so a register-file slave's pointer moves as it would.
+    fn record(&mut self, ev: I2cEvent) {
+        self.bus.note(&ev);
+        self.traffic.push(ev);
+    }
+
     fn stop(&mut self) {
         if self.busy {
-            self.traffic.push(I2cEvent::Stopped);
+            self.record(I2cEvent::Stopped);
         }
         self.busy = false;
         self.expect_address = false;

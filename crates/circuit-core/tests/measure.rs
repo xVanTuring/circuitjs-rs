@@ -1005,6 +1005,9 @@ const NOT_MEASURING: &[ElmKind] = &[
     // Parts worked by hand report what they are doing, not a reading.
     ElmKind::Keypad,
     ElmKind::RotaryEncoder,
+    // I²C sensors report to the firmware, like the other sensors.
+    ElmKind::Ds3231,
+    ElmKind::Mpu6050,
 ];
 
 /// Every element that measures reports a measurement, under the name the panel

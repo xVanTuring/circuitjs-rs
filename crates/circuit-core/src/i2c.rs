@@ -34,11 +34,24 @@
 //! byte order, transaction boundaries, and an acknowledge that depends on
 //! something really being wired to those two pins.
 //!
-//! Reads are one timestep stale by construction: a slave queues bytes with
-//! [`set_readable`](I2cBus::set_readable) and the master reads them out of
-//! its snapshot. For the devices this was built for that is exact — a
-//! PCF8574 reads back a port that only the master changes — and the module
-//! comment on each slave says so where it is not.
+//! A slave offers its reads one of two ways:
+//!
+//! * a queue ([`set_readable`](I2cBus::set_readable)): the bytes a read
+//!   returns, whatever was written before it. Exact for a device like the
+//!   PCF8574, which reads back a port only the master changes.
+//! * a register file behind an address pointer
+//!   ([`set_registers`](I2cBus::set_registers)), as nearly every sensor and
+//!   clock has: the first byte written after the address sets the pointer,
+//!   later ones land in registers, reads come from the pointer, and each
+//!   byte moves it on. The master tells its snapshot what it does as it
+//!   happens ([`I2cSnapshot::note`]), so "write the register number, then
+//!   read" is answered from the right register inside the same run. The
+//!   slave follows the same rules when it replays the traffic
+//!   ([`RegisterPointer`]), so its own registers end up where the
+//!   snapshot's did.
+//!
+//! Either way the values are the slave's as of the start of the step: a
+//! reading that changes with time changes between steps.
 
 use std::collections::VecDeque;
 
@@ -66,8 +79,105 @@ pub enum I2cEvent {
     Stopped,
 }
 
+/// The address pointer in front of a register file, as a transaction moves
+/// it: set by the first byte written after the address, moved on by every
+/// byte written or read after that, wrapping at the end of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegisterPointer {
+    pub ptr: u8,
+    /// A write transaction has begun and its first byte is still to come.
+    expect_pointer: bool,
+}
+
+impl RegisterPointer {
+    /// Follow one event of traffic addressed to this device, whose file is
+    /// `len` registers long. Returns the (register, value) a written byte
+    /// lands in.
+    pub fn follow(&mut self, ev: &I2cEvent, len: usize) -> Option<(u8, u8)> {
+        let len = len.clamp(1, 256);
+        let step = |p: u8| ((p as usize + 1) % len) as u8;
+        match *ev {
+            I2cEvent::Addressed { read, .. } => {
+                self.expect_pointer = !read;
+                None
+            }
+            I2cEvent::Written(b) => {
+                if std::mem::take(&mut self.expect_pointer) {
+                    self.ptr = ((b as usize) % len) as u8;
+                    None
+                } else {
+                    let at = self.ptr;
+                    self.ptr = step(at);
+                    Some((at, b))
+                }
+            }
+            I2cEvent::Read { .. } => {
+                self.ptr = step(self.ptr);
+                None
+            }
+            I2cEvent::Stopped => {
+                self.expect_pointer = false;
+                None
+            }
+        }
+    }
+}
+
+/// A slave that answers reads from its own logic, not from a queue: a
+/// device model the snapshot holds a copy of and drives as the master works,
+/// so a write that changes what a later read returns (a register pointer, a
+/// range, waking up) is answered within the same run. The element replays
+/// the same traffic on its own model afterwards ([`I2cBus::take_inbox`]),
+/// which leaves the two in the same state.
+pub trait I2cTarget: std::fmt::Debug {
+    /// Follow one event of traffic addressed to this device. For a
+    /// [`I2cEvent::Read`] that means moving on past the byte read.
+    fn event(&mut self, ev: &I2cEvent);
+    /// The byte a master clocks in next, moving on past it.
+    fn read(&mut self) -> u8;
+    fn box_clone(&self) -> Box<dyn I2cTarget>;
+}
+
+impl Clone for Box<dyn I2cTarget> {
+    fn clone(&self) -> Self {
+        self.box_clone()
+    }
+}
+
+/// The plain register file behind a pointer, as a target.
+#[derive(Clone, Debug)]
+pub struct RegisterFile {
+    pub mem: Vec<u8>,
+    pub pointer: RegisterPointer,
+}
+
+impl I2cTarget for RegisterFile {
+    fn event(&mut self, ev: &I2cEvent) {
+        if let Some((at, v)) = self.pointer.follow(ev, self.mem.len()) {
+            if let Some(slot) = self.mem.get_mut(at as usize) {
+                *slot = v;
+            }
+        }
+    }
+
+    fn read(&mut self) -> u8 {
+        let byte = self
+            .mem
+            .get(self.pointer.ptr as usize)
+            .copied()
+            .unwrap_or(RELEASED);
+        self.event(&I2cEvent::Read { byte, ack: true });
+        byte
+    }
+
+    fn box_clone(&self) -> Box<dyn I2cTarget> {
+        Box::new(self.clone())
+    }
+}
+
 /// What a master can see of the bus for the span of one timestep: which
-/// addresses answer, and what each of them has queued up to be read.
+/// addresses answer, and what each of them has to be read — a queue, or a
+/// copy of the device's model.
 ///
 /// The master works from this copy rather than from the slaves themselves,
 /// which is what keeps [`crate::avr::Avr`] free of the solver: the core never
@@ -78,9 +188,52 @@ pub struct I2cSnapshot {
     present: u128,
     /// Bytes each slave has queued, in address order.
     readable: Vec<(u8, VecDeque<u8>)>,
+    /// Slaves with a model, which take precedence over a queue.
+    targets: Vec<(u8, Box<dyn I2cTarget>)>,
+    /// The address of the transaction under way, while one is — carried in
+    /// from the last step when a transaction spans the boundary.
+    current: Option<u8>,
 }
 
 impl I2cSnapshot {
+    /// Put a slave with a model into the snapshot.
+    pub fn add_target(&mut self, addr: u8, target: Box<dyn I2cTarget>) {
+        let addr = addr & 0x7F;
+        self.present |= 1u128 << addr;
+        self.targets.retain(|(a, _)| *a != addr);
+        self.targets.push((addr, target));
+    }
+
+    /// Put a plain register file into the snapshot: its registers and where
+    /// its pointer stands.
+    pub fn add_registers(&mut self, addr: u8, mem: &[u8], pointer: RegisterPointer) {
+        let file = RegisterFile {
+            mem: mem.to_vec(),
+            pointer,
+        };
+        self.add_target(addr, Box::new(file));
+    }
+
+    /// Tell the snapshot what the master just did — every address, byte
+    /// written and STOP, as it happens — so a slave's model moves with it.
+    /// Reads move it through [`I2cSnapshot::take_readable`].
+    pub fn note(&mut self, ev: &I2cEvent) {
+        if let I2cEvent::Addressed { addr, ack, .. } = *ev {
+            self.current = ack.then_some(addr & 0x7F);
+        }
+        let Some(addr) = self.current else {
+            return;
+        };
+        if matches!(ev, I2cEvent::Read { .. }) {
+            return;
+        }
+        if let Some((_, t)) = self.targets.iter_mut().find(|(a, _)| *a == addr) {
+            t.event(ev);
+        }
+        if matches!(ev, I2cEvent::Stopped) {
+            self.current = None;
+        }
+    }
     /// Put a slave into the snapshot with the bytes it has ready.
     pub fn add(&mut self, addr: u8, readable: impl IntoIterator<Item = u8>) {
         let addr = addr & 0x7F;
@@ -108,6 +261,9 @@ impl I2cSnapshot {
     /// since in both cases nobody is pulling SDA down.
     pub fn take_readable(&mut self, addr: u8) -> u8 {
         let addr = addr & 0x7F;
+        if let Some((_, t)) = self.targets.iter_mut().find(|(a, _)| *a == addr) {
+            return t.read();
+        }
         match self.readable.iter_mut().find(|(a, _)| *a == addr) {
             Some((_, q)) => q.pop_front().unwrap_or(RELEASED),
             None => RELEASED,
@@ -135,6 +291,8 @@ struct I2cSlave {
     inbox: Vec<I2cEvent>,
     /// What it has ready for a master to read.
     readable: VecDeque<u8>,
+    /// Or a copy of its model, for a slave that has one.
+    target: Option<Box<dyn I2cTarget>>,
     /// Attached again this timestep. An element that has been deleted stops
     /// refreshing this and drops off the bus.
     live: bool,
@@ -204,6 +362,7 @@ impl I2cBus {
                     addr,
                     inbox: Vec::new(),
                     readable: VecDeque::new(),
+                    target: None,
                     live: false,
                 });
                 self.slaves.len() - 1
@@ -232,6 +391,24 @@ impl I2cBus {
         }
     }
 
+    /// Answer reads from a copy of the slave's model instead of a queue
+    /// ([`I2cTarget`]), as it stands after the slave replayed its traffic.
+    pub fn set_target(&mut self, seat: I2cSeat, target: Box<dyn I2cTarget>) {
+        if let Some(s) = self.seat_mut(seat) {
+            s.target = Some(target);
+        }
+    }
+
+    /// Answer reads from a plain register file: the registers as they stand
+    /// and the slave's pointer ([`RegisterPointer`]).
+    pub fn set_registers(&mut self, seat: I2cSeat, mem: &[u8], pointer: RegisterPointer) {
+        let file = RegisterFile {
+            mem: mem.to_vec(),
+            pointer,
+        };
+        self.set_target(seat, Box::new(file));
+    }
+
     /// What a master wired to `sda`/`scl` can see of the bus right now.
     pub fn snapshot(&self, sda: NodeRef, scl: NodeRef) -> I2cSnapshot {
         let mut snap = I2cSnapshot::default();
@@ -240,9 +417,19 @@ impl I2cBus {
         }
         for s in &self.slaves {
             if s.sda == sda && s.scl == scl {
-                snap.add(s.addr, s.readable.iter().copied());
+                match &s.target {
+                    Some(t) => snap.add_target(s.addr, t.clone()),
+                    None => snap.add(s.addr, s.readable.iter().copied()),
+                }
             }
         }
+        // A transaction the last step left open goes on to the same slave.
+        snap.current = self
+            .addressed
+            .iter()
+            .find(|(a, b, _)| *a == sda && *b == scl)
+            .and_then(|(_, _, id)| self.slaves.iter().find(|s| s.id == *id))
+            .map(|s| s.addr);
         snap
     }
 
@@ -618,5 +805,111 @@ mod tests {
         let again = bus.attach(SDA, SCL, ADDR).unwrap();
         assert_eq!(first, again);
         assert_eq!(bus.slaves.len(), 1);
+    }
+
+    fn addressed(addr: u8, read: bool) -> I2cEvent {
+        I2cEvent::Addressed {
+            addr,
+            read,
+            ack: true,
+        }
+    }
+
+    #[test]
+    fn a_register_read_after_a_pointer_write_is_answered_in_the_same_run() {
+        // The usual register read: write the register number, then a
+        // repeated START and read from it, auto-incrementing. All inside one
+        // run of the master, so the snapshot has to follow the pointer.
+        let mut bus = I2cBus::default();
+        bus.begin_step();
+        let seat = bus.attach(SDA, SCL, 0x68).unwrap();
+        bus.set_registers(seat, &[10, 11, 12, 13], RegisterPointer::default());
+        let mut snap = bus.snapshot(SDA, SCL);
+        assert!(snap.responds(0x68));
+        snap.note(&addressed(0x68, false));
+        snap.note(&I2cEvent::Written(2));
+        snap.note(&addressed(0x68, true));
+        assert_eq!(snap.take_readable(0x68), 12);
+        assert_eq!(snap.take_readable(0x68), 13);
+        // Past the end the pointer wraps to the first register.
+        assert_eq!(snap.take_readable(0x68), 10);
+    }
+
+    #[test]
+    fn bytes_written_after_the_pointer_land_in_the_snapshots_registers() {
+        let mut bus = I2cBus::default();
+        bus.begin_step();
+        let seat = bus.attach(SDA, SCL, 0x68).unwrap();
+        bus.set_registers(seat, &[0; 4], RegisterPointer::default());
+        let mut snap = bus.snapshot(SDA, SCL);
+        snap.note(&addressed(0x68, false));
+        snap.note(&I2cEvent::Written(1));
+        snap.note(&I2cEvent::Written(0xAB));
+        snap.note(&I2cEvent::Written(0xCD));
+        snap.note(&I2cEvent::Stopped);
+        snap.note(&addressed(0x68, false));
+        snap.note(&I2cEvent::Written(1));
+        snap.note(&addressed(0x68, true));
+        assert_eq!(snap.take_readable(0x68), 0xAB);
+        assert_eq!(snap.take_readable(0x68), 0xCD);
+    }
+
+    #[test]
+    fn a_register_pointer_follows_the_same_rules_on_the_slave_side() {
+        let mut p = RegisterPointer::default();
+        let len = 4;
+        assert_eq!(p.follow(&addressed(0x68, false), len), None);
+        assert_eq!(p.follow(&I2cEvent::Written(3), len), None, "the pointer");
+        assert_eq!(p.follow(&I2cEvent::Written(7), len), Some((3, 7)));
+        assert_eq!(p.ptr, 0, "wrapped");
+        assert_eq!(p.follow(&I2cEvent::Stopped, len), None);
+        assert_eq!(p.follow(&addressed(0x68, true), len), None);
+        p.follow(&I2cEvent::Read { byte: 0, ack: true }, len);
+        assert_eq!(p.ptr, 1, "a read moves the pointer on");
+    }
+
+    #[test]
+    fn a_transaction_that_spans_two_steps_goes_on_to_the_same_slave() {
+        // The address goes out at the end of one step; the register number
+        // and the read come in the next. The slave replays the first step's
+        // traffic on its own model before the second snapshot is taken.
+        let mut bus = I2cBus::default();
+        let mut model = RegisterFile {
+            mem: vec![10, 11, 12, 13],
+            pointer: RegisterPointer::default(),
+        };
+        bus.begin_step();
+        let seat = bus.attach(SDA, SCL, 0x68).unwrap();
+        bus.set_target(seat, Box::new(model.clone()));
+        let mut snap = bus.snapshot(SDA, SCL);
+        let first = [addressed(0x68, false)];
+        for ev in &first {
+            snap.note(ev);
+        }
+        bus.deliver(SDA, SCL, &first);
+
+        bus.begin_step();
+        let seat = bus.attach(SDA, SCL, 0x68).unwrap();
+        for ev in bus.take_inbox(seat) {
+            model.event(&ev);
+        }
+        bus.set_target(seat, Box::new(model.clone()));
+        let mut snap = bus.snapshot(SDA, SCL);
+        snap.note(&I2cEvent::Written(3));
+        snap.note(&addressed(0x68, true));
+        assert_eq!(snap.take_readable(0x68), 13);
+    }
+
+    #[test]
+    fn a_queue_slave_is_unchanged_by_the_register_mode() {
+        let mut bus = I2cBus::default();
+        bus.begin_step();
+        let seat = bus.attach(SDA, SCL, ADDR).unwrap();
+        bus.set_readable(seat, [0x5A]);
+        let mut snap = bus.snapshot(SDA, SCL);
+        snap.note(&addressed(ADDR, false));
+        snap.note(&I2cEvent::Written(1));
+        assert_eq!(snap.take_readable(ADDR), 0x5A);
+        assert_eq!(snap.take_readable(ADDR), RELEASED);
     }
 }

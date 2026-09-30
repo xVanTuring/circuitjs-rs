@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Register-file I²C devices read and written by sketches on the Uno.
+//!
+//! The fixtures are the `.ino.txt` sketches next to them, compiled by
+//! arduino-cli (`arduino:avr:uno` 1.8.8, avr-gcc 7.3.0-atmel3.6.1-arduino7).
+//! Both drive the device with plain `Wire` calls: write the register
+//! number, then read on from it — the exchange a queued read could not
+//! answer, since the read comes in the same run as the write that says what
+//! to read.
+
+mod harness;
+
+use circuit_core::avr;
+use circuit_core::elm::ElmKind;
+use harness::*;
+
+/// 1 ms timesteps, so a second of firmware is a thousand steps and the
+/// clock's second is the simulation's.
+const OPTIONS: &str = "$ 1 0.001 10.20027730826997 50 5 50 0.00000000005";
+
+fn uno(hex: &str) -> String {
+    let img = avr::parse_hex(hex).expect("the fixture parses");
+    format!(
+        "217 0 0 176 240 0 16000 {} {}",
+        img.start,
+        avr::b64_encode(&img.bytes)
+    )
+}
+
+/// A module at (400, 64) — GND, VCC, SDA, SCL (and AD0) down its left edge —
+/// with SDA and SCL wired straight across from A4 (176, 96) and A5
+/// (176, 112), a 5 V rail on VCC and ground on GND.
+fn with_module(hex: &str, module: &str) -> String {
+    join(&[
+        uno(hex),
+        module.to_string(),
+        wire((176, 96), (400, 96)),
+        wire((176, 112), (400, 112)),
+        "R 400 80 360 80 0 0 40 5 0 0 0.5".to_string(),
+        gnd((400, 64)),
+    ])
+}
+
+fn printed(c: &mut Circuit, steps: u32) -> String {
+    let b = c.elm(ElmKind::ArduinoUno);
+    let mut text = String::new();
+    for _ in 0..steps {
+        c.run(1);
+        let out = c.sim.elms[b].take_serial().expect("a console");
+        text.push_str(&String::from_utf8(out).unwrap());
+    }
+    text
+}
+
+const DS3231_HEX: &str = include_str!("fixtures/ds3231_uno.hex");
+
+#[test]
+fn a_sketch_reads_sets_and_keeps_reading_the_ds3231() {
+    // The module starts at 2026-10-01 08:30:15 and 23.75 °C.
+    let start = 1_790_843_415.0; // 2026-10-01 08:30:15 UTC
+    let module = format!("246 400 64 528 112 0 {start} 23.75");
+    let mut c = Circuit::with_options(OPTIONS, &with_module(DS3231_HEX, &module));
+    assert!(c.sim.bad_connection_list.is_empty());
+    // setup() and three seconds of loop().
+    let text = printed(&mut c, 3500);
+    c.assert_clean();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "2026-10-01 08:30:15",
+            "2030-02-28 23:59:58",
+            "T=23.75",
+            "2030-02-28 23:59:59",
+            "2030-03-01 00:00:00",
+            "2030-03-01 00:00:01",
+        ],
+        "{text:?}"
+    );
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Ds3231)].get_info(&mut info);
+    assert!(info[1].starts_with("2030-03-01 00:00:0"), "{}", info[1]);
+}
+
+#[test]
+fn a_ds3231_with_sda_unwired_answers_nothing() {
+    // Nothing acknowledges and Wire has no bytes to hand over; the sketch
+    // decodes the 0xFF that `read()` then gives through its BCD masks:
+    // seconds 0x7F → 85, minutes 0xFF → 165, hours 0x3F → 45, month
+    // 0x1F → 25.
+    let module = "246 400 64 528 112 0 0 25";
+    let body = with_module(DS3231_HEX, module).replace("w 176 96 400 96 0\n", "");
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 50);
+    assert!(text.starts_with("20165-25-165 45:165:85\r\n"), "{text:?}");
+}
+
+const MPU6050_HEX: &str = include_str!("fixtures/mpu6050_uno.hex");
+
+#[test]
+fn a_sketch_wakes_the_mpu6050_and_reads_its_scaled_values() {
+    // 0.5, −1 and 1 g; 250, 0 and −125 °/s; 36.53 °C, which is zero counts.
+    // At ±2 g a g is 16384 counts and at ±250 °/s a degree a second is 131;
+    // at ±8 g a g is 4096.
+    let module = "247 400 64 536 128 0 0.5 -1 1 250 0 -125 36.53";
+    let mut c = Circuit::with_options(OPTIONS, &with_module(MPU6050_HEX, module));
+    assert!(c.sim.bad_connection_list.is_empty());
+    let text = printed(&mut c, 100);
+    c.assert_clean();
+    assert_eq!(
+        text.lines().collect::<Vec<_>>(),
+        [
+            "who 68",
+            "8192 -16384 16384 0 32750 0 -16375",
+            "2048 -4096 4096",
+        ],
+        "{text:?}"
+    );
+}
+
+#[test]
+fn ad0_high_moves_the_mpu6050_to_0x69() {
+    // AD0 tied to the 5 V rail: the sketch, which talks to 0x68, reads the
+    // released bus.
+    let module = "247 400 64 536 128 0 0 0 1 0 0 0 25";
+    let body = join(&[
+        with_module(MPU6050_HEX, module),
+        wire((400, 128), (360, 128)),
+        "R 360 128 320 128 0 0 40 5 0 0 0.5".to_string(),
+    ]);
+    let mut c = Circuit::with_options(OPTIONS, &body);
+    let text = printed(&mut c, 100);
+    assert!(text.starts_with("who FF"), "{text:?}");
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(ElmKind::Mpu6050)].get_info(&mut info);
+    assert_eq!(info[0], "MPU-6050 at 0x69");
+}

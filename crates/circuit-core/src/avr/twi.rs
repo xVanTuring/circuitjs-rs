@@ -234,6 +234,13 @@ impl Avr {
         std::mem::take(&mut self.twi_traffic)
     }
 
+    /// Log what the TWI did on the wire, and let the bus snapshot follow it
+    /// so a register-file slave's pointer moves as it would on the wire.
+    fn twi_record(&mut self, ev: I2cEvent) {
+        self.twi_bus.note(&ev);
+        self.twi_traffic.push(ev);
+    }
+
     /// Finish a TWI operation whose SCL periods have elapsed: report the
     /// status code the operation ended with, and raise `TWINT` to say the bus
     /// is ready for the next command.
@@ -269,7 +276,7 @@ impl Avr {
                 self.twi.address_next = false;
                 self.twi.read_next = false;
                 if self.twi.addressed {
-                    self.twi_traffic.push(I2cEvent::Stopped);
+                    self.twi_record(I2cEvent::Stopped);
                 }
                 self.twi.addressed = false;
                 self.data[TWCR] &= !TWSTO;
@@ -292,8 +299,7 @@ impl Avr {
                     self.twi.read_next = read;
                     self.twi.addr = addr;
                     self.twi.addressed = ack;
-                    self.twi_traffic
-                        .push(I2cEvent::Addressed { addr, read, ack });
+                    self.twi_record(I2cEvent::Addressed { addr, read, ack });
                     match (read, ack) {
                         (false, true) => TW_MT_SLA_ACK,
                         (false, false) => TW_MT_SLA_NACK,
@@ -304,7 +310,7 @@ impl Avr {
                     // A slave that answered its address takes the bytes that
                     // follow; none of the devices modelled here can refuse
                     // one mid-transfer.
-                    self.twi_traffic.push(I2cEvent::Written(self.data[TWDR]));
+                    self.twi_record(I2cEvent::Written(self.data[TWDR]));
                     TW_MT_DATA_ACK
                 } else {
                     TW_MT_DATA_NACK

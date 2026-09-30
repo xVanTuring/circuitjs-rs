@@ -252,6 +252,8 @@ const BY_CLASS: Record<string, string> = {
   Dht22Elm: 'thermistor',
   KeypadElm: 'chip',
   RotaryEncoderElm: 'pot',
+  Ds3231Elm: 'chip',
+  Mpu6050Elm: 'chip',
   AmmeterElm: 'meter',
   ProbeElm: 'probe',
   TestPointElm: 'test-point',

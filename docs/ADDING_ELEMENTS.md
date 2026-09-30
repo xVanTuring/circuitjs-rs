@@ -39,9 +39,10 @@
 | `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
 | `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`，在画布上按 `Elm::press_at` 操作） |
+| `elm/i2c_sensors.rs` | 寄存器型 I²C 器件：DS3231 实时时钟、MPU-6050（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |
 
 `elm/shift.rs` 里还有 74HC165（同样实现 `PinDevice`）：同一族的两种芯片听板子的方式不同，一个读跳变记录，一个当场应答。
 
 ### 族分发契约（重要）
 
-`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。
+`registry::create_ce` 按 `analog → digital → arduino → esp32c3 → display → leds → shift → servo → stepper → sensors → neopixel → inputs → i2c_sensors → magnetics → discrete → 基础 match` 的顺序调用各族。**族模块只有在确认类型码属于自己之后才能从 `toks` 里取 token**；不属于自己就返回 `None` 且不能消费任何 token，否则后面所有行的解析都会错位。

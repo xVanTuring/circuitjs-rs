@@ -1,0 +1,47 @@
+// An MPU-6050 on A4/A5 read with Wire, register by register as the
+// register map describes: WHO_AM_I, then wake it (PWR_MGMT_1 = 0), then
+// the fourteen bytes from ACCEL_XOUT_H (accelerometer x, y, z, temperature,
+// gyroscope x, y, z, each big-endian); then the accelerometer again at
+// +-8 g (ACCEL_CONFIG = 0x10). Every value is printed as a signed count.
+#include <Wire.h>
+
+const byte MPU = 0x68;
+
+void writeReg(byte reg, byte v) {
+  Wire.beginTransmission(MPU);
+  Wire.write(reg);
+  Wire.write(v);
+  Wire.endTransmission();
+}
+
+void readFrom(byte reg, byte n) {
+  Wire.beginTransmission(MPU);
+  Wire.write(reg);
+  Wire.endTransmission(false);
+  Wire.requestFrom(MPU, n);
+}
+
+void printWords(byte n) {
+  for (byte i = 0; i < n; i++) {
+    int16_t v = Wire.read() << 8;
+    v |= Wire.read();
+    Serial.print(v);
+    Serial.print(i + 1 < n ? ' ' : '\n');
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  readFrom(0x75, 1);
+  Serial.print("who ");
+  Serial.println(Wire.read(), HEX);
+  writeReg(0x6B, 0);
+  readFrom(0x3B, 14);
+  printWords(7);
+  writeReg(0x1C, 0x10);
+  readFrom(0x3B, 6);
+  printWords(3);
+}
+
+void loop() {}

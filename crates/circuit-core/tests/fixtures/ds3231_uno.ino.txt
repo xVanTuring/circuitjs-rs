@@ -1,0 +1,66 @@
+// A DS3231 on A4/A5, driven with Wire the way the datasheet describes it:
+// write the register number, then read on from there. setup() prints the
+// time the clock had, sets it to 2030-02-28 23:59:58 and prints it again,
+// with the chip temperature; loop() prints the time every second.
+#include <Wire.h>
+
+const byte RTC = 0x68;
+
+byte bcd2dec(byte b) { return (b >> 4) * 10 + (b & 0x0F); }
+
+void two(byte v) {
+  if (v < 10) Serial.print('0');
+  Serial.print(v);
+}
+
+void printTime() {
+  Wire.beginTransmission(RTC);
+  Wire.write(0);
+  Wire.endTransmission();
+  Wire.requestFrom(RTC, (byte)7);
+  byte s = bcd2dec(Wire.read() & 0x7F);
+  byte m = bcd2dec(Wire.read());
+  byte h = bcd2dec(Wire.read() & 0x3F);
+  Wire.read();  // day of the week
+  byte d = bcd2dec(Wire.read());
+  byte mo = bcd2dec(Wire.read() & 0x1F);
+  byte y = bcd2dec(Wire.read());
+  Serial.print("20");
+  two(y);
+  Serial.print('-');
+  two(mo);
+  Serial.print('-');
+  two(d);
+  Serial.print(' ');
+  two(h);
+  Serial.print(':');
+  two(m);
+  Serial.print(':');
+  two(s);
+  Serial.println();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  printTime();
+  Wire.beginTransmission(RTC);
+  Wire.write(0);
+  const byte t[] = {0x58, 0x59, 0x23, 0x05, 0x28, 0x02, 0x30};
+  Wire.write(t, 7);
+  Wire.endTransmission();
+  printTime();
+  Wire.beginTransmission(RTC);
+  Wire.write(0x11);
+  Wire.endTransmission();
+  Wire.requestFrom(RTC, (byte)2);
+  int8_t whole = Wire.read();
+  byte quarter = Wire.read() >> 6;
+  Serial.print("T=");
+  Serial.println(whole + quarter * 0.25);
+}
+
+void loop() {
+  delay(1000);
+  printTime();
+}

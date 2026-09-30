@@ -30,6 +30,7 @@ pub mod digital;
 pub mod discrete;
 pub mod display;
 pub mod esp32c3;
+pub mod i2c_sensors;
 pub mod inputs;
 pub mod leds;
 pub mod logic;
@@ -245,6 +246,9 @@ pub enum ElmKind {
     // parts worked by hand on the canvas
     Keypad,
     RotaryEncoder,
+    // I²C devices with a register file
+    Ds3231,
+    Mpu6050,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -353,7 +357,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         RgbLed | LedBarGraph => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip | Keypad
-        | RotaryEncoder => CircuitElm,
+        | RotaryEncoder | Ds3231 | Mpu6050 => CircuitElm,
     })
 }
 
@@ -518,6 +522,8 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ws2812Strip,
     ElmKind::Keypad,
     ElmKind::RotaryEncoder,
+    ElmKind::Ds3231,
+    ElmKind::Mpu6050,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

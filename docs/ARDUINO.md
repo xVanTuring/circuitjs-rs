@@ -174,7 +174,24 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
 主设备在 `step_finished` 取快照（`snapshot`，ACK 只看这个），跑完把事件流交回 `deliver` 路由给
 被寻址的从设备；"当前在和谁通信"记在总线上，跨 `deliver` 调用保持（一个事务会跨很多个时间步）。
 `sim.rs` 每步开头调 `begin_step`，没有再登记的从设备（元件被删了）随即掉线。
-接线仍然决定一切；放弃的是电气层（无电容/拉伸/仲裁/位时序），读方向天然晚一个时间步。
+接线仍然决定一切；放弃的是电气层（无电容/拉伸/仲裁/位时序）。
+读有两种：排队（`set_readable`，PCF8574 这类无寄存器器件）和器件模型（`set_target`，实现 `I2cTarget`）。
+主设备每产生一个事件都告诉快照（`I2cSnapshot::note`），快照驱动模型的副本，所以"写寄存器号再读"、
+"唤醒或改量程再读"在同一次运行里就正确；跨时间步的事务由总线记下的"正在和谁通信"接上。
+寄存器指针的通用规则在 `RegisterPointer`（写地址后第一个字节是指针，之后每读写一个字节指针加一，到末尾回绕），
+`RegisterFile` 是只有寄存器的最简模型。新主设备（例如 RP2040 的 I²C）也要在记录每个事件时调用 `note`。
+
+**寄存器型 I²C 器件（`elm/i2c_sensors.rs`）**：
+- `Ds3231Elm`：dump type 246，GND / VCC / SDA / SCL 四个端点，地址 0x68。时间 = 编辑框里设的起始时间 + 仿真时间，
+  0x00..0x06 按 BCD（24 小时制；写入 12 小时制时按 24 小时读回），星期按日期算（周日为 1），世纪位在月寄存器最高位；
+  写时间寄存器即改时钟，写秒会让秒从头计（数据手册："倒计数链复位"）。0x11/0x12 是温度（编辑框里可改，1/4 °C 分辨率）；
+  控制与状态寄存器可读写，闹钟寄存器只存不用，不输出方波与中断。
+- `Mpu6050Elm`：dump type 247，GND / VCC / SDA / SCL / AD0 五个端点，AD0 低为 0x68、高为 0x69（按本步解出的电压定，
+  第一步就生效）。上电睡眠（`PWR_MGMT_1` = 0x40），`WHO_AM_I` = 0x68；醒来后 0x3B 起的 14 个字节是加速度、温度、角速度
+  （大端，按 `ACCEL_CONFIG`/`GYRO_CONFIG` 的量程换算，温度 = (T − 36.53) × 340），数值来自编辑框；`DEVICE_RESET` 恢复默认。
+  不做 DMP、FIFO、中断、自检与采样率。
+- 固件测试（`tests/i2c_sensors.rs`，手写 `Wire` 读写，未装 RTClib/MPU6050 库）：读出起始时间、写入 2030-02-28 23:59:58
+  后逐秒读到跨月、温度；唤醒 MPU-6050 读 14 字节、改 ±8 g 再读；AD0 接高后 0x68 无应答；SDA 没接时读到 0xFF。
 
 **显示元件（`elm/display.rs`）**：
 - `Hd44780`：80 字节 DDRAM 在 0x40 分行、CGRAM 八个自定义字、四位接口与切换序列、entry mode、
@@ -359,7 +376,8 @@ SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度�
 7. **SPI 移位寄存器回环**（MOSI 短接到 MISO）：模型没有从设备，也不编一个。`SPI.transfer(x)` 返回 `x`；
    `SS` 拉低清 `MSTR`、从模式不建模。
 8. **I²C 是事务级，不是 SDA/SCL 波形**（见 §1 的 I²C 总线段）：空总线时 `endTransmission()` 返回 2；
-   `TWAR`/`TWAMR` 只存不用；`TWWC` 恒 0；仲裁丢失/总线错误不可达；读方向天然晚一个时间步。
+   `TWAR`/`TWAMR` 只存不用；`TWWC` 恒 0；仲裁丢失/总线错误不可达；读到的数值是从设备本步开始时的状态
+   （寄存器型器件在同一次运行里跟着写入走，见 §1）。
    STOP 后不置 `TWINT`（数据手册：`TWSTO` 的注释）。
 9. **HD44780 不建模忙标志**（两个 LCD 库都靠 `delay` 而非轮询 BF），指令立即生效；
    A00 字库是照手册字符表重画的 5×8 点阵，片假名与欧洲字母段不建模。
@@ -511,7 +529,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
-新的 dump type 从 **246** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234–239 留给 `parts` 分支的常用元件，240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano）；分配前先
+新的 dump type 从 **248** 起（Java 原版在这一段只用到 216，217–233 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234–239 留给 `parts` 分支的常用元件，240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
