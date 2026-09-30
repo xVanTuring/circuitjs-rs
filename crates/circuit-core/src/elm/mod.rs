@@ -31,6 +31,7 @@ pub mod digital;
 pub mod discrete;
 pub mod display;
 pub mod esp32c3;
+pub mod hx711;
 pub mod i2c_sensors;
 pub mod inputs;
 pub mod ledmodules;
@@ -262,6 +263,8 @@ pub enum ElmKind {
     // I²C devices with a register file
     Ds3231,
     Mpu6050,
+    // the second batch of parts (also original to this port)
+    Hx711,
 }
 
 /// The immediate superclass of a kind, transcribed from the Java sources.
@@ -377,6 +380,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Tm1637 | Max7219 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
         Buzzer => CircuitElm,
+        // A sensor module drawn whole, like the HC-SR04.
+        Hx711 => CircuitElm,
     })
 }
 
@@ -549,6 +554,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::RotaryEncoder,
     ElmKind::Ds3231,
     ElmKind::Mpu6050,
+    ElmKind::Hx711,
 ];
 
 /// Map a "base-name alias" kind onto the concrete kind that denotes the same

@@ -73,7 +73,7 @@ wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
 
 | | |
 |---|---|
-| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`) and an MPU-6050 accelerometer and gyroscope (`247`) |
+| Dump types | **all of them** — 96 types, 100 % of element lines in the corpus recognised, plus original elements with no Java counterpart: an Arduino Uno (`217`), I²C character LCDs in 16×2 (`218`) and 20×4 (`219`), an RGB LED (`220`), a 10-segment LED bar graph (`221`), a 74HC595 shift register (`222`), a servo (`223`), parallel-wired character LCDs in 16×2 (`224`) and 20×4 (`225`), a bipolar stepper motor (`226`), an A4988 stepper driver (`227`), an HC-SR04 ultrasonic sensor (`228`), a 74HC165 shift register (`229`), a DHT22 temperature and humidity sensor (`230`), an ESP32-C3-DevKitM-1 (`231`), a WS2812 LED strip (`232`), an ESP32-C3 Super Mini (`233`), a DS18B20 1-Wire temperature sensor (`234`), an SSD1306 I²C OLED module (`235`), a TM1637 4-digit display module (`236`), a MAX7219 8×8 LED matrix module (`237`), a passive or active buzzer (`238`), a multiplexed 4-digit seven-segment display (`239`), a 4×4 keypad (`243`), a rotary encoder (`244`), an Arduino Nano (`245`), a DS3231 real-time clock (`246`), an MPU-6050 accelerometer and gyroscope (`247`) and an HX711 load-cell amplifier with its load cell (`248`) |
 | Example circuits | 329/330 analyse and run clean (the 330th, `blank.txt`, has no elements); 0 stop messages, 0 panics |
 | Rendering | every bundled circuit renders without panicking |
 | Tests | 1127 in `circuit-core` (unit + integration: physics with hand-derived expectations, invariants, per-element round-trips, an AVR core cross-checked against avr-gcc's own encodings, a RISC-V core, and end-to-end Arduino and ESP32-C3 firmware tests) and 74 in `circuit-wasm` |
@@ -327,6 +327,13 @@ only listens, like the 74HC595: it replays the board's traces of DIN, CS and
 CLK into its 16-bit shift register, latches on LOAD, and traces DOUT for the
 next module, so LedControl drives a chain of them; digit registers, Code B
 decode, intensity, scan limit, shutdown and display test are modelled.
+An **HX711 load-cell amplifier** (`elm/hx711.rs`, `248`) comes with its load
+cell, whose weight, counts a gram and zero offset are set in its edit
+dialog. It pulls DOUT low when a conversion is ready (ten a second, the first
+400 ms after power-up), shifts the 24 bits out MSB first on PD_SCK's rising
+edges inside the run, takes one to three more pulses as the next gain (A128,
+B32, A64), and powers down when PD_SCK stays high over 60 µs. A copy of the
+bogde HX711 library's read reads it on the Uno and the ESP32-C3.
 
 A **WS2812 LED strip** (`elm/neopixel.rs`, `232`, 1–64 LEDs) decodes the
 board's pin trace on its data line: a high of 0.6 µs or more is a one, each
