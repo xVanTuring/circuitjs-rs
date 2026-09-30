@@ -241,6 +241,8 @@ pub enum ElmKind {
     // LED display modules with a driver chip (also original to this port)
     Tm1637,
     Max7219,
+    // a multiplexed 4-digit seven-segment display (LEDs in one package)
+    SevenSeg4,
     // the ESP32-C3 development board (also original to this port)
     Esp32c3DevKit,
 }
@@ -348,7 +350,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Esp32c3DevKit => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
         // chip's logic pins.
-        RgbLed | LedBarGraph => CircuitElm,
+        RgbLed | LedBarGraph | SevenSeg4 => CircuitElm,
         // The 74HC595 has a chip's shape but none of `ChipElm`'s machinery.
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ds18b20 => CircuitElm,
         // Display modules drawn as a whole, not as a chip's pin array.
@@ -515,6 +517,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ssd1306,
     ElmKind::Tm1637,
     ElmKind::Max7219,
+    ElmKind::SevenSeg4,
     ElmKind::Esp32c3DevKit,
 ];
 

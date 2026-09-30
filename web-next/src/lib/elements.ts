@@ -194,6 +194,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'LedBarGraphElm', label: 'Add LED Bar Graph' },
       { className: 'Tm1637Elm', label: 'Add TM1637 4-Digit Display' },
       { className: 'Max7219Elm', label: 'Add MAX7219 8x8 LED Matrix' },
+      { className: 'SevenSeg4Elm', label: 'Add 4-Digit 7-Segment Display' },
       { className: 'Hc595Elm', label: 'Add 74HC595 Shift Register' },
       { className: 'Hc165Elm', label: 'Add 74HC165 Shift Register' },
       { className: 'ServoElm', label: 'Add Servo' },

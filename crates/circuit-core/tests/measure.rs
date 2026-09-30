@@ -985,6 +985,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     // LED packages light up like `LEDElm`, which does not measure either.
     ElmKind::RgbLed,
     ElmKind::LedBarGraph,
+    ElmKind::SevenSeg4,
     // A logic chip: it drives outputs, it does not measure them.
     ElmKind::Hc595,
     // A servo shows its angle; it is an actuator, not a meter.

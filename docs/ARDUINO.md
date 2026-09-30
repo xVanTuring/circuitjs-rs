@@ -18,8 +18,8 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ```bash
 cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（lib 580 + arduino e2e 16 + 示例 5 + 显示 14 + LED 5 + 移位寄存器 7 + 舵机 4 + 步进电机 10 + 传感器 7 + 语料库等，共 22 个桶、893 个测试）
-cargo test -p circuit-wasm          # 期望：69 passed
+cargo test -p circuit-core          # 期望：全绿（parts 分支最后一次：29 个桶、1174 个测试，含 OLED 3、LED 显示模块 3、LED 8、传感器 11）
+cargo test -p circuit-wasm          # 期望：76 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
 # 语料库（330 个示例电路）必须保持 100% 识别
@@ -61,7 +61,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD 16x2 / 20x4 I2C 元件（dump type **218** / **219**） |
 | OLED | `crates/circuit-core/src/elm/oled.rs` | SSD1306 控制器 + 128×64 / 128×32 I2C 模块（**235**），地址 0x3C / 0x3D |
 | LED 显示模块 | `crates/circuit-core/src/elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（**236**），当场应答第 9 个时钟的 ACK；MAX7219 8×8 点阵（**237**），按跳变记录回放输入，发布 DOUT 供级联 |
-| LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）；每个通道一个 `Diode`，亮度按帧平均 |
+| LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）、四位七段数码管（**239**，多路扫描，共阴/共阳）；每个通道一个 `Diode`，亮度按帧平均 |
 | 移位寄存器 | `crates/circuit-core/src/elm/shift.rs` | 74HC595（**222**）：按跳变记录回放输入，发布自己的输出供级联；74HC165（**229**）：当场应答，时钟沿后固件立刻读到下一位，级联经"只有器件的网络"传递 |
 | 舵机 | `crates/circuit-core/src/elm/servo.rs` | 舵机（**223**）：按跳变记录测脉宽，按 `Servo` 库默认范围换算角度 |
 | 并口 LCD | `crates/circuit-core/src/elm/display.rs` | LCD 16x2 / 20x4 并口版（**224** / **225**）：E 下降沿锁存，四位/八位接口 |
@@ -70,12 +70,12 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 14 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源、手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序），以及 `LiquidCrystal` 真实库驱动 16x2 与 20x4 |
 | OLED 测试 | `crates/circuit-core/tests/oled.rs` | 3 个：Adafruit SSD1306 2.5.17 + GFX 1.12.6 + BusIO 1.17.4 真实库画边框、单点、实心矩形和 5×7 字体的 "Hi"，GDDRAM 与手算的 1024 字节逐字节比对（每步 65536 周期两种元件顺序、每步 8000 周期），屏上方向正确；反显、`dim`、关显示；地址不对或没电时什么也不显示 |
 | LED 显示模块测试 | `crates/circuit-core/tests/ledmodules.rs` | 3 个：TM1637 1.2.0（`TM1637Display`）真实库依次显示 1234（亮度 7）、15:30（带冒号、亮度 2）、−12、关显示，每一步比对 6 个显示寄存器与显示控制（每步 65536 周期两种元件顺序、每步 8000 周期）；没电时什么也收不到；LedControl 1.0.6 真实库驱动两片级联的 MAX7219（第一片的 DOUT 接第二片的 DIN），比对两片的 8 个行寄存器与控制寄存器，再关掉第二片、改第一片的扫描范围（每步 65536 周期四种元件顺序、每步 8000 周期） |
-| LED 测试 | `crates/circuit-core/tests/leds.rs` | 5 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路 |
+| LED 测试 | `crates/circuit-core/tests/leds.rs` | 8 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路；四位七段数码管共阴、共阳各点亮一位的 "1"（约 13 mA 一段），以及 Uno 上手写多路扫描显示 "12.34"（每步 8000 周期） |
 | 移位寄存器测试 | `crates/circuit-core/tests/shift.rs` | 7 个：595 手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序）；165 手动装入与移出、无电源、Uno 读两片级联（四种元件顺序，读出 `A53C`） |
 | 舵机测试 | `crates/circuit-core/tests/servo.rs` | 4 个：方波源、无电源、Uno 手写脉冲（按跳变记录计时）、`Servo` 真实库的 `write(0/90/180)` |
 | 步进电机测试 | `crates/circuit-core/tests/stepper.rs` | 10 个（含 `Stepper` 与 `AccelStepper` 真实库，后者对加减速的到达时间下断言）：逻辑输入逐根拨线圈（半步、整步、断电保持、转满一圈）、线圈电流；逻辑输入拨 A4988（整步/半步/1/4 步、ENABLE 高时继续计数、无 VMOT、RESET 悬空）；Uno 经 A4988 转一圈再退 50 步（每步 65536 周期、四种元件顺序，以及每步 8000 周期）；Uno 直接按 `Stepper` 库的四线顺序驱动（两种元件顺序）。每一步都断言电机与驱动器的计数完全相等 |
 | 传感器测试 | `crates/circuit-core/tests/sensors.rs` | 11 个：Uno 用 `pulseIn` 测 HC-SR04 回波（每步 65536 / 8000 周期、两种元件顺序，读数 5769–5770 µs）、运行中改距离、逻辑输入触发（按仿真时间回送）、无电源；Uno 照 Adafruit DHT 库的算法读 DHT22（同样排列步长与顺序，读出 `24.0 40.0`）、改成 −12.3 °C / 65.5%、无电源时读取失败；OneWire 2.3.8 + DallasTemperature 4.0.6 真实库读 DS18B20（每步 65536 / 8000 周期、两种元件顺序：找到 1 个、外部供电、12 位，ROM 与 CRC，上电读数 −127，12 位转换约 627 ms 后读出 23.5625，改成 9 位后约 80 ms 读出 23.5）、同一总线上两个 DS18B20 按搜索顺序编号、运行中改温度、无电源时找不到 |
-| fixture | `crates/circuit-core/tests/fixtures/` | 30 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22 / ds18b20 / ssd1306 / tm1637 / max7219）+ 1 段手写汇编（lcd_i2c） |
+| fixture | `crates/circuit-core/tests/fixtures/` | 31 组 `arduino-cli` 固件（blink / adc / interrupts / eeprom / serial / spi / capture / twi / liquidcrystal_i2c / liquidcrystal_i2c_2004 / rgb_led / pin_trace / shift595 / servo_pulse / lcd4bit / liquidcrystal_1602 / liquidcrystal_2004 / servo_lib / a4988 / stepper_coils / stepper_lib / accelstepper / float / hcsr04 / hc165 / dht22 / ds18b20 / ssd1306 / tm1637 / max7219 / sevseg4）+ 1 段手写汇编（lcd_i2c） |
 | 宿主 API | `crates/circuit-wasm/src/{session,lib}.rs` | 上传/固件信息/串口收发/EEPROM |
 | 示例电路 | `assets/arduino/` | 5 个能直接从菜单打开的例子（流水灯 / 按钮点灯 / 串口回显 / I2C 液晶屏 / 串口显示到液晶屏）+ 生成器 + 行为测试 |
 | 串口控制台 | `web-next/…/SerialConsole.svelte`、`web/src/serial-console.ts` | 两个前端各一套，同一对核心接口 |
@@ -216,6 +216,11 @@ START/STOP 各 1 个周期、一个字节 9 个。**模型不编造从设备，�
   可在编辑框里选。每个颜色一个 `Diode`（`default-led` 模型）。
 - `LedBarGraphElm`：dump type 221，20 个端点：左列 A1..A10、右列 C1..C10（间距 16），末尾字段是颜色序号
   （红 / 绿 / 黄 / 蓝 / 白 / 绿-黄-红）。
+- `SevenSeg4Elm`：dump type 239，12 个端点：左列段线 A / B / C / D / E / F / G / DP，右列位公共端 D1..D4（间距 16），尺寸 176×112，
+  末尾字段 0 = 共阴、1 = 共阳（编辑框里可选）。每位每段一个 `Channel`，共 32 个：共阴时段线是阳极、位端是阴极，共阳相反。
+  每个 LED 都按帧平均电流显示，所以固件自己轮流点亮各位（多路扫描）时四位同时可见；信息面板把平均电流超过 0.5 mA 的段当成亮，
+  拼出四位字符（小数点跟在字符后面）。平均只看每个时间步结束时的电流，扫描一位的时间要长于一个时间步才看得准：
+  每步 8000 周期（0.5 ms）配每位 2 ms 没问题，每步 65536 周期（4 ms）时每步只看到一位。
 - 亮度 = 上一帧以来各时间步的平均电流，在 `draw` 里结算；信息面板显示同一个平均值。所以 PWM 调光在
   每步 8000 周期左右的电路板上显示稳定；每步 65536 周期时一帧只有一两步，仍会闪烁（见 `docs/DEVIATIONS.md`）。
 
@@ -336,7 +341,7 @@ A4（post 19）/ A5（post 20）的节点对就是这块板的 I²C 总线。
   `takeArduinoSerial` 这几个可选方法，老 `pkg/` 或 mock 后端下就自动不出现）。两边都按 kind 找板子、
   每帧排空、上传 .hex、输入回车发送；`\r\n` 显示成一次换行，和终端一致。
 - 元件菜单：`web-next/src/lib/elements.ts` 的"Microcontrollers"分组（Uno、LCD 16x2 I2C、LCD 20x4 I2C、
-  SSD1306 OLED、LCD 16x2、LCD 20x4、RGB LED、LED 条形图、TM1637 四位数码管、MAX7219 点阵、74HC595、74HC165、舵机、步进电机、A4988、HC-SR04、DHT22、DS18B20），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
+  SSD1306 OLED、LCD 16x2、LCD 20x4、RGB LED、LED 条形图、TM1637 四位数码管、MAX7219 点阵、四位七段数码管、74HC595、74HC165、舵机、步进电机、A4988、HC-SR04、DHT22、DS18B20），文案在 `i18n.ts`；原版的按钮开关（`PushSwitchElm`）
   在两个前端的"无源元件"分组里。
 
 **示例电路**：`assets/arduino/<name>.ino` + 电路板（默认 `board.txt`：Uno + 六个 LED + 一个按钮；
@@ -543,13 +548,13 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **外部上拉电阻（DS18B20 就是这样做的）** | 分段运行时，没有任何一方驱动的线读的是**上一步解出的节点电压**（`wire_level` 的 `settled`），不是"电阻把它拉到哪"。OneWire 库放开总线时用 `INPUT`（不开内部上拉），靠外部 4.7 kΩ；如果上一步结束时线正好被拉低，这一步里放开后仍会读成低。DHT22 没这个问题（Adafruit 库用 `INPUT_PULLUP`，板子的 `PullUp` 参与判定）。做法：把 DS18B20 做成常见的"模块板自带 4.7 kΩ 上拉"——放开时 `pin_output` 返回 `PullUp`，`stamp` 里也真的接 4.7 kΩ 到 VCC。 |
 | **TM1637 读按键** | TM1637 四位数码管已完成（236，见 §1）。读按键（数据命令 42h 之后芯片在 DIO 上送出 8 位键码）没做：显示模块上没有按键，要做得先有一个带按键的模块元件。 |
 | **MAX7219 八位数码管模块** | MAX7219 8×8 点阵已完成（237，见 §1）。同一颗芯片的八位七段数码管模块只差画法：`Max7219::row` 已经给出每位的段码（含 Code B 译码），另写一个元件按七段画即可。 |
-| **蜂鸣器** | 有源蜂鸣器只看电平；无源蜂鸣器要显示 `tone()` 的频率：按跳变记录量周期（照舵机量脉宽的做法）。 |
-| **四位七段数码管（多路扫描）** | 纯模拟也能做：段和位都是电平，按帧平均亮度（照 `elm/leds.rs` 的 `Channel`）。原版已有单位数码管可参考。 |
+| **蜂鸣器**（dump type 238 已留给它） | 有源蜂鸣器只看电平；无源蜂鸣器要显示 `tone()` 的频率：按跳变记录量周期（照舵机量脉宽的做法）。**先修 Timer2 的预分频表**：`avr/timers.rs` 的 `prescaler` 三个定时器共用 Timer0/1 的表（1/8/64/256/1024），而数据手册 Timer2 的 CS22..0 是 1/8/32/64/128/256/1024；`tone(pin, 440)` 选的 CS=5 本应是 /128，模型按 /1024 算，频率只有 55 Hz。`analogWrite` 在 D3/D11 上（CS=4，应为 /64）的 PWM 频率也因此慢 4 倍。 |
+| **四位七段数码管（多路扫描）** | 已完成（239，`elm/leds.rs`，见 §1）。平均只看时间步结束时的电流；每步周期数很大时要改成按跳变记录算每段的点亮时间才准。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
 
 新的 dump type 从 **240** 起（Java 原版在这一段只用到 216，217–231 已被本仓库占用：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1；
-232–233 预留给其他分支；234–239 是 `parts` 分支的常用元件：234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219，其余预留）；分配前先
+232–233 预留给其他分支；234–239 是 `parts` 分支的常用元件：234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 留给蜂鸣器（未完成）、239 四位七段数码管）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
@@ -646,8 +651,8 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `crates/circuit-core/tests/oled.rs` | OLED 在真实电路里：Adafruit 库画图后 GDDRAM 逐字节比对（排列元件顺序与每步周期数）、反显/调暗/关显示、地址不对、无电源 |
 | `crates/circuit-core/tests/arduino.rs` | e2e：15 个测试，9 组真实固件 + 手算时序 |
 | `crates/circuit-core/tests/display.rs` | 显示元件在真实电路里：I2C 模块的接线/供电/地址/往返/改地址与三段固件全链路（含 20x4）；并口模块的 E 锁存、无电源、手写 4 位协议与 `LiquidCrystal` 真实库 |
-| `crates/circuit-core/src/elm/leds.rs` | LED 封装元件：`Channel`（一个管芯 + 按帧平均）、`RgbLedElm`（220）、`LedBarGraphElm`（221） |
-| `crates/circuit-core/tests/leds.rs` | LED 封装元件在真实电路里：共阴/共阳、按帧平均、条形图分段、Uno 的 `analogWrite` 调光 |
+| `crates/circuit-core/src/elm/leds.rs` | LED 封装元件：`Channel`（一个管芯 + 按帧平均）、`RgbLedElm`（220）、`LedBarGraphElm`（221）、`SevenSeg4Elm`（239） |
+| `crates/circuit-core/tests/leds.rs` | LED 封装元件在真实电路里：共阴/共阳、按帧平均、条形图分段、Uno 的 `analogWrite` 调光、四位七段数码管的多路扫描 |
 | `crates/circuit-core/src/elm/shift.rs` | 移位寄存器：`Hc595` / `Hc595Elm`（222），回放输入并发布输出跳变；`Hc165` / `Hc165Elm`（229），实现 `PinDevice` |
 | `crates/circuit-core/src/elm/servo.rs` | 舵机：脉宽测量与角度换算、`ServoElm` 元件（223） |
 | `crates/circuit-core/tests/shift.rs` | 移位寄存器在真实电路里：595 手动时钟、并联时钟、无电源、Uno 驱动两片级联；165 手动装入移出、无电源、Uno 读两片级联（都排列四种元件顺序） |

@@ -32,7 +32,7 @@
 | `elm/arduino.rs` | Arduino Uno（本仓库新增，无 Java 对应） |
 | `elm/esp32c3.rs` | ESP32-C3-DevKitM-1（本仓库新增，芯片模型在 `esp32c3/`，见 `docs/ESP32.md`） |
 | `elm/display.rs` | I²C 字符液晶屏 16x2 / 20x4（本仓库新增） |
-| `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图（本仓库新增） |
+| `elm/leds.rs` | 多颗 LED 封装在一起的元件：RGB LED、LED 条形图、四位七段数码管（本仓库新增） |
 | `elm/shift.rs` | 74HC595 移位寄存器（本仓库新增，读引脚跳变记录） |
 | `elm/servo.rs` | 舵机（本仓库新增，读引脚跳变记录） |
 | `elm/stepper.rs` | 双极步进电机、A4988 驱动器（本仓库新增，读引脚跳变记录，驱动器发布自己的输出记录） |
