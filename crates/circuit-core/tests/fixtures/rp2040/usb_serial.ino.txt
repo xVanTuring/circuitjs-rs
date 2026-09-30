@@ -1,0 +1,24 @@
+// The default Serial (USB CDC, Adafruit TinyUSB in arduino-pico): wait
+// for a terminal to open the port, greet, then the uptime every 100 ms and
+// an echo of whatever arrives.
+void setup() {
+  Serial.begin(115200);
+  while (!Serial) {
+    delay(1);
+  }
+  Serial.println("hello over usb");
+  Serial.printf("sqrt2=%.6f\n", sqrt(2.0));
+}
+
+void loop() {
+  static uint32_t last = millis();
+  if (millis() - last >= 100) {
+    last += 100;
+    Serial.println(millis() / 100);
+  }
+  while (Serial.available()) {
+    int c = Serial.read();
+    Serial.print("echo=");
+    Serial.println((char)c);
+  }
+}

@@ -55,6 +55,7 @@ pub mod system;
 pub mod timer;
 pub mod uart;
 pub mod uf2;
+pub mod usb;
 
 pub use gpio::{PadChange, PadDrive};
 pub use rom::{crc32_mpeg2, RomFn};
@@ -73,6 +74,7 @@ use std::collections::BTreeMap;
 use system::System;
 use timer::Timer;
 use uart::Uart;
+use usb::Usb;
 
 pub const ROM_END: u32 = rom::ROM_SIZE as u32;
 pub const XIP_BASE: u32 = 0x1000_0000;
@@ -88,6 +90,7 @@ pub const FLASH_SIZE: usize = uf2::FLASH_SIZE;
 /// Interrupt numbers (datasheet §2.3.2, `intctrl.h`).
 pub const IRQ_TIMER_0: u32 = 0;
 pub const IRQ_PWM_WRAP: u32 = 4;
+pub const IRQ_USBCTRL: u32 = 5;
 pub const IRQ_PIO0_0: u32 = 7;
 pub const IRQ_IO_BANK0: u32 = 13;
 pub const IRQ_SIO_PROC0: u32 = 15;
@@ -164,8 +167,10 @@ pub struct SocBus {
     pub i2c: [I2c; 2],
     pub spi: [Spi; 2],
     pub pio: [Pio; 2],
+    pub usb: Usb,
     pub clock: Clock,
-    /// What the UARTs have sent, until the host collects it.
+    /// What the UARTs and the USB serial port have sent, until the host
+    /// collects it.
     console: Vec<u8>,
     /// `clk_sys` cycles since power-on.
     pub now: u64,
@@ -212,6 +217,7 @@ impl SocBus {
             i2c: [I2c::default(), I2c::default()],
             spi: [Spi::default(), Spi::default()],
             pio: [Pio::default(), Pio::default()],
+            usb: Usb::default(),
             clock,
             console: Vec::new(),
             now: 0,
@@ -270,7 +276,10 @@ impl SocBus {
             self.gpio
                 .set_function_output(gpio::FUNC_PWM, pin, level, true, ns);
         }
+        self.usb.update(self.clock.ns_at(now), &mut self.usb_dpram);
+        self.console.extend(self.usb.take_received());
         self.sync_interrupts();
+        let usb = self.usb.next_event().map(|ns| self.clock.cycle_at_ns(ns));
         let timer = self.timer.next_event_us();
         let wd = self.system.watchdog_deadline_us();
         let next_us = timer.into_iter().chain(wd).min();
@@ -283,7 +292,8 @@ impl SocBus {
             .chain(self.pwm.next_event())
             .chain(self.i2c.iter().filter_map(|i| i.next_event()))
             .chain(self.spi.iter().filter_map(|s| s.next_event()))
-            .chain(self.pio.iter().filter_map(|p| p.next_event()));
+            .chain(self.pio.iter().filter_map(|p| p.next_event()))
+            .chain(usb);
         self.next_event = from_us
             .into_iter()
             .chain(cycles)
@@ -297,6 +307,7 @@ impl SocBus {
             lines |= (self.timer.irq(n) as u32) << (IRQ_TIMER_0 + n as u32);
         }
         lines |= (self.pwm.irq() as u32) << IRQ_PWM_WRAP;
+        lines |= (self.usb.irq() as u32) << IRQ_USBCTRL;
         lines |= (self.gpio.irq(0) as u32) << IRQ_IO_BANK0;
         lines |= (self.sio.irq(0) as u32) << IRQ_SIO_PROC0;
         lines |= (self.uart[0].irq() as u32) << IRQ_UART0;
@@ -442,6 +453,11 @@ impl SocBus {
                 }
             }
         }
+        if asserted & system::RESET_USBCTRL != 0 {
+            // The host sees the device go away; what it received stays.
+            self.console.extend(self.usb.take_received());
+            self.usb = Usb::default();
+        }
         if asserted & system::RESET_ADC != 0 {
             let inputs = self.adc.clone();
             self.adc = Adc::new();
@@ -514,6 +530,12 @@ impl SocBus {
                 self.sync_interrupts();
                 v
             }
+            usb::REGS_BASE => {
+                self.usb.update(now_ns, &mut self.usb_dpram);
+                let v = self.usb.read(off);
+                self.sync_interrupts();
+                v
+            }
             _ => self.system.read(base, off, now_ns),
         };
         if let Some(v) = modelled {
@@ -559,6 +581,10 @@ impl SocBus {
                 let n = (base == pio::PIO1_BASE) as usize;
                 self.pio_catch_up();
                 self.pio[n].write(off, v, now)
+            }
+            usb::REGS_BASE => {
+                self.usb.update(now_ns, &mut self.usb_dpram);
+                self.usb.write(off, v)
             }
             _ => match self.system.write(base, off, v, now_ns) {
                 Some(fx) => {
@@ -618,6 +644,9 @@ impl SocBus {
         let reg = addr & !3 & !0x3000;
         let v = match addr >> 12 & 3 {
             0 => v,
+            // Write-one-to-clear registers take the mask itself through an
+            // alias: TinyUSB clears SIE_STATUS bits with the CLR alias.
+            _ if usb::write_clears(reg) => v,
             alias => {
                 let old = self.register_read(reg);
                 match alias {
@@ -695,6 +724,9 @@ impl Bus for SocBus {
 
     fn write(&mut self, addr: u32, width: Width, value: u32) -> Result<(), BusFault> {
         match addr >> 24 {
+            // The ROM ignores writes. TinyUSB relies on it: it stores EP0's
+            // (absent) endpoint control through a null pointer.
+            0x00 if addr < ROM_END => Ok(()),
             0x20 => {
                 let off = (addr - SRAM_BASE) as usize;
                 if off < SRAM_SIZE {
@@ -716,12 +748,17 @@ impl Bus for SocBus {
                 Ok(())
             }
             0x50 if (USB_DPRAM_BASE..USB_DPRAM_BASE + USB_DPRAM_SIZE as u32).contains(&addr) => {
-                le_put(
-                    &mut self.usb_dpram,
-                    (addr - USB_DPRAM_BASE) as usize,
-                    width,
-                    value,
-                );
+                let off = (addr - USB_DPRAM_BASE) as usize;
+                if (0x80..0x100).contains(&off) {
+                    // A buffer control register: the host may have been
+                    // waiting for this buffer until now.
+                    let ns = self.nanos();
+                    self.usb.update(ns, &mut self.usb_dpram);
+                    le_put(&mut self.usb_dpram, off, width, value);
+                    self.service();
+                } else {
+                    le_put(&mut self.usb_dpram, off, width, value);
+                }
                 Ok(())
             }
             0x50 => {
@@ -1022,8 +1059,14 @@ impl Rp2040 {
         std::mem::take(&mut self.bus.console)
     }
 
-    /// Send bytes to the console UART's receiver, as a terminal would.
+    /// Send bytes to the console, as a terminal would: to the USB serial
+    /// port when the firmware has one open, otherwise to the console UART.
     pub fn console_input(&mut self, bytes: &[u8]) {
+        if self.bus.usb.open() {
+            self.bus.usb.send(bytes);
+            self.bus.service();
+            return;
+        }
         let n = self.bus.console_uart();
         let now = self.bus.now;
         self.bus.uart[n].receive(bytes, now);
