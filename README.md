@@ -1,5 +1,7 @@
 # circuitjs-rs
 
+**English** | [简体中文](README.zh-CN.md)
+
 An electronic circuit simulator that runs in your browser. Draw a circuit, watch the
 voltages and currents move, and put an **Arduino Uno, ESP32-C3 or Raspberry Pi Pico**
 in it running your own compiled program.
