@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Part of circuitjs-rs, a derivative work of CircuitJS1
+# (https://github.com/pfalstad/circuitjs1, Copyright (C) Paul Falstad and Iain Sharp).
+#
+# Builds web-next/ and publishes it to GitHub Pages on every push to main.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  WASM_PACK_VERSION: v0.15.2
+  # The bundled example circuits are copied out of the Java original at build
+  # time (scripts/sync-assets.mjs). Pinned, so a deployment never changes
+  # because the reference moved: web-next needs a translation per circuit.
+  CIRCUITJS1_REF: dd47cf43a1baa91e2d6ae0f5884ccf0f589989bf
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check out the reference circuits
+        uses: actions/checkout@v7
+        with:
+          repository: sharpie7/circuitjs1
+          ref: ${{ env.CIRCUITJS1_REF }}
+          path: .reference/circuitjs1
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web-next/package-lock.json
+
+      - name: Install wasm-pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="wasm-pack-${WASM_PACK_VERSION}-x86_64-unknown-linux-musl"
+          gh release download "$WASM_PACK_VERSION" --repo rustwasm/wasm-pack \
+            --pattern "$name.tar.gz" --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Build the wasm module
+        run: |
+          rustup target add wasm32-unknown-unknown
+          wasm-pack build crates/circuit-wasm --target web --out-dir ../../web/pkg
+
+      - name: Build web-next
+        working-directory: web-next
+        env:
+          CIRCUITJS1_DIR: ${{ github.workspace }}/.reference/circuitjs1
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+
+      # The front-end builds without the wasm module or the reference circuits,
+      # so a missing one has to fail here rather than on the published site.
+      - name: Check the site is complete
+        working-directory: web-next/dist
+        run: |
+          test -s index.html
+          test -s pkg/circuit_wasm_bg.wasm
+          test -s setuplist.txt
+          test -s circuits/arduino-button-led.txt
+          test "$(ls circuits | wc -l)" -ge 330
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web-next/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
