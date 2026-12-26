@@ -20,8 +20,8 @@ Arduino 仿真（AVR 核 + Uno 元件 + 串口控制台 + I²C 总线与 LCD1602
 
 下一个空闲 dump type 是 **260**。
 
-最后一次完整验证（`80012c9`）：核心 1475 个测试、wasm 78 个、clippy 0 警告、两个前端 typecheck 与 smoke、
-Arduino / ESP32 / Pico 示例用各自的 `--check` 可重新生成。
+最后一次完整验证（`947bf40`，2026-12-26）：核心 1489 个测试、wasm 78 个、clippy 0 警告、语料库 100% 识别、
+两个前端 typecheck 与 smoke、Arduino / ESP32 / Pico 示例用各自的 `--check` 可重新生成。`main` 已推送到 `origin/main`。
 
 ## Raspberry Pi Pico 仿真：`pico` 分支（2026-10-01 已合并进 `main`）
 
@@ -46,7 +46,7 @@ wasm 约 4500 万条（约 0.44 倍）；`delay` 里的草图靠 `WFE` 快进。
 2. core1（M6）。
 3. DMA（PIO/SPI 用到的部分）。
 
-## 常用元件：`arduino-parts` 分支（已快进合并进 `main`，未推送）
+## 常用元件：`arduino-parts` 分支（已快进合并进 `main`）
 
 照 Wokwi 元件清单补常用元件。提交（从旧到新）：
 
@@ -108,7 +108,7 @@ dump type 248–252 留给这一批。没有装对应的库，固件测试都是
 
 说明：任务说明里 BH1750 的换算写成"照度 × 1.2 × (69/MTreg)"，数据手册是照度 = 计数 / 1.2 × (69/MTreg)，即计数 = 照度 × 1.2 × MTreg / 69，按手册实现。
 
-## ESP32 仿真：`esp32` 分支（合并进 `main`，未推送）
+## ESP32 仿真：`esp32` 分支（已合并进 `main`）
 
 RV32IMC 核 + ESP32-C3 片上系统 + ESP32-C3-DevKitM-1 元件（dump type 231；原先在分支上用 226，合并时让给了 `main`
 上的步进电机）。`arduino-cli` 编译的 Arduino-ESP32 3.3.11 固件不用改就能跑：

@@ -26,7 +26,7 @@ Pico 这条线（ARMv6-M 核、RP2040 片上系统、Raspberry Pi Pico 板元件
 ## 0. 验证命令
 
 ```bash
-cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-pico
+cd /Users/xvan/agents-home/circuitjs/circuitjs-rs
 
 cargo test -p circuit-core --lib armv6m rp2040          # 单元测试：Thumb 指令、异常模型、各外设、ROM、UF2
 cargo test -p circuit-core --release --test pico        # 端到端：真实固件 + 板子接进电路

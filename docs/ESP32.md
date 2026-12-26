@@ -17,7 +17,7 @@ ROM 链接脚本（`ld/esp32c3.rom*.ld`），以及用真实 `arduino-cli` 编�
 ## 0. 验证命令
 
 ```bash
-cd /Users/xvan/agent-home/circuitjs/circuitjs-rs-esp32
+cd /Users/xvan/agents-home/circuitjs/circuitjs-rs
 
 cargo test -p circuit-core --lib esp32c3 rv32      # 单元测试：RV32 指令、各外设、ROM 函数
 cargo test -p circuit-core --release --test esp32c3  # 端到端：9 组真实固件 + 板子接进电路（release 下约 1.6 s）
@@ -243,7 +243,8 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 
 1. ~~SPI 主机（GPSPI2）~~：已完成（`spi2.rs`）。下一步可以是 SPI 从设备元件（SD 卡、ST7735 屏）。
 2. ~~WS2812 灯带元件~~：已完成（`elm/neopixel.rs`，dump type 232），板载 RGB LED 也改用它的解码器 `Ws2812Chain`。
-3. **UART1 引到 TX/RX 以外的引脚**、`Serial1`。
+3. ~~UART1 引到 TX/RX 以外的引脚、`Serial1`~~：已完成（引脚按 GPIO 矩阵找，见 §1 的 UART 一行）；
+   测试 `tests/serial_link.rs`：Uno → ESP32-C3 `Serial1`（RX IO4、TX IO5）→ 另一块 Uno。
 4. **更多开发板**：Super Mini 已完成（dump type 233）。再加一块（如 XIAO ESP32C3）只需在 `elm/esp32c3.rs` 里写一份 `Board`
    （排针标签、GPIO 与端点的对应、有没有 RST、板载 LED 的种类、画图位置），加进 `BOARDS`，再分配 dump type 和 `ElmKind`。
 5. **ESP32-S3 / 经典 ESP32**：Xtensa 核是另一份工作量，外设模型可以部分复用。

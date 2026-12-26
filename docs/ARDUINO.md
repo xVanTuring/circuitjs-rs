@@ -16,10 +16,10 @@ Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂�
 ## 0. 验证命令
 
 ```bash
-cd /Users/xvan/agent-home/circuitjs/circuitjs-rs
+cd /Users/xvan/agents-home/circuitjs/circuitjs-rs
 
-cargo test -p circuit-core          # 期望：全绿（parts 分支最后一次：29 个桶、1174 个测试，含 OLED 3、LED 显示模块 3、LED 8、传感器 11）
-cargo test -p circuit-wasm          # 期望：76 passed
+cargo test -p circuit-core          # 期望：全绿（`947bf40`：1489 个测试）
+cargo test -p circuit-wasm          # 期望：78 passed
 cargo clippy --workspace --all-targets   # 期望：0 warning
 
 # 语料库（330 个示例电路）必须保持 100% 识别
