@@ -3,7 +3,7 @@
 Arduino 这条线（AVR 核、Uno 元件、串口控制台、I²C 总线与挂在上面的显示模块）的专题文档：
 **现状、有意偏离、踩过的坑、往后怎么扩展**。要加外设、加总线器件、加示例，从这里开始。
 
-与其他文档的分工：`README.md` 是面向读者的状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
+与其他文档的分工：`docs/TECHNICAL.md` 是状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
 `docs/ARDUINO_EXAMPLES.md` 专讲 `assets/arduino/` 示例电路的维护流程。本文是实现向的细节，
 加了东西之后三处都要同步。
 
@@ -521,7 +521,7 @@ SPI 从模式与 `SS` 拉低清 `MSTR`、TWI 从模式与仲裁、片内温度�
 
 ---
 
-## 2. 有意偏离（都在代码注释与 README/ARCHITECTURE 里写明）
+## 2. 有意偏离（都在代码注释与 TECHNICAL/ARCHITECTURE 里写明）
 
 1. **时间模型**：以仿真时间为基准，`cycles_per_step` 每个被接受的时间步执行一次 → 固件相对墙钟是慢放。
    16 MHz 只在"每步周期数 ÷ 步长"这个意义上存在（默认 80 / 5 µs 正好是 16 MHz）。
@@ -713,7 +713,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 5. `tests/arduino.rs` 加 e2e：电路文本 + 手算断言（时序、位型、读数）。
 6. 宿主要看得见的话：`Elm` trait 钩子 → `Session::*` → wasm `#[wasm_bindgen(js_name = ...)]` →
    前端面板 + smoke。
-7. 全量验证（§0 的命令），同步 README / ARCHITECTURE / 本文。
+7. 全量验证（§0 的命令），同步 `docs/TECHNICAL.md` / ARCHITECTURE / 本文。
 
 ### 配方 B：加一个 I²C 从设备元件（LCD1602 I2C 就是这么做的）
 
@@ -734,7 +734,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
    两种时间结构的固件全链路（每步 80 周期；每步 65536 周期）。时间相关的断言先逐步实测再写。
 6. **前端**：`web-next/src/lib/elements.ts` 菜单条目 + `i18n.ts` 三种语言文案；重建 wasm，两个 smoke。
 7. **示例**（可选）：按 `docs/ARDUINO_EXAMPLES.md` 加一个，需要自己电路板的在生成器 `BOARDS` 里登记。
-8. 全量验证，同步 README（状态表、Layout 表、器件说明）、ARCHITECTURE、`docs/DEVIATIONS.md`、本文。
+8. 全量验证，同步 `docs/TECHNICAL.md`（状态表、Layout 表、器件说明）、README 的元件清单、ARCHITECTURE、`docs/DEVIATIONS.md`、本文。
 
 ---
 
@@ -828,4 +828,4 @@ $GCC/avr-objdump -d /tmp/unofw/foo/foo.ino.elf | less
 | `web-next/src/lib/sim-api.ts` | `SimLike` 中可选方法的声明（wasm 接口漂移在这里被抓到） |
 | `web-next/scripts/smoke.mjs` | 浏览器行为验收，含 Arduino 段落 |
 | `web/scripts/smoke.mjs` | 参考前端的验收，含串口段落（例子能打开、打印、回显、无板子时消失） |
-| `README.md` / `ARCHITECTURE.md` / `docs/DEVIATIONS.md` / `docs/PITFALLS.md` | 状态表、设计说明、偏离与踩坑的全局清单；加外设或器件后**必须**同步 |
+| `docs/TECHNICAL.md` / `ARCHITECTURE.md` / `docs/DEVIATIONS.md` / `docs/PITFALLS.md` | 状态表、设计说明、偏离与踩坑的全局清单；加外设或器件后**必须**同步 |

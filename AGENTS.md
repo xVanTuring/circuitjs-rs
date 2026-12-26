@@ -14,7 +14,7 @@ CircuitJS1（Paul Falstad / Iain Sharp 的电路仿真器）的 Rust 移植版�
 
 原 Java 项目在 **`../circuitjs1/`，是只读参考，不要修改它**（它有自己的 git 仓库）。
 
-先读 `README.md`（构建、状态、与原版的保真取舍）和 `ARCHITECTURE.md`（为什么这样分层、接新界面需要做什么）。本文件只讲**做事时必须遵守的规矩和容易踩的坑**。
+先读 `docs/TECHNICAL.md`（构建、状态、与原版的保真取舍；`README.md` 是写给新手用户的上手说明）和 `ARCHITECTURE.md`（为什么这样分层、接新界面需要做什么）。本文件只讲**做事时必须遵守的规矩和容易踩的坑**。
 
 ## 进行中的工作
 参见 `WIP.md`
@@ -66,7 +66,7 @@ node scripts/smoke.mjs                # 同一套做法的行为验收
 6. **不要把"看起来奇怪"的行为当 bug 修掉。** 先查 Java 对应实现。网格对齐是半格向下偏置、接地符号的端点不是 node 0、`getrand` 有整数溢出行为——这些都是规格。
 7. **新增文件必须带 GPL 头**（`// SPDX-License-Identifier: GPL-2.0-or-later` 加一行注明源自 CircuitJS1；`avr/` 与原版无对应关系，按 `elm/arduino.rs` 的写法注明规范来源即可）。许可必须是 GPL-2.0-or-later，因为这是派生作品。
 8. **不要提交生成物**：`target/`、`web/pkg/`、`web/dist/`、`web/node_modules/`、`web/public/`（从原项目同步）、`web/screenshots/`。见根目录与 `web/.gitignore`。
-9. **改了行为或设计，同步更新** `README.md` / `ARCHITECTURE.md`。
+9. **改了行为或设计，同步更新** `docs/TECHNICAL.md` / `ARCHITECTURE.md`；用户能看到的变化（新板子、新元件、操作方式）再更新 `README.md`，那里只写新手看得懂的内容。
 10. **`web/` 是参考前端，不要让它退化。** 现有的 Canvas2D 网页端就是核心的行为验证入口（验收命令是 `node scripts/smoke.mjs`），也是新前端的迁移蓝本：交互模型与画面按它对齐、搬迁，而不是在新 UI 里另起一套。因此：不要删它的功能、不要把它当临时 demo；核心（或 `circuit-wasm`）缺的能力要补在核心并让这个前端用上（`scopeAdvanceScale`、`setEditText` 就是这种补法）。
 11. **`web-next/` 复用核心语义，不另起一套。** 命中测试、视图变换、选择、撤销、显示列表都在核心：新前端只做"回放显示列表 + 组织界面"，手势一律转成 `mouseDown`/`mouseDrag`/`mouseUp`/`wheel`/`key`。它需要的能力（频谱、游标、X-Y、测量读数、`selectElement`）都补在核心，两个前端共用；改核心接口时**两个前端的 smoke 都要跑**。
 12. **`web-next/` 的多语言与示例电路中文名。** UI 框架支持 en/zh/fr/ru（`src/lib/i18n.ts` 的表 + `i18n.svelte.ts` 的响应式封装），菜单/面板标签一律以**英文原文作 i18n key**，渲染时经 `t()` 查表——存状态时不要先翻译。330 个示例电路的中文译名与一句话说明在 `src/lib/circuit-zh.ts`（按电路文件名键入，`en` 字段是菜单查找键）；只译了中文，其余语言回退英文。改 `setuplist.txt`（或同步脚本带进新电路）时，**必须**在 `circuit-zh.ts` 补对应条目：web-next 的 smoke 有一条"每一行电路名都必须含非 ASCII 字符"的断言会兜住漏项。同一英文标签被多个文件共用时（`Capacitor`、`I/V Curve` 等）译名必须统一——菜单按标签查译名，描述按文件区分。

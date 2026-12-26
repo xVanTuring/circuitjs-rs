@@ -283,7 +283,7 @@ divider, the collision flag and the status-sequenced completion the library
 busy-waits on are all real. A TWI address byte is answered only by something
 actually wired to A4/A5 (next section); with nothing there it gets a NACK,
 which is exactly what `Wire.endTransmission()` reports when the chip it wants
-is missing. Both are recorded in the README's deviation list next to the rest.
+is missing. Both are recorded in `docs/TECHNICAL.md` next to the rest.
 
 **How two elements talk when the matrix cannot carry it.** A display module on
 the I²C bus is the first case in the port of one element needing to reach

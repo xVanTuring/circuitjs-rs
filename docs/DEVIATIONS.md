@@ -1,6 +1,6 @@
 # 与 Java 的已知偏离 — circuitjs-rs
 
-从 `AGENTS.md` 拆出来的清单。都有意为之，且在代码处注明；README.md 的「Fidelity to the original」是同一件事的用户向摘要，这里是更细的实现向清单。
+从 `AGENTS.md` 拆出来的清单。都有意为之，且在代码处注明；`docs/TECHNICAL.md` 的「Fidelity to the original」是同一件事的用户向摘要，这里是更细的实现向清单。
 
 - **调整尺寸时，禁止斜放的元件保持横平竖直**：原版的手柄拖动（`movePoint`）不检查 `noDiagonal`，所以运放、晶体管等可以被拖歪，引脚落到网格外、接不上线。移植版的 `Elm::resize` 按放置时的规则，把被拖的端点放到另一端所在的水平线或竖直线上（取指针走得更远的方向）。变压器和自定义变压器例外：两端的纵向差就是线圈间距，原版的 `drag` 也不拉直它们。
 - **调整尺寸或拖行/列时不会把元件变成零长度**：原版只在 `setPoints` 之前检查两端重合，`SCRElm`/`TriacElm` 太短时在 `setPoints` 里自己塌成零长度，漏过检查后把门极画到原点 (0,0)。移植版的 `Elm::move_point` 在重算之后再检查一次 `creation_failed`，成立就撤回。变压器两端落在同一列时同样撤回（原版的 `drag` 也拒绝竖直变压器）。

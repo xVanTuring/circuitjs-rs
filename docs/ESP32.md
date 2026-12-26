@@ -3,7 +3,7 @@
 ESP32 这条线（RISC-V 核、ESP32-C3 片上系统、ESP32-C3-DevKitM-1 板元件）的专题文档：
 **现状、有意偏离、踩过的坑、往后怎么扩展**。要加外设、加 ROM 函数、加固件测试，从这里开始。
 
-与其他文档的分工：`README.md` 是面向读者的状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
+与其他文档的分工：`docs/TECHNICAL.md` 是状态与保真取舍摘要，`ARCHITECTURE.md` 讲为什么这样分层，
 `docs/ARDUINO.md` 是 AVR/Uno 那条线（I²C 总线、引脚跳变记录这些两块板共用的层在那里讲得更细）。
 本文是实现向的细节，加了东西之后三处都要同步。
 
@@ -139,7 +139,7 @@ HC-SR04 配 `pulseIn`、DHT22 配 Adafruit DHT 库本身、两片级联的 74HC1
 
 ---
 
-## 2. 有意偏离（都在代码注释与 README/ARCHITECTURE 里写明）
+## 2. 有意偏离（都在代码注释与 TECHNICAL/ARCHITECTURE 里写明）
 
 - **ROM 用 Rust 实现，不加载乐鑫的 ROM 镜像**：仓库与网页都不需要另外取得 ROM 文件；按地址实现的函数
   只做 ESP-IDF 实际调用到的部分。代价是每遇到一个没实现的 ROM 函数就要补一个（`esp32c3_run` 会直接报地址）。

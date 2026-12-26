@@ -25,7 +25,7 @@
 //!   16 MHz *in simulation time*; since the simulator itself runs far slower
 //!   than wall-clock, firmware looks slow-motion against the user's clock —
 //!   raise `max_time_step` or `cycles_per_step` for firmware-centric circuits.
-//!   This is a deliberate deviation, recorded in README/ARCHITECTURE.
+//!   This is a deliberate deviation, recorded in docs/TECHNICAL.md.
 //!
 //! The firmware travels in the circuit file itself as a single base64 token
 //! (same carrier as `CustomLogicModel`'s escaped program text), so save,
