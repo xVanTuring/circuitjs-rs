@@ -30,6 +30,12 @@ const KEYPAD_SERIAL: &str = include_str!("../../../assets/arduino/keypad-serial.
 const ENCODER_SERIAL: &str = include_str!("../../../assets/arduino/encoder-serial.txt");
 const SERIAL_LINK: &str = include_str!("../../../assets/arduino/serial-link.txt");
 const JOYSTICK_MOTOR: &str = include_str!("../../../assets/arduino/joystick-motor.txt");
+const MAX7219_CLOCK: &str = include_str!("../../../assets/arduino/max7219-clock.txt");
+const SH1107_OLED: &str = include_str!("../../../assets/arduino/sh1107-oled.txt");
+const OLED_SSD1306: &str = include_str!("../../../assets/arduino/oled-ssd1306.txt");
+const TM1637_TIMER: &str = include_str!("../../../assets/arduino/tm1637-timer.txt");
+const SERVO_SWEEP: &str = include_str!("../../../assets/arduino/servo-sweep.txt");
+const DHT22_LCD: &str = include_str!("../../../assets/arduino/dht22-lcd.txt");
 
 /// The six LED anodes, one per row: D2, D4, D6, D8, D10 and D12, each behind a
 /// 330 Ω resistor. A lit LED holds its anode at its forward drop (about
@@ -496,4 +502,106 @@ fn the_joystick_motor_example_drives_the_motor_both_ways() {
         serial_out(&mut c, uno),
         "speed 255\r\nspeed -149\r\nspeed 0\r\n"
     );
+}
+
+fn elm_info(c: &Circuit, kind: ElmKind) -> Vec<String> {
+    let mut info = vec![String::new(); 10];
+    c.sim.elms[c.elm(kind)].get_info(&mut info);
+    info
+}
+
+fn run_until_serial(c: &mut Circuit, needle: &str, max_steps: u32) -> String {
+    let uno = c.elm(ElmKind::ArduinoUno);
+    let mut out = String::new();
+    for _ in 0..max_steps {
+        c.run(1);
+        out.push_str(&serial_out(c, uno));
+        if out.contains(needle) {
+            c.run(3);
+            out.push_str(&serial_out(c, uno));
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn the_max7219_clock_example_counts_on_eight_digits() {
+    let mut c = Circuit::new(MAX7219_CLOCK);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "ready", 200);
+    assert!(out.contains("MAX7219 8-digit counter ready"), "{out:?}");
+    assert_eq!(elm_info(&c, ElmKind::Max7219Seg8)[1], "[      0.0]");
+    // 32000 cycles/step = 2 ms/step -> 100 ms = 50 steps; run 70 steps to advance past 0.1.
+    c.run(70);
+    c.assert_clean();
+    assert_eq!(elm_info(&c, ElmKind::Max7219Seg8)[1], "[      0.1]");
+}
+
+#[test]
+fn the_sh1107_oled_example_draws_border_and_bar() {
+    let mut c = Circuit::new(SH1107_OLED);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "ready", 2000);
+    assert!(out.contains("SH1107 128x128 OLED ready"), "{out:?}");
+    c.assert_clean();
+    let mem = c.sim.elms[c.elm(ElmKind::Sh1107)]
+        .display_memory()
+        .expect("SH1107 display memory");
+    let shown = &mem[2048..];
+    assert_eq!(shown[0], 1, "top-left corner lit");
+    assert_eq!(shown[127 * 128 + 127], 1, "bottom-right corner lit");
+    assert!(shown.iter().filter(|&&p| p != 0).count() > 500);
+}
+
+#[test]
+fn the_ssd1306_oled_example_draws_graphics() {
+    let mut c = Circuit::new(OLED_SSD1306);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "ready", 2500);
+    assert!(out.contains("SSD1306 OLED ready"), "{out:?}");
+    c.assert_clean();
+    let mem = c.sim.elms[c.elm(ElmKind::Ssd1306)]
+        .display_memory()
+        .expect("SSD1306 display memory");
+    let shown = &mem[1024..];
+    assert!(shown.iter().filter(|&&p| p != 0).count() > 300);
+}
+
+#[test]
+fn the_tm1637_timer_example_shows_clock_with_colon() {
+    let mut c = Circuit::new(TM1637_TIMER);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "ready", 500);
+    assert!(out.contains("TM1637 timer ready"), "{out:?}");
+    c.assert_clean();
+    assert_eq!(elm_info(&c, ElmKind::Tm1637)[1], "[00:00]");
+}
+
+#[test]
+fn the_servo_sweep_example_tracks_the_potentiometer() {
+    let mut c = Circuit::new(SERVO_SWEEP);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "deg", 200);
+    // Midpoint pot (0.5) reads ADC 511 -> map(511, 0, 1023, 0, 180) == 89.
+    assert!(out.contains("Servo angle = 89 deg"), "{out:?}");
+    c.run(80);
+    c.assert_clean();
+    let info = elm_info(&c, ElmKind::Servo);
+    assert!(
+        info[1].contains("89") || info[1].contains("90"),
+        "servo at midpoint: {info:?}"
+    );
+}
+
+#[test]
+fn the_dht22_lcd_example_displays_temperature_and_humidity() {
+    let mut c = Circuit::new(DHT22_LCD);
+    assert_wiring_is_clean(&c);
+    let out = run_until_serial(&mut c, "T=24.5C", 2000);
+    assert!(out.contains("T=24.5C H=55.0%"), "{out:?}");
+    c.assert_clean();
+    let info = elm_info(&c, ElmKind::Lcd1602I2c);
+    assert!(info.iter().any(|l| l.contains("Temp: 24.5 C")), "{info:?}");
+    assert!(info.iter().any(|l| l.contains("Hum : 55.0 %")), "{info:?}");
 }

@@ -187,6 +187,16 @@ const ZH: Record<string, string> = {
   Plots: '通道',
   'Show Info': '显示信息',
   'Custom Label': '自定义标签',
+  // demo gallery
+  Demos: '示例画廊',
+  'Demo Gallery': '示例电路画廊',
+  'Browse Gallery (Grid & Previews)…': '打开示例画廊（网格 / 预览图）…',
+  Grid: '网格',
+  List: '列表',
+  All: '全部',
+  'Search demos…': '搜索示例电路…',
+  'No matching demos': '没有匹配的示例电路',
+  'Rendering preview…': '生成预览…',
 };
 
 let current: Lang = 'en';

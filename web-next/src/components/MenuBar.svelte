@@ -41,6 +41,7 @@
     session,
     oncommand,
     onpalette,
+    ondemos,
     oncommands,
     onshortcuts,
     showMenus = true,
@@ -48,6 +49,7 @@
     session: Session;
     oncommand: (command: MenuCommand) => void;
     onpalette: () => void;
+    ondemos: () => void;
     oncommands: () => void;
     onshortcuts: () => void;
     /** `?hideMenu=1` drops the menus; the controls stay. */
@@ -289,6 +291,18 @@
 
       {#if open === menu.id}
         <div class="panel" class:with-icons={iconsInPanel} role="menu" aria-label={t(menu.label)}>
+          {#if menu.dynamic === 'circuits'}
+            <button
+              type="button"
+              class="gallery-trigger"
+              onclick={() => {
+                close();
+                ondemos();
+              }}
+            >
+              {t('Browse Gallery (Grid & Previews)…')}
+            </button>
+          {/if}
           {#if loading}
             <div class="note" role="presentation">{t('Loading…')}</div>
           {:else if circuitsNote !== '' && menu.dynamic === 'circuits'}
@@ -360,6 +374,7 @@
     <button onclick={() => session.reset()}>{t('Reset')}</button>
     <button onclick={() => session.zoomToFit()}>{t('Centre Circuit')}</button>
     <button onclick={onpalette}>{t('Elements')}</button>
+    <button onclick={ondemos}>{t('Demos')}</button>
   </div>
 
   <select
@@ -582,5 +597,28 @@
   .note {
     padding: 4px 8px;
     color: var(--text-dim);
+  }
+
+  .gallery-trigger {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: block;
+    width: 100%;
+    padding: 6px 10px;
+    margin-bottom: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    color: var(--accent);
+    background: var(--bg-panel);
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+
+  .gallery-trigger:hover {
+    background: var(--accent-dim);
+    color: var(--text);
   }
 </style>

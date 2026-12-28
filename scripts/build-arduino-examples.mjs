@@ -50,6 +50,12 @@ const SKETCHES = [
   'encoder-serial',
   'serial-link',
   'joystick-motor',
+  'max7219-clock',
+  'sh1107-oled',
+  'oled-ssd1306',
+  'tm1637-timer',
+  'servo-sweep',
+  'dht22-lcd',
 ];
 
 /**
@@ -74,6 +80,12 @@ const BOARDS = {
   'encoder-serial': 'board-encoder.txt',
   'serial-link': 'board-serial-link.txt',
   'joystick-motor': 'board-joystick-motor.txt',
+  'max7219-clock': 'board-max7219-clock.txt',
+  'sh1107-oled': 'board-sh1107-oled.txt',
+  'oled-ssd1306': 'board-oled-ssd1306.txt',
+  'tm1637-timer': 'board-tm1637-timer.txt',
+  'servo-sweep': 'board-servo-sweep.txt',
+  'dht22-lcd': 'board-dht22-lcd.txt',
 };
 
 /** The FQBN the examples are built for; the element emulates this board. */

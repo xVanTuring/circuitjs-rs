@@ -1267,6 +1267,53 @@ async function main() {
     `${gridPixels.distinct} colours, ${gridPixels.nonBackground} non-background pixels on an empty document`,
   );
 
+  // ---- demo gallery (Grid & List modes + live preview thumbnails) -----------
+  await page.locator('.topbar .buttons button', { hasText: 'Demos' }).click();
+  await page.waitForSelector('[data-testid="demo-browser"] .card img', { timeout: 15000 });
+  const demoGrid = await page.evaluate(() => {
+    const results = document.querySelector('[data-testid="demo-browser"] .results');
+    const imgs = [...document.querySelectorAll('[data-testid="demo-browser"] .card img')];
+    return {
+      view: results?.getAttribute('data-view'),
+      cards: document.querySelectorAll('[data-testid="demo-browser"] .card').length,
+      rendered: imgs.filter((img) => img.src.startsWith('data:image/png') && img.naturalWidth > 0).length,
+    };
+  });
+  check(
+    'the demo gallery opens in Grid mode and renders preview thumbnails',
+    demoGrid.view === 'grid' && demoGrid.cards > 300 && demoGrid.rendered > 0,
+    JSON.stringify(demoGrid),
+  );
+  fs.mkdirSync(shotDir, { recursive: true });
+  await page.screenshot({ path: path.join(shotDir, 'smoke-demo-grid.png') });
+
+  await page.locator('[data-testid="demo-browser"] .mode-btn[data-mode="list"]').click();
+  await page.waitForSelector('[data-testid="demo-browser"] .list-row img', { timeout: 10000 });
+  const demoList = await page.evaluate(() => {
+    const results = document.querySelector('[data-testid="demo-browser"] .results');
+    const imgs = [...document.querySelectorAll('[data-testid="demo-browser"] .list-row img')];
+    return {
+      view: results?.getAttribute('data-view'),
+      rows: document.querySelectorAll('[data-testid="demo-browser"] .list-row').length,
+      rendered: imgs.filter((img) => img.src.startsWith('data:image/png') && img.naturalWidth > 0).length,
+    };
+  });
+  check(
+    'the demo gallery switches to List mode with preview thumbnails',
+    demoList.view === 'list' && demoList.rows > 300 && demoList.rendered > 0,
+    JSON.stringify(demoList),
+  );
+  await page.screenshot({ path: path.join(shotDir, 'smoke-demo-list.png') });
+
+  await page.locator('[data-testid="demo-browser"] .cat', { hasText: 'Arduino' }).click();
+  const arduinoRows = await page.locator('[data-testid="demo-browser"] .list-row').count();
+  check('the demo gallery filters to the 16 Arduino demos', arduinoRows >= 16, `${arduinoRows} demos`);
+  await page.locator('[data-testid="demo-browser"] [data-file="arduino-max7219-clock.txt"]').click();
+  await page.waitForSelector('[data-testid="demo-browser"]', { state: 'detached', timeout: 5000 });
+  await page.waitForFunction(() => window.__sim.elementCount() >= 8, null, { timeout: 10000 });
+  const pickedDemo = await page.evaluate(() => window.__sim.elementCount());
+  check('picking a demo from the gallery loads it', pickedDemo >= 8, `${pickedDemo} elements`);
+
   check('no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
 
   await cleanup();

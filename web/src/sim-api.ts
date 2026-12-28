@@ -153,6 +153,19 @@ interface WasmModule {
   version?: () => string;
 }
 
+let cachedWasm: WasmModule | null = null;
+
+async function loadWasmModule(pkgName = 'circuit_wasm'): Promise<WasmModule> {
+  if (cachedWasm !== null) return cachedWasm;
+  const url = new URL(`pkg/${pkgName}.js`, document.baseURI).href;
+  // @vite-ignore keeps the specifier dynamic: a static import would fail
+  // the build outright whenever `pkg/` has not been generated yet.
+  const mod = (await import(/* @vite-ignore */ url)) as WasmModule;
+  if (typeof mod.default === 'function') await mod.default();
+  cachedWasm = mod;
+  return mod;
+}
+
 /**
  * Load the simulator.
  *
@@ -164,10 +177,7 @@ export async function createSim(forceMock: boolean, pkgName = 'circuit_wasm'): P
   if (!forceMock) {
     const url = new URL(`pkg/${pkgName}.js`, document.baseURI).href;
     try {
-      // @vite-ignore keeps the specifier dynamic: a static import would fail
-      // the build outright whenever `pkg/` has not been generated yet.
-      const mod = (await import(/* @vite-ignore */ url)) as WasmModule;
-      if (typeof mod.default === 'function') await mod.default();
+      const mod = await loadWasmModule(pkgName);
       if (typeof mod.Sim === 'function') {
         const sim = new mod.Sim();
         if (typeof sim.render === 'function' && typeof sim.load === 'function') {
@@ -189,6 +199,23 @@ export async function createSim(forceMock: boolean, pkgName = 'circuit_wasm'): P
     kind: 'mock',
     note: '?mock=1 requested',
   };
+}
+
+/**
+ * Create an isolated `Sim` instance for offscreen thumbnail rendering so preview
+ * generation never mutates the active circuit.
+ */
+export async function createPreviewSim(pkgName = 'circuit_wasm'): Promise<SimLike | null> {
+  try {
+    const mod = await loadWasmModule(pkgName);
+    if (typeof mod.Sim === 'function') {
+      const sim = new mod.Sim();
+      if (typeof sim.render === 'function' && typeof sim.load === 'function') return sim;
+    }
+  } catch {
+    /* wasm unavailable */
+  }
+  return null;
 }
 
 /**

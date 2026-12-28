@@ -450,6 +450,36 @@ const PART9: Record<string, CircuitZh> = {
     name: '两块 Uno 串口通信',
     desc: '左边的 Uno 每 250 ms 从 TX（D1）以 9600 波特发出下一个数字 0～5，经标签 LINK 接到右边 Uno 的 RX（D0）；右边的 Uno 收到数字就点亮对应的那颗 LED（从上往下数），并在自己的串口面板打印 “LED 数字”。',
   },
+  'arduino-max7219-clock.txt': {
+    en: 'MAX7219 8-Digit Counter',
+    name: 'MAX7219 八位数码管计数器',
+    desc: 'MAX7219 八位七段数码管模块接在 D12（DIN）、D11（CLK）、D10（CS），启用 Code B 译码模式，以 0.1 秒递增计时并点亮小数点，串口每秒打印一次当前时间。',
+  },
+  'arduino-sh1107-oled.txt': {
+    en: 'SH1107 128x128 OLED',
+    name: 'SH1107 128×128 方形 OLED',
+    desc: 'Grove SH1107 128×128 I2C OLED（地址 0x3C）接在 A4/A5 上，由 Wire 库直接驱动页寻址绘制外框、装饰条与往复滑动的进度滑块。',
+  },
+  'arduino-oled-ssd1306.txt': {
+    en: 'SSD1306 OLED Graphics',
+    name: 'SSD1306 OLED 图形演示',
+    desc: 'SSD1306 128×64 I2C OLED（地址 0x3C）接在 A4/A5 上，用 Adafruit_SSD1306 + GFX 库绘制圆角外框、标题文字与循环增长的进度条。',
+  },
+  'arduino-tm1637-timer.txt': {
+    en: 'TM1637 4-Digit Clock',
+    name: 'TM1637 四位数码管时钟',
+    desc: 'TM1637 四位数码管接在 D2（CLK）与 D3（DIO），以 MM:SS 格式走时并每半秒闪烁中间冒号，同时向串口输出已过秒数。',
+  },
+  'arduino-servo-sweep.txt': {
+    en: 'Servo & Potentiometer',
+    name: '电位器控制舵机',
+    desc: 'A0 读取 10 kΩ 电位器分压，按比例映射到 0°～180° 经 D9 输出 PWM 脉宽控制舵机转角；拖动侧边电位器滑块即可实时转动舵机。',
+  },
+  'arduino-dht22-lcd.txt': {
+    en: 'DHT22 Temp & Humidity',
+    name: 'DHT22 温湿度计',
+    desc: 'D4 读取 DHT22 温湿度传感器并显示在 A4/A5 上的 LCD1602 I2C 液晶屏与串口；双击 DHT22 可在运行中修改温度与湿度数值。',
+  },
 };
 
 // ---- ESP32 单片机 ----

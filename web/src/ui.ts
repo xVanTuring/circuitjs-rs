@@ -13,6 +13,7 @@
  * shortcuts, menus).
  */
 
+import { CircuitBrowser } from './circuit-browser';
 import { showEditDialog, showMessage, showTextDialog, downloadText, pickFile } from './dialogs';
 import { DRAW_MENU, MODE_ENTRIES, isGroup, type ElementEntry, type MenuNode } from './elements';
 import { t } from './i18n';
@@ -74,7 +75,7 @@ interface DragState {
   lastY: number;
 }
 
-interface CircuitEntry {
+export interface CircuitEntry {
   kind: string;
   label: string;
   file: string;
@@ -107,6 +108,7 @@ export class CircuitApp {
   private stripFraction = 0;
   private console: SerialConsole;
   private probes: MeasurementPanel;
+  private browser: CircuitBrowser;
   private setupItems: CircuitEntry[] | null = null;
   private messages: string[] = [];
   private readyFlag = false;
@@ -169,6 +171,11 @@ export class CircuitApp {
     if (this.console.element) main.appendChild(this.console.element);
 
     this.probes = new MeasurementPanel(cfg.sim, (msg) => this.message(msg));
+    this.browser = new CircuitBrowser({
+      loadSetupList: () => this.loadSetupList(),
+      loadCircuitFile: (file, label) => this.loadCircuitFile(file, label),
+      isWhiteBackground: () => this.opts.value(OPTION_CANDIDATES.whiteBackground) !== 0,
+    });
 
     this.sidebar = document.createElement('div');
     this.sidebar.className = 'sidebar';
@@ -602,6 +609,16 @@ export class CircuitApp {
       this.menuBar.append(label, panel);
       this.openMenus.push({ label, panel });
     });
+    const demosBtn = document.createElement('button');
+    demosBtn.type = 'button';
+    demosBtn.className = 'menubar-action';
+    demosBtn.textContent = t('Demos');
+    demosBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeMenus();
+      void this.browser.open();
+    });
+    this.menuBar.appendChild(demosBtn);
     document.addEventListener('click', () => this.closeMenus());
   }
 
@@ -801,6 +818,10 @@ export class CircuitApp {
   }
 
   private buildCircuitsMenu(p: HTMLElement): void {
+    this.menuItem(p, t('Browse Gallery (Grid & Previews)…'), () => {
+      void this.browser.open();
+    });
+    this.menuItem(p, '', () => undefined, { header: true });
     const loading = this.menuItem(p, t('Loading…'), () => undefined, { enabled: false });
     void this.loadSetupList().then((items) => {
       loading.remove();

@@ -9,6 +9,7 @@
 -->
 <script lang="ts">
   import ChartDock from './components/ChartDock.svelte';
+  import CircuitBrowser from './components/CircuitBrowser.svelte';
   import CircuitCanvas, { type ContextPoint } from './components/CircuitCanvas.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
@@ -42,6 +43,7 @@
   let textRequest = $state<TextRequest | null>(null);
   let contextAt = $state<ContextPoint | null>(null);
   let paletteOpen = $state(false);
+  let demosOpen = $state(false);
   let commandsOpen = $state(false);
   let shortcutsOpen = $state(false);
   let chartSettings = $state<number | null>(null);
@@ -223,6 +225,7 @@
     showMenus={urlConfig.showMenu}
     oncommand={dispatch}
     onpalette={() => (paletteOpen = !paletteOpen)}
+    ondemos={() => (demosOpen = !demosOpen)}
     oncommands={() => (commandsOpen = true)}
     onshortcuts={() => (shortcutsOpen = true)}
   />
@@ -269,6 +272,8 @@
     oncommand={(command) => dispatch(command)}
     onclose={() => (commandsOpen = false)}
   />
+
+  <CircuitBrowser {session} open={demosOpen} onclose={() => (demosOpen = false)} />
 
   <ShortcutsSheet open={shortcutsOpen} onclose={() => (shortcutsOpen = false)} />
 

@@ -672,6 +672,51 @@ async function main() {
     const drawMode = await page.evaluate(() => window.__sim.sim.mouseMode());
     check('Draw menu includes LCD 16x2 (I2C) and arms AddElm', drawMode === 'AddElm', drawMode);
     await page.evaluate(() => window.__sim.sim.setMouseMode('Select'));
+
+    // 4. Demo gallery opens in Grid mode, renders preview thumbnails, switches to List mode, and loads a new demo.
+    await page.locator('.menubar-action').click();
+    await page.waitForSelector('[data-testid="demo-browser"] .demo-card img', { timeout: 15000 });
+    const gridStats = await page.evaluate(() => {
+      const results = document.querySelector('[data-testid="demo-browser"] .demo-results');
+      const imgs = [...document.querySelectorAll('[data-testid="demo-browser"] .demo-card img')];
+      return {
+        view: results?.getAttribute('data-view'),
+        cards: document.querySelectorAll('[data-testid="demo-browser"] .demo-card').length,
+        rendered: imgs.filter((img) => img.src.startsWith('data:image/png') && img.naturalWidth > 0).length,
+      };
+    });
+    check(
+      'Demo gallery opens in Grid mode with rendered preview thumbnails',
+      gridStats.view === 'grid' && gridStats.cards > 300 && gridStats.rendered > 0,
+      JSON.stringify(gridStats),
+    );
+
+    await page.locator('[data-testid="demo-browser"] .demo-mode-btn[data-mode="list"]').click();
+    await page.waitForSelector('[data-testid="demo-browser"] .demo-list-row img', { timeout: 10000 });
+    const listStats = await page.evaluate(() => {
+      const results = document.querySelector('[data-testid="demo-browser"] .demo-results');
+      const imgs = [...document.querySelectorAll('[data-testid="demo-browser"] .demo-list-row img')];
+      return {
+        view: results?.getAttribute('data-view'),
+        rows: document.querySelectorAll('[data-testid="demo-browser"] .demo-list-row').length,
+        rendered: imgs.filter((img) => img.src.startsWith('data:image/png') && img.naturalWidth > 0).length,
+      };
+    });
+    check(
+      'Demo gallery switches to List mode with rendered preview thumbnails',
+      listStats.view === 'list' && listStats.rows > 300 && listStats.rendered > 0,
+      JSON.stringify(listStats),
+    );
+
+    // Filter to Arduino and load one of the newly added demos (SH1107 OLED).
+    await page.locator('[data-testid="demo-browser"] .demo-cat', { hasText: 'Arduino' }).click();
+    const arduinoCount = await page.locator('[data-testid="demo-browser"] .demo-list-row').count();
+    check('Demo gallery lists all 16 Arduino demos', arduinoCount >= 16, `${arduinoCount} demos`);
+    await page.locator('[data-testid="demo-browser"] [data-file="arduino-sh1107-oled.txt"]').click();
+    await page.waitForSelector('[data-testid="demo-browser"]', { state: 'detached', timeout: 5000 });
+    await page.waitForFunction(() => window.__sim.elementCount() >= 8, null, { timeout: 10000 });
+    const sh1107Loaded = await page.evaluate(() => window.__sim.elementCount());
+    check('picking a demo from the gallery loads it', sh1107Loaded >= 8, `${sh1107Loaded} elements`);
   }
 
   // Back to a known state for the screenshot.

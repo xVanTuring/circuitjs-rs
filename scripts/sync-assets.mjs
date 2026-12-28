@@ -90,6 +90,12 @@ const EXAMPLE_SETS = [
       ['encoder-serial', 'Rotary Encoder'],
       ['serial-link', 'Two Unos over Serial'],
       ['joystick-motor', 'Joystick Motor Control'],
+      ['max7219-clock', 'MAX7219 8-Digit Counter'],
+      ['sh1107-oled', 'SH1107 128x128 OLED'],
+      ['oled-ssd1306', 'SSD1306 OLED Graphics'],
+      ['tm1637-timer', 'TM1637 4-Digit Clock'],
+      ['servo-sweep', 'Servo & Potentiometer'],
+      ['dht22-lcd', 'DHT22 Temp & Humidity'],
     ],
   },
   {
