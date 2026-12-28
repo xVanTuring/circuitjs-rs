@@ -15,11 +15,11 @@
 use super::*;
 
 impl Avr {
-    fn reg16(&self, lo: usize) -> u16 {
+    pub(super) fn reg16(&self, lo: usize) -> u16 {
         u16::from_le_bytes([self.reg(lo), self.reg(lo + 1)])
     }
 
-    fn set_reg16(&mut self, lo: usize, v: u16) {
+    pub(super) fn set_reg16(&mut self, lo: usize, v: u16) {
         let b = v.to_le_bytes();
         self.set_reg(lo, b[0]);
         self.set_reg(lo + 1, b[1]);
@@ -316,7 +316,7 @@ impl Avr {
             /* ELPM Rd, (Z) / (Z+)  1001 0101 1101 1000 / 1001 000d dddd 011o */
             let rampz = self.load(0x5B) as usize;
             let z = (rampz << 16) | self.reg16(30) as usize;
-            let v = self.flash_byte(z);
+            let v = self.lpm_read_byte(z);
             let dst = if op == 0x95d8 { 0 } else { d };
             self.set_reg(dst, v);
             if op & 1 != 0 {
@@ -486,7 +486,7 @@ impl Avr {
         } else if matches!(op & 0xfe0f, 0x9004 | 0x9005) || op == 0x95c8 {
             /* LPM Rd, (Z) / (Z+), and the classic `lpm` (into r0, no +) */
             let z = self.reg16(30) as usize;
-            let v = self.flash_byte(z);
+            let v = self.lpm_read_byte(z);
             if op == 0x95c8 {
                 self.set_reg(0, v);
             } else {
@@ -686,7 +686,8 @@ impl Avr {
             /* SLEEP — no power states to model; it simply takes its cycle. */
             1
         } else if op == 0x95e8 || op == 0x95f8 {
-            /* SPM — self-programming is not modelled; flash is read-only. */
+            /* SPM / SPM Z+ */
+            self.execute_spm(op == 0x95f8);
             1
         } else if (op & 0xfe0f) == 0x9200 {
             /* STS k, Rr  1001 001d dddd 0000 + address word */

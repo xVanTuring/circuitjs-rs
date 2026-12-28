@@ -39,6 +39,7 @@
 //! | `spi` | the SPI master |
 //! | `twi` | the TWI (I2C) master |
 //! | `eeprom` | the EEPROM array and its write timing |
+//! | `spm` | flash self-programming (`SPMCSR`, page buffer, signature/fuse reads) |
 //! | `adc` | the analog-to-digital converter |
 //! | `interrupts` | external (INTn) and pin-change interrupts |
 //! | `pins` | the log of pin changes, each stamped with its CPU cycle |
@@ -57,6 +58,7 @@ mod hex;
 mod interrupts;
 mod pins;
 mod spi;
+mod spm;
 mod timers;
 mod twi;
 mod usart;
@@ -71,6 +73,10 @@ pub use hex::{load_image, parse_hex, AvrError, HexImage};
 pub use interrupts::{EICRA, EIFR, EIMSK, PCICR, PCIFR, PCMSK};
 pub use pins::{PortChange, MAX_PIN_CHANGES};
 pub use spi::{SPCR, SPDR, SPSR};
+pub use spm::{
+    BLBSET, PGERS, PGWRT, RWWSB, RWWSRE, SIGRD, SPMCSR, SPMEN, SPMIE, SPM_OP_CYCLES,
+    SPM_PAGE_BYTES, SPM_PAGE_WORDS,
+};
 pub use twi::{TWAMR, TWAR, TWBR, TWCR, TWDR, TWSR};
 pub use usart::{UBRR0H, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0};
 
@@ -83,6 +89,7 @@ use self::eeprom::*;
 use self::interrupts::*;
 use self::pins::*;
 use self::spi::*;
+use self::spm::*;
 use self::timers::*;
 use self::twi::*;
 use self::usart::*;
@@ -199,6 +206,8 @@ pub struct Avr {
     /// at the erased value.
     eeprom: [u8; EEPROM_SIZE],
     ee: EepromState,
+    /// Flash self-programming (`SPM`) page buffer, lock bits and timing.
+    spm: SpmState,
     /// The USART's transmitter, receive queue and the bytes the sketch has
     /// printed for the host to collect.
     usart: UsartState,
@@ -239,6 +248,7 @@ impl Avr {
             adc_pins: [0.0; 8],
             eeprom: [0xFF; EEPROM_SIZE], // erased parts read 0xFF
             ee: EepromState::default(),
+            spm: SpmState::default(),
             usart: UsartState::default(),
             spi: SpiState::default(),
             twi: TwiState::default(),
@@ -271,6 +281,7 @@ impl Avr {
         self.reset_timers();
         self.reset_adc();
         self.reset_eeprom();
+        self.reset_spm();
         self.reset_usart();
         self.reset_spi();
         self.reset_twi();
@@ -402,6 +413,10 @@ impl Avr {
         }
         if addr == EECR {
             self.write_eecr(value);
+            return;
+        }
+        if addr == SPMCSR {
+            self.write_spmcsr(value);
             return;
         }
         if addr == UDR0 {
@@ -592,6 +607,7 @@ impl Avr {
             || self.ext_irq(v)
             || self.pcint_irq(v)
             || self.ee_ready_irq(v)
+            || self.spm_ready_irq(v)
             || self.usart_irq(v)
             || self.spi_irq(v)
             || self.twi_irq(v)
@@ -646,6 +662,7 @@ impl Avr {
         }
         self.tick_adc();
         self.tick_eeprom();
+        self.tick_spm();
         self.tick_usart();
         self.tick_spi();
         self.tick_twi();
