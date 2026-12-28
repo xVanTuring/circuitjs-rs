@@ -427,3 +427,49 @@ fn a_sketch_multiplexes_four_digits() {
     c.assert_clean();
     assert_eq!(info(&c, d)[1], "[12.34]");
 }
+
+#[test]
+fn a_sketch_multiplexes_four_digits_at_large_timesteps() {
+    // At 128 000 cycles/step (8 ms, one full 4-digit scan cycle of 4 × 2 ms),
+    // sampling only the end-of-step solver current aliases onto one digit.
+    // Replaying pin traces over the full step must still integrate all four
+    // digits cleanly, regardless of element order.
+    let img = circuit_core::avr::parse_hex(SEVSEG4_HEX).expect("the fixture parses");
+    for (cycles, steps, display_first) in [
+        (128_000, 10, false),
+        (128_000, 10, true),
+        (65_536, 15, false),
+    ] {
+        let uno = format!(
+            "217 0 0 176 240 0 {cycles} {} {}",
+            img.start,
+            circuit_core::avr::b64_encode(&img.bytes)
+        );
+        let disp = "239 -400 48 -224 160 0 0".to_string();
+        let mut parts = if display_first {
+            vec![disp, uno]
+        } else {
+            vec![uno, disp]
+        };
+        for s in 0..8 {
+            let y = 48 + 16 * s;
+            parts.push(format!("207 0 {y} -16 {y} 0 S{s}"));
+            parts.push(res((-400, y), (-464, y), 220.0));
+            parts.push(format!("207 -464 {y} -480 {y} 0 S{s}"));
+        }
+        for d in 0..4 {
+            let (y, pin_y) = (48 + 16 * d, 176 + 16 * d);
+            parts.push(format!("207 -224 {y} -208 {y} 0 D{d}"));
+            parts.push(format!("207 0 {pin_y} -16 {pin_y} 0 D{d}"));
+        }
+        let mut c = Circuit::new(&join(&parts));
+        let d = c.elm(ElmKind::SevenSeg4);
+        c.run(steps);
+        c.assert_clean();
+        assert_eq!(
+            info(&c, d)[1],
+            "[12.34]",
+            "cycles={cycles}, display_first={display_first}"
+        );
+    }
+}

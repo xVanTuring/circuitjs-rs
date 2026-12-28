@@ -149,6 +149,10 @@ pub struct PinTraces {
     /// Nodes that carry one signal under two numbers (a labelled node and its
     /// post), as a parent link towards the group's lowest node.
     joined: Vec<(NodeRef, NodeRef)>,
+    /// Nodes bridged by a series resistor (such as an LED's current-limiting
+    /// resistor), recorded during `stamp` so LED displays can follow a board
+    /// pin across a single series resistor without altering `canonical`.
+    resistors: Vec<(NodeRef, NodeRef)>,
 }
 
 impl PinTraces {
@@ -174,6 +178,40 @@ impl PinTraces {
             let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
             self.joined.push((hi, lo));
         }
+    }
+
+    /// Record a resistor between `a` and `b` during `stamp`. Does not merge
+    /// nodes in [`PinTraces::canonical`]; only queried explicitly via
+    /// [`PinTraces::series_peer`].
+    pub fn note_resistor(&mut self, a: NodeRef, b: NodeRef) {
+        if a != b {
+            self.resistors.push((a, b));
+        }
+    }
+
+    /// If `node` (after `join` canonicalisation) is attached to exactly one
+    /// other distinct node through registered resistors, return that peer.
+    /// Junctions with multiple resistors (such as a divider) return `None`.
+    pub fn series_peer(&self, node: NodeRef) -> Option<NodeRef> {
+        let c = self.canonical(node);
+        let mut peer: Option<NodeRef> = None;
+        for &(a, b) in &self.resistors {
+            let ca = self.canonical(a);
+            let cb = self.canonical(b);
+            let other = if ca == c && cb != c {
+                cb
+            } else if cb == c && ca != c {
+                ca
+            } else {
+                continue;
+            };
+            match peer {
+                None => peer = Some(other),
+                Some(prev) if prev == other => {}
+                Some(_) => return None,
+            }
+        }
+        peer
     }
 
     /// The node a group of joined nodes is known by.
@@ -268,6 +306,7 @@ impl PinTraces {
         self.announced.clear();
         self.published.clear();
         self.joined.clear();
+        self.resistors.clear();
     }
 }
 
@@ -1211,5 +1250,22 @@ mod tests {
                 high: true
             }]
         );
+    }
+
+    #[test]
+    fn series_peer_finds_a_single_resistor_and_ignores_junctions() {
+        let mut t = PinTraces::default();
+        // Node 10 joined with label node 20, bridged by one resistor to node 30.
+        t.join(10, 20);
+        t.note_resistor(20, 30);
+        assert_eq!(t.series_peer(30), Some(10));
+        assert_eq!(t.series_peer(10), Some(30));
+
+        // Adding a second resistor to a different peer turns node 30 into a
+        // junction (e.g. a voltage divider), so series_peer must return None.
+        t.note_resistor(30, 40);
+        assert_eq!(t.series_peer(30), None);
+        // Node 10 still has only one peer (30).
+        assert_eq!(t.series_peer(10), Some(30));
     }
 }

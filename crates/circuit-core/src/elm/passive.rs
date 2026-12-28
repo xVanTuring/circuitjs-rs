@@ -58,6 +58,9 @@ impl Elm for ResistorElm {
     fn stamp(&mut self, st: &mut State) {
         let (n0, n1) = (self.base.nodes[0], self.base.nodes[1]);
         st.stamp_resistor(n0, n1, self.resistance);
+        if self.resistance > 0.0 && self.resistance <= 1e5 {
+            st.pin_traces.note_resistor(n0, n1);
+        }
     }
 
     fn calculate_current(&mut self, _st: &mut State) {

@@ -24,6 +24,7 @@ use crate::elm::semiconductor::Diode;
 use crate::elm::{Base, EditInfo, Elm, ElmKind, Point};
 use crate::models::{DiodeModel, ModelStore};
 use crate::parse::Tokens;
+use crate::pin_trace::{PinDrive, PinTrace};
 use crate::sim::State;
 use crate::units;
 
@@ -95,6 +96,13 @@ impl Channel {
     /// One accepted timestep's worth of light.
     fn sample(&mut self) {
         self.sum += self.current;
+        self.steps += 1;
+    }
+
+    /// Record an explicit average current for this timestep (used when a
+    /// multiplexed display integrates its on-time from `pin_trace`).
+    fn sample_value(&mut self, current: f64) {
+        self.sum += current;
         self.steps += 1;
     }
 
@@ -671,6 +679,12 @@ pub struct SevenSeg4Elm {
     common_anode: bool,
     /// Segment `s` of digit `d` is channel `8 d + s`.
     channels: Vec<Channel>,
+    /// Per-post read cursor into `State::pin_traces`.
+    trace_cursors: [u64; SEG4_POSTS],
+    /// Representative forward current of a lit segment, updated whenever any
+    /// LED conducts at the end of a step so trace-integrated duties scale to
+    /// the circuit's actual current-limiting resistors.
+    on_current: f64,
 }
 
 impl SevenSeg4Elm {
@@ -691,6 +705,8 @@ impl SevenSeg4Elm {
             base: Base::at(x, y),
             common_anode,
             channels,
+            trace_cursors: [0; SEG4_POSTS],
+            on_current: FULL_CURRENT,
         };
         e.base.no_diagonal = true;
         e.set_points();
@@ -766,6 +782,87 @@ fn seg4_legs(common_anode: bool, d: usize, s: usize) -> (usize, usize) {
     }
 }
 
+/// Integrate each of the 32 LEDs' lit fraction over the common cycle span of
+/// `traces`. Returns `None` when no traced pin changed during the step (so
+/// static or non-board circuits keep using the solver's exact diode current).
+fn integrate_seg4_duties(
+    traces: &[Option<PinTrace>; SEG4_POSTS],
+    fallback: &[PinDrive; SEG4_POSTS],
+    common_anode: bool,
+) -> Option<[f64; SEG4_SEGMENTS * SEG4_DIGITS]> {
+    let any_edge = traces.iter().flatten().any(|t| !t.edges.is_empty());
+    if !any_edge {
+        return None;
+    }
+    let win_from = traces.iter().flatten().map(|t| t.from).max()?;
+    let win_to = traces.iter().flatten().map(|t| t.to).min()?;
+    if win_to <= win_from {
+        return None;
+    }
+
+    let mut cur = *fallback;
+    let mut events: Vec<(u64, usize, PinDrive)> = Vec::new();
+    for (pin, tr) in traces.iter().enumerate() {
+        let Some(tr) = tr else { continue };
+        cur[pin] = tr.drive_at(win_from);
+        for e in &tr.edges {
+            if e.cycle > win_from && e.cycle < win_to {
+                events.push((e.cycle, pin, e.drive));
+            }
+        }
+    }
+    events.sort_by_key(|&(cycle, _, _)| cycle);
+
+    let seg_on = if common_anode {
+        PinDrive::Low
+    } else {
+        PinDrive::High
+    };
+    let dig_on = if common_anode {
+        PinDrive::High
+    } else {
+        PinDrive::Low
+    };
+
+    let mut lit = [0u64; SEG4_SEGMENTS * SEG4_DIGITS];
+    let accumulate =
+        |lit: &mut [u64; SEG4_SEGMENTS * SEG4_DIGITS], cur: &[PinDrive; SEG4_POSTS], dt: u64| {
+            if dt == 0 {
+                return;
+            }
+            for d in 0..SEG4_DIGITS {
+                if cur[SEG4_SEGMENTS + d] != dig_on {
+                    continue;
+                }
+                for s in 0..SEG4_SEGMENTS {
+                    if cur[s] == seg_on {
+                        lit[d * SEG4_SEGMENTS + s] += dt;
+                    }
+                }
+            }
+        };
+
+    let mut t = win_from;
+    let mut i = 0;
+    while i < events.len() {
+        let next_t = events[i].0;
+        accumulate(&mut lit, &cur, next_t - t);
+        while i < events.len() && events[i].0 == next_t {
+            cur[events[i].1] = events[i].2;
+            i += 1;
+        }
+        t = next_t;
+    }
+    accumulate(&mut lit, &cur, win_to - t);
+
+    let total = (win_to - win_from) as f64;
+    let mut duties = [0.0; SEG4_SEGMENTS * SEG4_DIGITS];
+    for (dst, &cycles) in duties.iter_mut().zip(lit.iter()) {
+        *dst = cycles as f64 / total;
+    }
+    Some(duties)
+}
+
 impl Elm for SevenSeg4Elm {
     fn base(&self) -> &Base {
         &self.base
@@ -821,6 +918,16 @@ impl Elm for SevenSeg4Elm {
         }
     }
 
+    fn start_iteration(&mut self, st: &mut State) {
+        for i in 0..SEG4_POSTS {
+            let n = self.base.nodes[i];
+            st.pin_traces.watch(n);
+            if let Some(peer) = st.pin_traces.series_peer(n) {
+                st.pin_traces.watch(peer);
+            }
+        }
+    }
+
     fn do_step(&mut self, st: &mut State) {
         let volts = self.base.volts.clone();
         for ch in &mut self.channels {
@@ -835,9 +942,45 @@ impl Elm for SevenSeg4Elm {
         }
     }
 
-    fn step_finished(&mut self, _st: &mut State) {
-        for ch in &mut self.channels {
-            ch.sample();
+    fn step_finished(&mut self, st: &mut State) {
+        // Track the actual forward current of any conducting segment so
+        // trace-integrated duties reproduce the circuit's resistor scaling.
+        for ch in &self.channels {
+            if ch.current > SEG4_LIT {
+                self.on_current = ch.current;
+                break;
+            }
+        }
+
+        let mut traces: [Option<PinTrace>; SEG4_POSTS] = std::array::from_fn(|_| None);
+        let mut fallback = [PinDrive::Released; SEG4_POSTS];
+        for i in 0..SEG4_POSTS {
+            let n = self.base.nodes[i];
+            let tr = st
+                .pin_traces
+                .read(n, &mut self.trace_cursors[i])
+                .or_else(|| {
+                    let peer = st.pin_traces.series_peer(n)?;
+                    st.pin_traces.read(peer, &mut self.trace_cursors[i])
+                });
+            traces[i] = tr;
+            fallback[i] = if n == 0 {
+                PinDrive::Low
+            } else if self.base.volts[i] >= 3.0 {
+                PinDrive::High
+            } else {
+                PinDrive::Released
+            };
+        }
+
+        if let Some(duties) = integrate_seg4_duties(&traces, &fallback, self.common_anode) {
+            for (ch, duty) in self.channels.iter_mut().zip(duties) {
+                ch.sample_value(duty * self.on_current);
+            }
+        } else {
+            for ch in &mut self.channels {
+                ch.sample();
+            }
         }
     }
 
@@ -850,6 +993,8 @@ impl Elm for SevenSeg4Elm {
             ch.reset();
         }
         self.base.volts.fill(0.0);
+        self.trace_cursors = [0; SEG4_POSTS];
+        self.on_current = FULL_CURRENT;
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
