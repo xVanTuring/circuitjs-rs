@@ -158,9 +158,13 @@
         } else if (command.action === 'unstack') {
           for (let i = 0; i < count; i++) sim.setScopePosition(i, i);
           session.message(`${t('Unstack All')} (${count})`);
+        } else if (command.action === 'combine' && typeof sim.combineAllScopes === 'function') {
+          const after = sim.combineAllScopes();
+          session.message(`${t('Combine All')} (${after})`);
+        } else if (command.action === 'separate' && typeof sim.separateAllScopes === 'function') {
+          const after = sim.separateAllScopes();
+          session.message(`${t('Separate All')} (${after})`);
         } else {
-          // Combining scopes means merging their plot lists, which the core cannot
-          // do yet; say so rather than pretending.
           session.message(`${t('Section not available:')} ${command.action}`);
         }
         break;

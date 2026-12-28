@@ -1024,6 +1024,20 @@ impl Session {
         }
     }
 
+    /// Merge every docked scope's visible plots into the first scope; returns
+    /// the resulting scope count.
+    pub fn combine_all_scopes(&mut self) -> usize {
+        self.sim.combine_all_scopes();
+        self.sim.scopes.len()
+    }
+
+    /// Split every docked scope's visible plots into separate scopes; returns
+    /// the resulting scope count.
+    pub fn separate_all_scopes(&mut self) -> usize {
+        self.sim.separate_all_scopes();
+        self.sim.scopes.len()
+    }
+
     /// Make scope `i` the selected one, or clear the selection when `on` is
     /// false or `i` is out of range.
     pub fn set_scope_selected(&mut self, i: usize, on: bool) {
@@ -2058,6 +2072,36 @@ s 64 128 160 128 0 0 false
         s.mouse_down(sx, sy, 0);
         s.mouse_up(sx, sy);
         assert_ne!(s.dump(), dump_before, "switch must still toggle");
+    }
+
+    #[test]
+    fn combine_and_separate_all_scopes_round_trip_through_session() {
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 1 40 5 0 0 0.5
+g 0 48 0 64 0
+r 0 0 64 0 0 1000
+c 64 0 64 48 0 0.000005 0
+w 64 48 0 48 0
+o 2 64 0 4099 5 0.01 0 2 2 3
+o 3 64 0 4099 5 0.01 1 2 3 3
+";
+        let mut s = session(text);
+        assert_eq!(s.scope_count(), 2);
+
+        assert_eq!(s.combine_all_scopes(), 1);
+        assert_eq!(s.scope_count(), 1);
+        let combined = s.scope_info(0);
+        assert!(combined.contains("\"plotCount\":4"), "{combined}");
+
+        assert_eq!(s.separate_all_scopes(), 2);
+        assert_eq!(s.scope_count(), 2);
+        let s0 = s.scope_info(0);
+        let s1 = s.scope_info(1);
+        assert!(s0.contains("\"plotCount\":2"), "{s0}");
+        assert!(s0.contains("\"position\":0"), "{s0}");
+        assert!(s1.contains("\"plotCount\":2"), "{s1}");
+        assert!(s1.contains("\"position\":1"), "{s1}");
     }
 
     /// An Uno whose firmware is three loads and three stores: set UCSR0C to

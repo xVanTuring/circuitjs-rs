@@ -915,6 +915,36 @@ async function main() {
   const restacked = await page.evaluate(() => [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).position));
   check('Stack All puts them back in one column', restacked.join(',') === '0,0', JSON.stringify(restacked));
 
+  await page.locator('.menubar .title', { hasText: 'Scopes' }).click();
+  await page.locator('.panel button.row', { hasText: /^\s*Combine All\s*$/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dock .chart').length === 1, null, {
+    timeout: 5000,
+  });
+  const combined = await page.evaluate(() => ({
+    count: window.__sim.sim.scopeCount(),
+    plots: JSON.parse(window.__sim.sim.scopeInfo(0)).plotCount,
+  }));
+  check(
+    'Combine All merges every scope into one chart',
+    combined.count === 1 && combined.plots >= 2,
+    JSON.stringify(combined),
+  );
+
+  await page.locator('.menubar .title', { hasText: 'Scopes' }).click();
+  await page.locator('.panel button.row', { hasText: /^\s*Separate All\s*$/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.dock .chart').length === 2, null, {
+    timeout: 5000,
+  });
+  const separated = await page.evaluate(() => ({
+    count: window.__sim.sim.scopeCount(),
+    positions: [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).position),
+  }));
+  check(
+    'Separate All splits the combined scope back into separate charts',
+    separated.count === 2 && separated.positions.join(',') === '0,1',
+    JSON.stringify(separated),
+  );
+
   // ---- probe panel ---------------------------------------------------------
   // `inv-osc.txt` has both a probe (`p 192 208 192 272`) and a scope, which is the
   // combination the panel exists for: a value the canvas only paints, in a list.

@@ -735,6 +735,18 @@ export class CircuitApp {
       this.message(`${t('Unstack All')} (${count})`);
       return;
     }
+    if (action === 'combineAll' && typeof this.sim.combineAllScopes === 'function') {
+      const after = this.sim.combineAllScopes();
+      this.refreshScopes();
+      this.message(`${t('Combine All')} (${after})`);
+      return;
+    }
+    if (action === 'separateAll' && typeof this.sim.separateAllScopes === 'function') {
+      const after = this.sim.separateAllScopes();
+      this.refreshScopes();
+      this.message(`${t('Separate All')} (${after})`);
+      return;
+    }
     const fn = (this.sim as unknown as Record<string, unknown>)[action];
     if (typeof fn === 'function') {
       (fn as () => void).call(this.sim);

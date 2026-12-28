@@ -832,6 +832,20 @@ impl Sim {
         self.s.set_scope_position(i, position);
     }
 
+    /// Merge every docked scope's visible plots into one scope; returns the
+    /// resulting scope count.
+    #[wasm_bindgen(js_name = combineAllScopes)]
+    pub fn combine_all_scopes(&mut self) -> usize {
+        self.s.combine_all_scopes()
+    }
+
+    /// Split every docked scope's visible plots into separate scopes; returns
+    /// the resulting scope count.
+    #[wasm_bindgen(js_name = separateAllScopes)]
+    pub fn separate_all_scopes(&mut self) -> usize {
+        self.s.separate_all_scopes()
+    }
+
     #[wasm_bindgen(js_name = setScopeSelected)]
     pub fn set_scope_selected(&mut self, i: usize, selected: bool) {
         self.s.set_scope_selected(i, selected);

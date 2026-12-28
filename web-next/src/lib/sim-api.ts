@@ -95,6 +95,8 @@ export interface SimLike {
   setScopeFlag(i: number, flag: number, on: boolean): void;
   setScopeSpeed(i: number, speed: number): void;
   setScopePosition(i: number, position: number): void;
+  combineAllScopes?(): number;
+  separateAllScopes?(): number;
   setScopeSelected(i: number, selected: boolean): void;
   scopeSelected(): number;
   /** Bins `0..spc/2` of the current window's spectrum; `scopeSpectrumInfo` has the axes. */

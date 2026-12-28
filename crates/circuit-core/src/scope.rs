@@ -859,6 +859,166 @@ impl Scope {
         self.visible_plots().get(plot).copied()
     }
 
+    /// Reassign trace colours across visible plots, matching
+    /// `Scope.calcVisiblePlots` (each unit class counts independently).
+    pub fn reassign_colors(&mut self, printable: bool) {
+        let visible = self.visible_plots();
+        let (mut vc, mut ac, mut oc) = (0usize, 0usize, 0usize);
+        for idx in visible {
+            let Some(p) = self.plots.get_mut(idx) else {
+                continue;
+            };
+            let count = match p.units {
+                UNITS_V => {
+                    let c = vc;
+                    vc += 1;
+                    c
+                }
+                UNITS_A => {
+                    let c = ac;
+                    ac += 1;
+                    c
+                }
+                _ => {
+                    let c = oc;
+                    oc += 1;
+                    c
+                }
+            };
+            p.assign_color(count, printable);
+        }
+    }
+
+    /// Port of `Scope.combine(Scope s)`: replace this scope's plots with its
+    /// visible plots followed by `other`'s visible plots, clear `other`, and
+    /// align ring size, timebase and colours.
+    pub fn combine(&mut self, other: &mut Scope, t: f64, printable: bool) {
+        let mut kept: Vec<ScopePlot> = self
+            .visible_plots()
+            .into_iter()
+            .map(|i| self.plots[i].clone())
+            .collect();
+        let other_kept: Vec<ScopePlot> = other
+            .visible_plots()
+            .into_iter()
+            .map(|i| other.plots[i].clone())
+            .collect();
+        for p in &other_kept {
+            if p.units == UNITS_V {
+                self.set_flag_bit(FLAG_SHOW_V, true);
+            } else if p.units == UNITS_A {
+                self.set_flag_bit(FLAG_SHOW_I, true);
+            }
+        }
+        kept.extend(other_kept);
+        other.plots.clear();
+        other.elm = None;
+
+        let spc = self.scope_point_count.max(1).next_power_of_two();
+        let speed = self.speed.max(1);
+        for p in &mut kept {
+            if p.scope_point_count != spc || p.scope_plot_speed != speed {
+                p.reset(spc, speed, t, false);
+            }
+        }
+        self.plots = kept;
+        self.elm = self.plots.first().and_then(|p| p.elm);
+        self.xy_clear();
+        self.reassign_colors(printable);
+    }
+
+    /// Port of `Scope.separate`: split this scope's visible plots into
+    /// individual scopes, pairing adjacent `(VAL_VOLTAGE, VAL_CURRENT)` plots
+    /// for the same element back into one scope just as the original did.
+    pub fn separate(&self, elms: &[Box<dyn Elm>], t: f64, printable: bool) -> Vec<Scope> {
+        let visible = self.visible_plots();
+        let mut out = Vec::new();
+        let mut last: Option<(Option<ElmRef>, i32)> = None;
+        let spc = self.scope_point_count.max(1).next_power_of_two();
+        let speed = self.speed.max(1);
+
+        for (vi, &idx) in visible.iter().enumerate() {
+            let Some(sp) = self.plots.get(idx) else {
+                continue;
+            };
+            if let Some((last_elm, last_val)) = last {
+                if last_elm == sp.elm && last_val == VAL_VOLTAGE && sp.value == VAL_CURRENT {
+                    continue;
+                }
+            }
+
+            let mut s = Scope::new();
+            s.elm = sp.elm;
+            s.speed = speed;
+            s.scope_point_count = spc;
+            s.scale = self.scale;
+            s.scale_x = self.scale_x;
+            s.scale_y = self.scale_y;
+            s.flags = self.flags;
+            s.plot_2d = self.plot_2d;
+
+            if sp.value == VAL_VOLTAGE {
+                let mut vp = ScopePlot::with_value(sp.elm, UNITS_V, VAL_VOLTAGE, sp.man_scale);
+                vp.man_scale_set = sp.man_scale_set;
+                vp.man_v_position = sp.man_v_position;
+                vp.set_ac_coupled(sp.ac_coupled);
+                vp.reset(spc, speed, t, true);
+                s.plots.push(vp);
+                s.set_flag_bit(FLAG_SHOW_V, true);
+
+                // Match `Scope.addValue(0, ce)`: attach a current plot unless
+                // the element is voltage-only (output/probe).
+                let has_current = sp
+                    .elm
+                    .and_then(|e| elms.get(e))
+                    .map(|ce| !is_voltage_only_scope_elm(ce.kind()))
+                    .unwrap_or(false);
+                if has_current {
+                    // Preserve manual settings if the paired current plot sat
+                    // right next to this voltage plot.
+                    let paired = visible
+                        .get(vi + 1)
+                        .and_then(|&next_idx| self.plots.get(next_idx))
+                        .filter(|np| np.elm == sp.elm && np.value == VAL_CURRENT);
+                    let mut ip = ScopePlot::with_value(
+                        sp.elm,
+                        UNITS_A,
+                        VAL_CURRENT,
+                        paired.map(|p| p.man_scale).unwrap_or(1.0),
+                    );
+                    if let Some(p) = paired {
+                        ip.man_scale_set = p.man_scale_set;
+                        ip.man_v_position = p.man_v_position;
+                    }
+                    ip.reset(spc, speed, t, true);
+                    s.plots.push(ip);
+                }
+            } else {
+                let units = sp
+                    .elm
+                    .and_then(|e| elms.get(e))
+                    .map(|ce| ce.get_scope_units(sp.value))
+                    .unwrap_or(sp.units);
+                let mut p = ScopePlot::with_value(sp.elm, units, sp.value, sp.man_scale);
+                p.man_scale_set = sp.man_scale_set;
+                p.man_v_position = sp.man_v_position;
+                p.set_ac_coupled(sp.ac_coupled);
+                p.reset(spc, speed, t, true);
+                s.plots.push(p);
+                if units == UNITS_V {
+                    s.set_flag_bit(FLAG_SHOW_V, true);
+                } else if units == UNITS_A {
+                    s.set_flag_bit(FLAG_SHOW_I, true);
+                }
+            }
+
+            s.reassign_colors(printable);
+            last = Some((sp.elm, sp.value));
+            out.push(s);
+        }
+        out
+    }
+
     // -----------------------------------------------------------------
     // Time, grid and picking (the crosshair's inputs)
     // -----------------------------------------------------------------
@@ -2033,6 +2193,17 @@ pub fn units_for_value(v: i32) -> i32 {
 /// Convenience for a GUI hit-test on the scope's settings wheel.
 pub fn settings_wheel_center(rect: &Rect) -> Point {
     Point::new(rect.x + 18, rect.y + rect.height - 18)
+}
+
+/// True for elements whose default scope has voltage only and no current plot
+/// (`OutputElm`, `LogicOutputElm`, `AudioOutputElm`, `ProbeElm`), matching
+/// `Scope.addValue(0, ce)`.
+fn is_voltage_only_scope_elm(kind: crate::elm::ElmKind) -> bool {
+    use crate::elm::{is_a, ElmKind as K};
+    is_a(kind, K::Output)
+        || is_a(kind, K::LogicOutput)
+        || is_a(kind, K::AudioOutput)
+        || is_a(kind, K::Probe)
 }
 
 #[cfg(test)]
@@ -3384,5 +3555,123 @@ mod tests {
         );
         assert_close(next_highest_scale(0.0), MIN_MAN_SCALE, 1e-9, "no target");
         assert_close(next_highest_scale(-1.0), MIN_MAN_SCALE, 1e-9, "negative");
+    }
+
+    #[test]
+    fn combine_all_merges_visible_plots_into_one_scope_with_distinct_colors() {
+        let mut sim = crate::sim::Simulator::new();
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 1 40 5 0 0 0.5
+g 0 48 0 64 0
+r 0 0 64 0 0 1000
+c 64 0 64 48 0 0.000005 0
+w 64 48 0 48 0
+o 2 64 0 4099 5 0.01 0 2 2 3
+o 3 64 0 4099 5 0.01 1 2 3 3
+";
+        crate::parse::read_circuit(&mut sim, text, crate::sim::RC_NO_CENTER);
+        sim.analyze_circuit();
+        assert_eq!(sim.scopes.len(), 2);
+
+        sim.combine_all_scopes();
+        assert_eq!(sim.scopes.len(), 1);
+        assert_eq!(sim.scopes[0].position, 0);
+        // Each input scope had 2 visible plots (V + I) -> 4 plots combined.
+        assert_eq!(sim.scopes[0].plots.len(), 4);
+        assert_eq!(sim.scopes[0].plots[0].elm, Some(2));
+        assert_eq!(sim.scopes[0].plots[1].elm, Some(2));
+        assert_eq!(sim.scopes[0].plots[2].elm, Some(3));
+        assert_eq!(sim.scopes[0].plots[3].elm, Some(3));
+        // Second voltage plot gets a distinct colour from the first.
+        assert_ne!(sim.scopes[0].plots[0].color, sim.scopes[0].plots[2].color);
+        assert_ne!(sim.scopes[0].plots[1].color, sim.scopes[0].plots[3].color);
+    }
+
+    #[test]
+    fn separate_all_splits_combined_scope_and_pairs_v_and_i_per_element() {
+        let mut sim = crate::sim::Simulator::new();
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 1 40 5 0 0 0.5
+g 0 48 0 64 0
+r 0 0 64 0 0 1000
+c 64 0 64 48 0 0.000005 0
+w 64 48 0 48 0
+o 2 64 0 4099 5 0.01 0 2 2 3
+o 3 64 0 4099 5 0.01 1 2 3 3
+";
+        crate::parse::read_circuit(&mut sim, text, crate::sim::RC_NO_CENTER);
+        sim.analyze_circuit();
+
+        sim.combine_all_scopes();
+        assert_eq!(sim.scopes.len(), 1);
+
+        sim.separate_all_scopes();
+        // Adjacent (V, I) for the same resistor and capacitor re-pair into 2 scopes.
+        assert_eq!(sim.scopes.len(), 2);
+        assert_eq!(sim.scopes[0].position, 0);
+        assert_eq!(sim.scopes[1].position, 1);
+        assert_eq!(sim.scopes[0].plots.len(), 2);
+        assert_eq!(sim.scopes[0].plots[0].elm, Some(2));
+        assert_eq!(sim.scopes[0].plots[0].value, VAL_VOLTAGE);
+        assert_eq!(sim.scopes[0].plots[1].value, VAL_CURRENT);
+        assert_eq!(sim.scopes[1].plots.len(), 2);
+        assert_eq!(sim.scopes[1].plots[0].elm, Some(3));
+        assert_eq!(sim.scopes[1].speed, 64);
+
+        // Save/reload round-trip succeeds cleanly.
+        let dumped = crate::parse::dump_circuit(&sim);
+        let mut reloaded = crate::sim::Simulator::new();
+        crate::parse::read_circuit(&mut reloaded, &dumped, crate::sim::RC_NO_CENTER);
+        assert_eq!(reloaded.scopes.len(), 2);
+    }
+
+    #[test]
+    fn separate_does_not_attach_current_plot_to_probe_or_output() {
+        let mut sim = crate::sim::Simulator::new();
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 0 40 5 0 0 0.5
+g 0 48 0 64 0
+r 0 0 64 0 0 1000
+O 64 0 96 0 1
+w 64 0 64 48 0
+w 64 48 0 48 0
+o 2 64 0 4099 5 0.01 0 2 2 3
+o 3 64 0 4098 5 0.01 1 1
+";
+        crate::parse::read_circuit(&mut sim, text, crate::sim::RC_NO_CENTER);
+        sim.analyze_circuit();
+        sim.combine_all_scopes();
+        assert_eq!(sim.scopes.len(), 1);
+        assert_eq!(sim.scopes[0].plots.len(), 3);
+
+        sim.separate_all_scopes();
+        assert_eq!(sim.scopes.len(), 2);
+        assert_eq!(sim.scopes[0].plots.len(), 2, "resistor gets V + I");
+        assert_eq!(sim.scopes[1].plots.len(), 1, "OutputElm gets V only");
+    }
+
+    #[test]
+    fn combine_and_separate_handle_empty_and_single_scope_safely() {
+        let mut sim = crate::sim::Simulator::new();
+        sim.combine_all_scopes();
+        sim.separate_all_scopes();
+        assert!(sim.scopes.is_empty());
+
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+v 0 48 0 0 0 0 40 5 0 0 0.5
+g 0 48 0 64 0
+r 0 0 64 0 0 1000
+w 64 0 64 48 0
+w 64 48 0 48 0
+o 2 64 0 4099 5 0.01 0 2 2 3
+";
+        crate::parse::read_circuit(&mut sim, text, crate::sim::RC_NO_CENTER);
+        sim.combine_all_scopes();
+        assert_eq!(sim.scopes.len(), 1);
+        assert_eq!(sim.scopes[0].plots.len(), 2);
     }
 }

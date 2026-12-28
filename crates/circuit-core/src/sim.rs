@@ -1653,6 +1653,42 @@ impl Simulator {
         }
         self.need_analyze();
     }
+
+    /// Port of `CirSim.combineAll`: merge every docked scope's visible plots
+    /// into the first scope. No-op when fewer than two scopes exist.
+    pub fn combine_all_scopes(&mut self) {
+        if self.scopes.len() < 2 {
+            return;
+        }
+        let t = self.st.t;
+        let printable = self.st.white_background;
+        for i in (0..self.scopes.len() - 1).rev() {
+            let (left, right) = self.scopes.split_at_mut(i + 1);
+            left[i].combine(&mut right[0], t, printable);
+        }
+        self.scopes.truncate(1);
+        self.scopes[0].position = 0;
+        self.scopes[0].selected = false;
+    }
+
+    /// Port of `CirSim.separateAll`: split every docked scope's visible plots
+    /// into separate scopes, re-pairing adjacent `(VAL_VOLTAGE, VAL_CURRENT)`
+    /// plots for the same element.
+    pub fn separate_all_scopes(&mut self) {
+        if self.scopes.is_empty() {
+            return;
+        }
+        let t = self.st.t;
+        let printable = self.st.white_background;
+        let mut next = Vec::new();
+        for scope in &self.scopes {
+            for mut separated in scope.separate(&self.elms, t, printable) {
+                separated.position = next.len() as i32;
+                next.push(separated);
+            }
+        }
+        self.scopes = next;
+    }
 }
 
 /// The `FindPathInfo` search modes.

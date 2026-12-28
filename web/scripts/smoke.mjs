@@ -586,6 +586,26 @@ async function main() {
     ]);
     check('Scopes → Unstack All separates scopes into columns', unstacked[0] === 0 && unstacked[1] === 1, JSON.stringify(unstacked));
 
+    await clickMenu('Scopes', 'Combine All');
+    await page.evaluate(() => window.__sim.step(0));
+    const combined = await page.evaluate(() => ({
+      count: window.__sim.sim.scopeCount(),
+      plots: JSON.parse(window.__sim.sim.scopeInfo(0)).plotCount,
+    }));
+    check('Scopes → Combine All merges plots into one scope', combined.count === 1 && combined.plots === 4, JSON.stringify(combined));
+
+    await clickMenu('Scopes', 'Separate All');
+    await page.evaluate(() => window.__sim.step(0));
+    const separated = await page.evaluate(() => ({
+      count: window.__sim.sim.scopeCount(),
+      plots: [0, 1].map((i) => JSON.parse(window.__sim.sim.scopeInfo(i)).plotCount),
+    }));
+    check(
+      'Scopes → Separate All splits plots back into separate scopes',
+      separated.count === 2 && separated.plots.join(',') === '2,2',
+      JSON.stringify(separated),
+    );
+
     // Switch scope 0 into Spectrum and X-Y and verify rendering.
     await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'fft'));
     for (let k = 0; k < 4; k++) await page.evaluate(() => window.__sim.step(16));
