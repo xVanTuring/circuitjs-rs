@@ -13,7 +13,7 @@
 
 use crate::color::Color;
 use crate::draw::{DisplayList, DrawCtx};
-use crate::elm::{Base, Elm, ElmKind, NodeRef, Point};
+use crate::elm::{Base, EditInfo, Elm, ElmKind, NodeRef, Point};
 use crate::models::ModelStore;
 use crate::parse::Tokens;
 use crate::pin_device::PinDevice;
@@ -134,9 +134,9 @@ pub const TM1637_PULSE: [u8; 8] = [1, 2, 4, 10, 11, 12, 13, 14];
 /// rising while CLK is high. Bytes come least significant bit first, taken
 /// on CLK's rising edge; on the eighth falling edge the chip pulls DIO low to
 /// acknowledge, and lets go on the ninth. The first byte of a frame is a
-/// command: data (auto-increment or fixed address), address (C0h..C5h, the
-/// data bytes following it in the same frame), or display control (on/off
-/// and one of eight pulse widths).
+/// command: data (auto-increment, fixed address, or `0x42` read key scan),
+/// address (C0h..C5h, the data bytes following it in the same frame), or
+/// display control (on/off and one of eight pulse widths).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tm1637 {
     /// The six display registers; the module shows the first four.
@@ -145,12 +145,20 @@ pub struct Tm1637 {
     /// Index into [`TM1637_PULSE`].
     pub brightness: u8,
     pub powered: bool,
+    /// Currently pressed key (`0..=7` for K1×SG1..SG8, `8..=15` for
+    /// K2×SG1..SG8), or `None` when no key is pressed (`0xFF`).
+    pressed_key: Option<u8>,
     auto_increment: bool,
     address: u8,
     /// Whether the frame under way takes display data.
     taking_data: bool,
+    /// Whether the frame under way is shifting out the 8-bit key scan code
+    /// after command `0x42`.
+    reading_keys: bool,
+    read_byte: u8,
+    read_bit: u8,
     /// CLK and DIO as the chip sees them: what the rest of the wire does,
-    /// and for DIO its own acknowledge too.
+    /// and for DIO its own acknowledge / read-key drive too.
     clk: bool,
     dio_heard: bool,
     in_frame: bool,
@@ -169,9 +177,13 @@ impl Default for Tm1637 {
             display_on: false,
             brightness: 0,
             powered: false,
+            pressed_key: None,
             auto_increment: true,
             address: 0,
             taking_data: false,
+            reading_keys: false,
+            read_byte: 0xFF,
+            read_bit: 0,
             clk: true,
             dio_heard: true,
             in_frame: false,
@@ -185,8 +197,42 @@ impl Default for Tm1637 {
 }
 
 impl Tm1637 {
+    /// Whether the chip is actively pulling DIO low (either acknowledging a
+    /// byte or shifting out a `0` bit of the key scan byte).
+    pub fn pulling_dio(&self) -> bool {
+        if !self.powered {
+            return false;
+        }
+        if self.acking {
+            return true;
+        }
+        self.reading_keys && self.read_bit < 8 && (self.read_byte & (1 << self.read_bit)) == 0
+    }
+
     fn dio(&self) -> bool {
-        self.dio_heard && !self.acking
+        self.dio_heard && !self.pulling_dio()
+    }
+
+    /// Set or release the key pressed on the TM1637's 8×2 key scan matrix
+    /// (`0..=7` = K1×SG1..SG8, `8..=15` = K2×SG1..SG8).
+    pub fn set_key(&mut self, key: Option<u8>) {
+        self.pressed_key = key.filter(|&k| k < 16);
+    }
+
+    /// Currently pressed key index (`0..=15`), if any.
+    pub fn pressed_key(&self) -> Option<u8> {
+        self.pressed_key
+    }
+
+    /// Key scan byte per TM1637 V2.4 datasheet Table 6 (LSB first:
+    /// `S0, S1, S2, K1, K2, 1, 1, 1`): `0xFF` when no key is pressed,
+    /// `0xF7..=0xF0` for K1×SG1..SG8, `0xEF..=0xE8` for K2×SG1..SG8.
+    pub fn key_byte(&self) -> u8 {
+        match self.pressed_key {
+            Some(k @ 0..=7) => 0xF7 - k,
+            Some(k @ 8..=15) => 0xEF - (k - 8),
+            _ => 0xFF,
+        }
     }
 
     /// The rest of the wire drives CLK (`pin` 0) or DIO (1) to `high`.
@@ -199,7 +245,22 @@ impl Tm1637 {
                 return;
             }
             self.clk = high;
-            if high {
+            if self.reading_keys {
+                if !high {
+                    if self.acking {
+                        self.acking = false;
+                        self.count = 0;
+                        self.bits = 0;
+                        self.read_byte = self.key_byte();
+                        self.read_bit = 0;
+                    } else if self.read_bit < 8 {
+                        self.read_bit += 1;
+                        if self.read_bit >= 8 {
+                            self.reading_keys = false;
+                        }
+                    }
+                }
+            } else if high {
                 if self.in_frame && self.count < 8 {
                     self.bits |= u8::from(self.dio()) << self.count;
                     self.count += 1;
@@ -226,12 +287,16 @@ impl Tm1637 {
                 self.in_frame = true;
                 self.first = true;
                 self.taking_data = false;
+                self.reading_keys = false;
+                self.read_bit = 0;
                 self.count = 0;
                 self.bits = 0;
             } else {
                 // STOP
                 self.in_frame = false;
                 self.acking = false;
+                self.reading_keys = false;
+                self.read_bit = 0;
                 self.count = 0;
             }
         }
@@ -251,9 +316,15 @@ impl Tm1637 {
             return;
         }
         match b & 0xC0 {
-            // Data command: bit 2 picks a fixed address. Reading the keys
-            // (bits 1..0 = 10) is not modelled.
-            0x40 => self.auto_increment = b & 0x04 == 0,
+            // Data command: bits 1..0 = 10 reads the key scan byte (42h/46h);
+            // otherwise bit 2 picks fixed address vs auto-increment.
+            0x40 => {
+                if b & 0x03 == 0x02 {
+                    self.reading_keys = true;
+                } else {
+                    self.auto_increment = b & 0x04 == 0;
+                }
+            }
             0xC0 => {
                 self.address = b & 0x07;
                 self.taking_data = true;
@@ -266,10 +337,13 @@ impl Tm1637 {
         }
     }
 
-    /// Power came or went; without it the chip forgets everything.
+    /// Power came or went; without it the chip forgets its registers (but
+    /// keeps any mechanically held key).
     pub fn set_powered(&mut self, powered: bool) {
         if !powered && self.powered {
+            let key = self.pressed_key;
             *self = Tm1637::default();
+            self.pressed_key = key;
         }
         self.powered = powered;
     }
@@ -339,6 +413,10 @@ impl Tm1637Elm {
         &self.tm
     }
 
+    pub fn chip_mut(&mut self) -> &mut Tm1637 {
+        &mut self.tm
+    }
+
     fn post_point(&self, n: usize) -> Point {
         Point {
             x: self.base.x,
@@ -357,7 +435,7 @@ impl PinDevice for Tm1637Elm {
     }
 
     fn pin_output(&self, pin: usize) -> PinDrive {
-        match (self.tm.powered, pin == 1 && self.tm.acking) {
+        match (self.tm.powered, pin == 1 && self.tm.pulling_dio()) {
             (false, _) => PinDrive::Released,
             (true, true) => PinDrive::Low,
             (true, false) => PinDrive::PullUp,
@@ -513,6 +591,38 @@ impl Elm for Tm1637Elm {
         } else {
             "display off".to_string()
         };
+        if let Some(k) = self.tm.pressed_key() {
+            let row = if k < 8 { 1 } else { 2 };
+            let col = (k % 8) + 1;
+            arr[3] = format!("key = K{row}-SG{col} ({:#04X})", self.tm.key_byte());
+        }
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        if n != 0 {
+            return None;
+        }
+        let mut choices = Vec::with_capacity(17);
+        choices.push("None".to_string());
+        for k in 0..16u8 {
+            let row = if k < 8 { 1 } else { 2 };
+            let col = (k % 8) + 1;
+            let code = if k < 8 { 0xF7 - k } else { 0xEF - (k - 8) };
+            choices.push(format!("K{row}-SG{col} ({code:#04X})"));
+        }
+        let sel = self.tm.pressed_key().map_or(0, |k| i32::from(k) + 1);
+        Some(EditInfo::choice("Pressed key", choices, sel))
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 {
+            let sel = ei.selected();
+            self.tm.set_key(if (1..=16).contains(&sel) {
+                Some((sel - 1) as u8)
+            } else {
+                None
+            });
+        }
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -1268,6 +1378,43 @@ mod tests {
             self.set(0, true);
         }
 
+        /// Read key scan byte (command 0x42), sampling DIO while CLK is high
+        /// (Pattern A).
+        fn read_keys_on_high(&mut self) -> u8 {
+            self.start();
+            self.write(0x42);
+            self.set(1, false); // release DIO (input)
+            let mut v = 0u8;
+            for i in 0..8 {
+                self.set(0, false); // CLK high
+                if self.dio() {
+                    v |= 1 << i;
+                }
+                self.set(0, true); // CLK low
+            }
+            self.stop();
+            v
+        }
+
+        /// Read key scan byte (command 0x42), sampling DIO while CLK is low
+        /// before raising CLK (Pattern B, as Seeed / TM1637TinyDisplay do).
+        fn read_keys_on_low(&mut self) -> u8 {
+            self.start();
+            self.write(0x42);
+            self.set(1, false); // release DIO (input)
+            let mut v = 0u8;
+            for i in 0..8 {
+                self.set(0, true); // CLK low
+                if self.dio() {
+                    v |= 1 << i;
+                }
+                self.set(0, false); // CLK high
+            }
+            self.set(0, true); // finish 8th clock
+            self.stop();
+            v
+        }
+
         /// TM1637Display::setSegments.
         fn set_segments(&mut self, segments: &[u8], pos: u8, control: u8) {
             self.start();
@@ -1365,6 +1512,63 @@ mod tests {
         assert!(ALL_KINDS.contains(&ElmKind::Tm1637));
         assert!(is_a(ElmKind::Tm1637, ElmKind::CircuitElm));
         assert_eq!(e.dump(), "236 0 0 176 48 0");
+    }
+
+    #[test]
+    fn command_42h_reads_every_key_code_under_both_clock_sampling_patterns() {
+        // No key -> 0xFF; K1×SG1..SG8 -> 0xF7..=0xF0; K2×SG1..SG8 -> 0xEF..=0xE8.
+        let mut cases: Vec<(Option<u8>, u8)> = vec![(None, 0xFF)];
+        for k in 0..8u8 {
+            cases.push((Some(k), 0xF7 - k));
+        }
+        for k in 8..16u8 {
+            cases.push((Some(k), 0xEF - (k - 8)));
+        }
+
+        for (key, expected) in cases {
+            let mut e = module();
+            e.tm.set_key(key);
+            let mut h = Host::new(vec![&mut e]);
+            assert_eq!(
+                h.read_keys_on_high(),
+                expected,
+                "key {key:?} sampled on CLK high"
+            );
+            assert_eq!(
+                h.read_keys_on_low(),
+                expected,
+                "key {key:?} sampled on CLK low"
+            );
+            // Display writes right after key reading still work normally.
+            h.set_segments(&[0x06, 0x5B, 0x4F, 0x66], 0, 0x0F);
+            drop(h);
+            assert_eq!(e.tm.digits[..4], [0x06, 0x5B, 0x4F, 0x66]);
+        }
+    }
+
+    #[test]
+    fn tm1637_edit_dialog_selects_pressed_key_and_updates_info() {
+        let mut e = module();
+        let mut st = State::default();
+        let mut ei = e.edit_info(0).expect("pressed key choice");
+        ei.widget = crate::elm::EditWidget::Choice(vec![], 1); // K1-SG1 (0xF7)
+        e.set_edit_value(0, &ei, &mut st);
+        assert_eq!(e.tm.pressed_key(), Some(0));
+        assert_eq!(e.tm.key_byte(), 0xF7);
+
+        let mut info = vec![String::new(); 8];
+        e.get_info(&mut info);
+        assert_eq!(info[3], "key = K1-SG1 (0xF7)");
+
+        ei.widget = crate::elm::EditWidget::Choice(vec![], 9); // K2-SG1 (0xEF)
+        e.set_edit_value(0, &ei, &mut st);
+        assert_eq!(e.tm.pressed_key(), Some(8));
+        assert_eq!(e.tm.key_byte(), 0xEF);
+
+        ei.widget = crate::elm::EditWidget::Choice(vec![], 0); // None
+        e.set_edit_value(0, &ei, &mut st);
+        assert_eq!(e.tm.pressed_key(), None);
+        assert_eq!(e.tm.key_byte(), 0xFF);
     }
 
     /// LedControl 1.0.6's spiTransfer, bit for bit, into a chain of chips
