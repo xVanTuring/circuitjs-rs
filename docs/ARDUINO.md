@@ -695,7 +695,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | ~~**蜂鸣器**~~ | 已完成（`elm/buzzer.rs`，dump type 238）：有源蜂鸣器只看电平，无源蜂鸣器按跳变记录量 `tone()` 的频率。为此修了 Timer2 的预分频表（此前三个定时器共用 Timer0/1 的 1/8/64/256/1024，数据手册 Timer2 是 1/8/32/64/128/256/1024；`tone(pin, 440)` 原先只有 55 Hz，D3/D11 上 `analogWrite` 的 PWM 慢 4 倍）。 |
 | **四位七段数码管（多路扫描）** | 已完成（239，`elm/leds.rs`，见 §1）。平均只看时间步结束时的电流；每步周期数很大时要改成按跳变记录算每段的点亮时间才准。 |
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
-| `web/` 的元件菜单加 LCD 条目 | 顺手可做，不是缺口：参考前端没有 `web-next` 那样的元件面板；核心侧 `construct_element("Lcd1602I2cElm")` 已经通了。 |
+| ~~`web/` 的元件菜单加 LCD 条目~~ | 已完成：`web/src/elements.ts` 已同步完整的 `Microcontrollers` 分组（含开发板与全部 LCD/外设元件）及中文译文。 |
 
 新的 dump type 从 **260** 起（Java 原版在这一段只用到 216，217–259 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280、252 BH1750、253 PIR、254 双轴摇杆、255 L298N、256 28BYJ-48 + ULN2003、257 DS1307、258 带 AO/DO 的传感器模块、259 继电器模块）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。

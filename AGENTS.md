@@ -85,6 +85,6 @@ node scripts/smoke.mjs                # 同一套做法的行为验收
 
 ## 未完成
 
-macOS 界面未实现（核心侧接口齐备，见 `ARCHITECTURE.md` 最后一节）；示波器的 FFT 频谱与 X-Y 模式：核心与 wasm 已经给出绘制所需的数据（`Scope::spectrum`、`Scope::xy_points`、`Scope::grid_geometry`、`Scope::pick_plot`，对应 wasm 的 `scopeSpectrum`/`scopeXyInfo`/`scopeXyData`/`scopeGridInfo`/`scopePickPlot` 与 `setScopeDisplay`），但 `web/` 前端仍只读标志位、没有绘制路径；示波器排列命令未接。
+macOS 界面未实现（核心侧接口齐备，见 `ARCHITECTURE.md` 最后一节）；示波器的 Combine All / Separate All（合并与分离多通道列表）核心尚未支持。
 
-测量面板（`Elm::measurement` / `Elm::export_text`，wasm 的 `measurementInfo` / `dataRecorderText`）已经实现，覆盖探针、测试点、电流表、数据记录仪、停止触发和逻辑输入/输出，`web-next/` 的探头面板在用；`web/` 还没接。**`ScopeElm` 故意没有实现 `measurement()`**：它的统计（`Scope::stats`）要 `max_time_step`，而不带 `State` 的元件拿不到这个数，硬凑一个量程反而会给出与示波器面板不一致的数字。
+测量面板（`Elm::measurement` / `Elm::export_text`，wasm 的 `measurementInfo` / `dataRecorderText`）已经实现并接入 `web/` 与 `web-next/`，覆盖探针、测试点、电流表、数据记录仪、停止触发和逻辑输入/输出。**`ScopeElm` 故意没有实现 `measurement()`**：它的统计（`Scope::stats`）要 `max_time_step`，而不带 `State` 的元件拿不到这个数，硬凑一个量程反而会给出与示波器面板不一致的数字。

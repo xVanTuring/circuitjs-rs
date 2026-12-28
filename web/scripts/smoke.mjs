@@ -534,6 +534,126 @@ async function main() {
     check('a circuit without a board has no console', withoutBoard === 0, `${withoutBoard} board(s)`);
   }
 
+  // ---- scope spectrum, X-Y, arrangement, measurements & Draw menu -----------
+  if (backend === 'wasm') {
+    // 1. Two-scope circuit: test Stack All / Unstack All and Spectrum / X-Y.
+    const twoScopeAc = [
+      '$ 1 0.000005 10.20027730826997 50 5 50 0.00000000005',
+      'v 0 48 0 0 0 1 40 5 0 0 0.5',
+      'g 0 48 0 64 0',
+      'r 0 0 64 0 0 1000',
+      'c 64 0 64 48 0 0.000005 0',
+      'w 64 48 0 48 0',
+      'o 2 64 0 4099 5 0.01 0 2 2 3',
+      'o 3 64 0 4099 5 0.01 1 2 3 3',
+      '',
+    ].join('\n');
+    await page.evaluate((text) => window.__sim.loadText(text, 'two scopes'), twoScopeAc);
+    for (let k = 0; k < 4; k++) await page.evaluate(() => window.__sim.step(16));
+
+    const clickMenu = async (menuLabel, itemLabel) => {
+      await page.evaluate((ml) => {
+        for (const el of document.querySelectorAll('.menu-label')) {
+          if (el.textContent?.trim() === ml) {
+            el.click();
+            return;
+          }
+        }
+      }, menuLabel);
+      await page.evaluate((il) => {
+        for (const el of document.querySelectorAll('.menu-item')) {
+          if (el.textContent?.trim() === il) {
+            el.click();
+            return;
+          }
+        }
+      }, itemLabel);
+    };
+
+    await clickMenu('Scopes', 'Stack All');
+    await page.evaluate(() => window.__sim.step(0));
+    const stacked = await page.evaluate(() => [
+      JSON.parse(window.__sim.sim.scopeInfo(0)).position,
+      JSON.parse(window.__sim.sim.scopeInfo(1)).position,
+    ]);
+    check('Scopes → Stack All puts both scopes in column 0', stacked[0] === 0 && stacked[1] === 0, JSON.stringify(stacked));
+
+    await clickMenu('Scopes', 'Unstack All');
+    await page.evaluate(() => window.__sim.step(0));
+    const unstacked = await page.evaluate(() => [
+      JSON.parse(window.__sim.sim.scopeInfo(0)).position,
+      JSON.parse(window.__sim.sim.scopeInfo(1)).position,
+    ]);
+    check('Scopes → Unstack All separates scopes into columns', unstacked[0] === 0 && unstacked[1] === 1, JSON.stringify(unstacked));
+
+    // Switch scope 0 into Spectrum and X-Y and verify rendering.
+    await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'fft'));
+    for (let k = 0; k < 4; k++) await page.evaluate(() => window.__sim.step(16));
+    const fftState = await page.evaluate(() => {
+      const info = JSON.parse(window.__sim.sim.scopeInfo(0));
+      const spec = window.__sim.sim.scopeSpectrum(0, 0);
+      const specInfo = JSON.parse(window.__sim.sim.scopeSpectrumInfo(0, 0));
+      return { showFft: info.showFft, bins: spec.length, nyquistHz: specInfo?.nyquistHz ?? 0 };
+    });
+    check(
+      'scope spectrum mode renders FFT data from the core',
+      fftState.showFft === true && fftState.bins > 0 && fftState.nyquistHz > 0,
+      JSON.stringify(fftState),
+    );
+
+    await page.evaluate(() => window.__sim.sim.setScopeDisplay(0, 'xy'));
+    for (let k = 0; k < 4; k++) await page.evaluate(() => window.__sim.step(16));
+    const xyState = await page.evaluate(() => {
+      const info = JSON.parse(window.__sim.sim.scopeInfo(0));
+      const pts = window.__sim.sim.scopeXyData(0);
+      return { plotXY: info.plotXY, pairs: Math.floor(pts.length / 2) };
+    });
+    check(
+      'scope X-Y mode accumulates and draws locus pairs',
+      xyState.plotXY === true && xyState.pairs > 0,
+      JSON.stringify(xyState),
+    );
+
+    // 2. Measurement panel: visible with a probe, matches core text, hides without.
+    const probeDivider = [
+      '$ 1 0.000005 10.20027730826997 50 5 50 0.00000000005',
+      'v 0 48 0 0 0 0 40 10 0 0 0.5',
+      'g 0 48 0 64 0',
+      'w 0 0 48 0 0',
+      'r 48 0 48 32 0 1000',
+      'r 48 32 48 48 0 1000',
+      'w 48 48 0 48 0',
+      'p 48 32 48 48 1 0 0',
+      '',
+    ].join('\n');
+    await page.evaluate((text) => window.__sim.loadText(text, 'probe divider'), probeDivider);
+    await page.evaluate(() => window.__sim.step(16));
+    const probeUi = await page.evaluate(() => {
+      const panel = document.querySelector('.probes-panel');
+      const val = document.querySelector('[data-testid="probe-value"]')?.textContent ?? '';
+      return { visible: panel !== null && !panel.hidden, value: val };
+    });
+    check(
+      'measurement panel displays live probe reading in sidebar',
+      probeUi.visible && probeUi.value === '5 V',
+      JSON.stringify(probeUi),
+    );
+
+    await page.evaluate((text) => window.__sim.loadText(text, 'no probe'), divider);
+    await page.evaluate(() => window.__sim.step(0));
+    const probeHidden = await page.evaluate(() => {
+      const panel = document.querySelector('.probes-panel');
+      return panel === null || panel.hidden;
+    });
+    check('measurement panel hides when no measuring element exists', probeHidden);
+
+    // 3. Draw menu includes Microcontrollers entries and starts AddElm mode.
+    await clickMenu('Draw', 'Add LCD 16x2 (I2C)');
+    const drawMode = await page.evaluate(() => window.__sim.sim.mouseMode());
+    check('Draw menu includes LCD 16x2 (I2C) and arms AddElm', drawMode === 'AddElm', drawMode);
+    await page.evaluate(() => window.__sim.sim.setMouseMode('Select'));
+  }
+
   // Back to a known state for the screenshot.
   await open('startCircuit=555int.txt');
 

@@ -96,6 +96,20 @@ export interface SimLike {
   setScopePosition(i: number, position: number): void;
   setScopeSelected(i: number, selected: boolean): void;
   scopeSelected(): number;
+  /** Bins `0..spc/2` of the current window's spectrum; `scopeSpectrumInfo` has the axes. */
+  scopeSpectrum?(i: number, plot: number): Float64Array;
+  scopeSpectrumInfo?(i: number, plot: number): string;
+  /** Interleaved x,y pairs, oldest first. */
+  scopeXyData?(i: number): Float64Array;
+  scopeXyInfo?(i: number): string;
+  /** Raw plot indices admitted by the scope's current flags. */
+  scopeVisiblePlots?(i: number): string;
+  /** Switch between `'time'`, `'spectrum'`, `'xy'`, and `'xy-v-i'` (or `'2d'`). */
+  setScopeDisplay?(i: number, mode: string): void;
+  /** One element's live measurement JSON, or `"null"`. */
+  measurementInfo?(i: number): string;
+  /** A data recorder's samples as downloadable text. */
+  dataRecorderText?(i: number): string;
   /**
    * The Arduino element's host API (`crates/circuit-wasm`). Optional, like the
    * scope block above: an older `pkg/` without them still loads, and the

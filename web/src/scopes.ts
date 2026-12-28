@@ -12,16 +12,12 @@
  * between `CirSim.setupScopes`/`Scope.draw` and `ScopePlot.timeStep`.
  *
  * The wasm binding exposes that data through `scopeCount`, `scopeInfo`,
- * `scopePlotData`, `scopePlotStats`, `setScopeLayout`, `setScopeFlag` and
- * `setScopeSpeed` (see `crates/circuit-wasm`). When those are missing — the
- * mock back-end, or a stale `pkg/` — [`probeScopes`] falls back to counting the
- * `o` lines in the dump and the strip draws its frames with a
- * "scope data unavailable" note instead of traces.
- *
- * Deliberately not implemented yet: the FFT/spectrum view (`showFFT`,
- * `logSpectrum`) and the X-Y plots (`plotXY`, `plot2d`). Both need a mode switch
- * the core does not expose through the frozen surface; the corresponding flags
- * are still read and reported, they simply have no drawing path here.
+ * `scopePlotData`, `scopePlotStats`, `scopeSpectrum`, `scopeSpectrumInfo`,
+ * `scopeXyData`, `scopeXyInfo`, `setScopeLayout`, `setScopeFlag`,
+ * `setScopeSpeed`, and `setScopeDisplay` (see `crates/circuit-wasm`). When
+ * those are missing — the mock back-end, or a stale `pkg/` — [`probeScopes`]
+ * falls back to counting the `o` lines in the dump and the strip draws its
+ * frames with a "scope data unavailable" note instead of traces.
  */
 
 import { t } from './i18n';
@@ -55,6 +51,21 @@ export interface PlotStats {
   average: number;
   rms: number;
   dutyCycle: number;
+}
+
+export interface SpectrumInfo {
+  bins: number;
+  binHz: number;
+  nyquistHz: number;
+  scale: number;
+  log: boolean;
+}
+
+export interface XyInfo {
+  count: number;
+  scaleX: number;
+  scaleY: number;
+  userScale: boolean;
 }
 
 export interface ScopeInfo {
@@ -127,6 +138,15 @@ export interface ScopeAdapter {
   setLayout(i: number, x: number, y: number, w: number, h: number): void;
   setFlag(i: number, flag: number, on: boolean): void;
   setSpeed(i: number, speed: number): void;
+  setDisplay(i: number, mode: string): void;
+  /** Visible raw plot indices admitted by the scope's flags. */
+  visiblePlots(i: number): number[];
+  /** Spectrum magnitudes `0..spc/2` for one plot, or empty if unavailable. */
+  spectrum(i: number, plot: number): Float64Array;
+  spectrumInfo(i: number, plot: number): SpectrumInfo | null;
+  /** Interleaved `(x, y)` pairs for X-Y mode, oldest first. */
+  xyData(i: number): Float64Array;
+  xyInfo(i: number): XyInfo | null;
   /** The index of the selected scope, or -1. */
   selected(): number;
   /** The rects of the last layout, for hit-testing the settings wheel. */
@@ -223,6 +243,26 @@ function wasmAdapter(sim: SimLike): ScopeAdapter {
     setSpeed: (i, speed) => {
       call<void>(sim, 'setScopeSpeed', i, speed);
     },
+    setDisplay: (i, mode) => {
+      call<void>(sim, 'setScopeDisplay', i, mode);
+    },
+    visiblePlots: (i) => {
+      const parsed = safeParse(call<string>(sim, 'scopeVisiblePlots', i));
+      if (Array.isArray(parsed)) {
+        return parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      }
+      return [0];
+    },
+    spectrum: (i, plot) => toPairs(call<unknown>(sim, 'scopeSpectrum', i, plot)),
+    spectrumInfo: (i, plot) => {
+      const v = safeParse(call<string>(sim, 'scopeSpectrumInfo', i, plot));
+      return v && typeof v === 'object' ? (v as SpectrumInfo) : null;
+    },
+    xyData: (i) => toPairs(call<unknown>(sim, 'scopeXyData', i)),
+    xyInfo: (i) => {
+      const v = safeParse(call<string>(sim, 'scopeXyInfo', i));
+      return v && typeof v === 'object' ? (v as XyInfo) : null;
+    },
     selected: () => call<number>(sim, 'scopeSelected') ?? -1,
     rects: () => lastRects,
   };
@@ -243,6 +283,12 @@ function fallbackAdapter(sim: SimLike, count: number): ScopeAdapter {
     },
     setFlag: () => undefined,
     setSpeed: () => undefined,
+    setDisplay: () => undefined,
+    visiblePlots: () => [],
+    spectrum: () => new Float64Array(0),
+    spectrumInfo: () => null,
+    xyData: () => new Float64Array(0),
+    xyInfo: () => null,
     selected: () => -1,
     rects: () => rects,
   };
@@ -451,20 +497,199 @@ function drawScope(
   ctx.clip();
 
   drawFrame(ctx, rect.x, y, rect.w, rect.h, selected);
-  drawGrid(ctx, rect.x, y, rect.w, rect.h, midY, halfH, scale, gridStepY, pxPerDivX);
 
-  if (info.showFft || info.plotXY || info.plot2d) {
-    // The modes this build does not draw yet; say so rather than showing a
-    // silent, empty grid.
-    drawNote(ctx, rect.x + 8, y + rect.h - 8, t('spectrum and X-Y views are not implemented yet'));
+  if (info.showFft) {
+    drawSpectrum(ctx, adapter, i, info, rect, y);
+  } else if (info.plotXY || info.plot2d) {
+    drawXy(ctx, adapter, i, info, rect, y);
+  } else {
+    drawGrid(ctx, rect.x, y, rect.w, rect.h, midY, halfH, scale, gridStepY, pxPerDivX);
+    for (const plot of info.plots) {
+      drawTrace(ctx, plot, info, rect, midY, halfH);
+    }
+    drawAnnotations(ctx, info, rect, y, gridStepX, gridStepY, stepXSeconds);
   }
 
-  for (const plot of info.plots) {
-    drawTrace(ctx, plot, info, rect, midY, halfH);
-  }
-
-  drawAnnotations(ctx, info, rect, y, gridStepX, gridStepY, stepXSeconds);
   drawSettingsWheel(ctx, rect, y);
+  ctx.restore();
+}
+
+/**
+ * The FFT spectrum view, matching `Scope.drawFFT` and `web-next`'s
+ * `ScopeChart.paintSpectrum`.
+ */
+function drawSpectrum(
+  ctx: CanvasRenderingContext2D,
+  adapter: ScopeAdapter,
+  i: number,
+  info: ScopeInfo,
+  rect: ScopeRect,
+  y: number,
+): void {
+  const visible = adapter.visiblePlots(i);
+  const plotIndex = visible[0] ?? 0;
+  const magnitudes = adapter.spectrum(i, plotIndex);
+  const header = adapter.spectrumInfo(i, plotIndex);
+  const plot = info.plots[plotIndex] ?? info.plots[0];
+  const color = plot?.color ?? '#ff0000';
+  const log = info.logSpectrum && header !== null;
+
+  let peak = 0;
+  for (let k = 0; k < magnitudes.length; k++) {
+    const v = magnitudes[k];
+    if (v !== undefined && Number.isFinite(v)) peak = Math.max(peak, v);
+  }
+
+  const nyquist = header?.nyquistHz ?? 0;
+  const bins = Math.max(1, magnitudes.length);
+  const hzPerPx = nyquist / Math.max(1, rect.w);
+  const stepHz = niceStep(1e-9, hzPerPx * 80);
+
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#404040';
+  ctx.beginPath();
+  if (nyquist > 0) {
+    for (let hz = 0; hz <= nyquist; hz += stepHz) {
+      const gx = Math.round(rect.x + (hz / nyquist) * rect.w) + 0.5;
+      ctx.moveTo(gx, y);
+      ctx.lineTo(gx, y + rect.h);
+    }
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = '#808080';
+  ctx.beginPath();
+  ctx.moveTo(rect.x, Math.round(y + rect.h) - 0.5);
+  ctx.lineTo(rect.x + rect.w, Math.round(y + rect.h) - 0.5);
+  ctx.stroke();
+
+  const scale = header?.scale ?? 0;
+  const ymult = rect.h / 10;
+  let peakBin = -1;
+  let peakY = y + rect.h;
+
+  if (magnitudes.length > 0) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let k = 0; k < bins; k++) {
+      const mag = magnitudes[k];
+      if (mag === undefined || !Number.isFinite(mag)) continue;
+      let py: number;
+      if (log) {
+        const floor = scale > 0 ? scale : 1e-12;
+        py = y + rect.h - (Math.log(Math.max(mag, 1e-15)) - Math.log(floor)) * ymult;
+      } else {
+        py = y + rect.h - (mag / Math.max(1e-12, peak)) * (rect.h - 2);
+      }
+      py = Math.max(y, Math.min(y + rect.h, py));
+      const px = rect.x + (k / bins) * rect.w;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+      if (k > 0 && py < peakY) {
+        peakY = py;
+        peakBin = k;
+      }
+    }
+    ctx.stroke();
+  }
+
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  if (peakBin > 0 && header !== null) {
+    const hz = peakBin * header.binHz;
+    const px = rect.x + (peakBin / bins) * rect.w;
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(px), y, 1, rect.h);
+    const peakLabel = unitText(hz, 'Hz');
+    ctx.fillText(
+      peakLabel,
+      Math.min(rect.x + rect.w - ctx.measureText(peakLabel).width - 4, px + 4),
+      Math.max(y + 16, peakY - 12),
+    );
+  }
+
+  ctx.fillStyle = '#d0d0d0';
+  const label = info.text ?? plot?.label ?? '';
+  if (label) ctx.fillText(`${label} (${t('Spectrum')})`, rect.x + 6, y + 3);
+  if (header !== null && nyquist > 0) {
+    const nyqText = unitText(nyquist, 'Hz');
+    ctx.fillText(nyqText, rect.x + rect.w - ctx.measureText(nyqText).width - 4, y + 3);
+  }
+  ctx.restore();
+}
+
+/** The X-Y (Lissajous) locus, drawn from the core's XY ring buffer. */
+function drawXy(
+  ctx: CanvasRenderingContext2D,
+  adapter: ScopeAdapter,
+  i: number,
+  info: ScopeInfo,
+  rect: ScopeRect,
+  y: number,
+): void {
+  const points = adapter.xyData(i);
+  const header = adapter.xyInfo(i);
+  const scaleX = header?.scaleX && header.scaleX > 0 ? header.scaleX : 1;
+  const scaleY = header?.scaleY && header.scaleY > 0 ? header.scaleY : 1;
+
+  const midX = rect.x + rect.w / 2;
+  const midY = y + rect.h / 2;
+  const halfW = rect.w / 2;
+  const halfH = rect.h / 2;
+
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#404040';
+  ctx.beginPath();
+  for (let k = -4; k <= 4; k++) {
+    if (k === 0) continue;
+    const gx = Math.round(midX + (k / 4) * halfW) + 0.5;
+    const gy = Math.round(midY + (k / 4) * halfH) + 0.5;
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + rect.h);
+    ctx.moveTo(rect.x, gy);
+    ctx.lineTo(rect.x + rect.w, gy);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = '#808080';
+  ctx.beginPath();
+  ctx.moveTo(rect.x, Math.round(midY) + 0.5);
+  ctx.lineTo(rect.x + rect.w, Math.round(midY) + 0.5);
+  ctx.moveTo(Math.round(midX) + 0.5, y);
+  ctx.lineTo(Math.round(midX) + 0.5, y + rect.h);
+  ctx.stroke();
+
+  const color = info.plots[0]?.color ?? '#ff0000';
+  ctx.strokeStyle = color;
+  ctx.beginPath();
+  let started = false;
+  for (let k = 0; k + 1 < points.length; k += 2) {
+    const pxVal = points[k];
+    const pyVal = points[k + 1];
+    if (pxVal === undefined || pyVal === undefined) continue;
+    if (!Number.isFinite(pxVal) || !Number.isFinite(pyVal)) continue;
+    const px = midX + (pxVal / scaleX) * halfW;
+    const py = midY - (pyVal / scaleY) * halfH;
+    if (!started) {
+      ctx.moveTo(px, py);
+      started = true;
+    } else {
+      ctx.lineTo(px, py);
+    }
+  }
+  ctx.stroke();
+
+  ctx.fillStyle = '#d0d0d0';
+  ctx.font = '11px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const label = info.text ?? info.plots[0]?.label ?? '';
+  ctx.fillText(label ? `${label} (X-Y)` : 'X-Y', rect.x + 6, y + 3);
   ctx.restore();
 }
 
@@ -932,7 +1157,35 @@ export function openScopeSettings(adapter: ScopeAdapter, scopeIndex: number): vo
   hScale.append(slower, faster, speedLabel);
   showSpeed();
 
+  // Display mode: Time / Spectrum / X-Y.
+  const displayRow = document.createElement('div');
+  displayRow.className = 'edit-row';
+  const displayMode = (label: string, on: boolean, modeName: string): void => {
+    const wrap = document.createElement('label');
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = `scope-display-${scopeIndex}`;
+    radio.checked = on;
+    radio.addEventListener('change', () => {
+      if (radio.checked) adapter.setDisplay(scopeIndex, modeName);
+    });
+    const span = document.createElement('span');
+    span.textContent = t(label);
+    wrap.append(radio, span);
+    displayRow.append(wrap);
+  };
+  const isFft = info.showFft;
+  const isXy = !isFft && (info.plotXY || info.plot2d);
+  displayMode('Time', !isFft && !isXy, 'time');
+  displayMode('Spectrum', isFft, 'fft');
+  displayMode('X-Y', isXy, 'xy');
+
   body.append(
+    section('Display'),
+    displayRow,
+    checkbox(t('Log Spectrum'), info.logSpectrum, (on) =>
+      adapter.setFlag(scopeIndex, FLAG.LOG_SPECTRUM, on),
+    ),
     section('Vertical Scale'),
     vScale,
     section('Horizontal Scale'),

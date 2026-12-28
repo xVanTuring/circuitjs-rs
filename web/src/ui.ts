@@ -19,6 +19,7 @@ import { t } from './i18n';
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from './lzstring';
 import { TextMeasurer, replay, viewTransform } from './renderer';
 import { drawScopeStrip, openScopeSettings, probeScopes, scopeAt, settingsWheelAt, type ScopeAdapter } from './scopes';
+import { MeasurementPanel } from './probes';
 import { SerialConsole } from './serial-console';
 import {
   MOD_ALT,
@@ -105,6 +106,7 @@ export class CircuitApp {
   private scopeProbeAge = 1000;
   private stripFraction = 0;
   private console: SerialConsole;
+  private probes: MeasurementPanel;
   private setupItems: CircuitEntry[] | null = null;
   private messages: string[] = [];
   private readyFlag = false;
@@ -165,6 +167,8 @@ export class CircuitApp {
 
     this.console = new SerialConsole(cfg.sim);
     if (this.console.element) main.appendChild(this.console.element);
+
+    this.probes = new MeasurementPanel(cfg.sim, (msg) => this.message(msg));
 
     this.sidebar = document.createElement('div');
     this.sidebar.className = 'sidebar';
@@ -251,6 +255,7 @@ export class CircuitApp {
       this.resize();
       this.sim.zoomToFit();
     }
+    this.probes.refresh();
     this.draw();
     if (this.pendingText) {
       this.lastGoodText = this.pendingText.text;
@@ -703,6 +708,7 @@ export class CircuitApp {
     for (const m of MODE_ENTRIES) {
       this.menuItem(p, `${t(m.label)} ${m.hint ?? ''}`.trim(), () => this.sim.setMouseMode(m.mode));
     }
+    p.classList.add('scroll');
   }
 
   private buildScopesMenu(p: HTMLElement): void {
@@ -717,13 +723,18 @@ export class CircuitApp {
     }
   }
 
-  /**
-   * The scope arrangement commands have no counterpart in the frozen API: they
-   * mutate `Scope.position`, which the core keeps but does not expose. The menu
-   * entries are kept (the original has them) and say so rather than failing
-   * silently.
-   */
   private scopeAction(action: string): void {
+    const count = this.sim.scopeCount();
+    if (action === 'stackAll') {
+      for (let i = 0; i < count; i++) this.sim.setScopePosition(i, 0);
+      this.message(`${t('Stack All')} (${count})`);
+      return;
+    }
+    if (action === 'unstackAll') {
+      for (let i = 0; i < count; i++) this.sim.setScopePosition(i, i);
+      this.message(`${t('Unstack All')} (${count})`);
+      return;
+    }
     const fn = (this.sim as unknown as Record<string, unknown>)[action];
     if (typeof fn === 'function') {
       (fn as () => void).call(this.sim);
@@ -873,6 +884,7 @@ export class CircuitApp {
     this.titleLabel = document.createElement('div');
     this.titleLabel.className = 'side-title';
     s.append(label, this.titleLabel);
+    if (this.probes.element) s.appendChild(this.probes.element);
 
     this.syncSidebar();
   }
@@ -1007,6 +1019,7 @@ export class CircuitApp {
     this.circuitName = '';
     this.sim.setTitle('');
     this.sim.zoomToFit();
+    this.probes.invalidate();
     this.syncSidebar();
     this.setStatus(t('new blank circuit'));
   }
@@ -1029,6 +1042,7 @@ export class CircuitApp {
     // Element indices are positions in the new list, so any console attached
     // to the old boards belongs to elements that no longer exist.
     this.console.reset();
+    this.probes.invalidate();
     this.syncSidebar();
     this.setStatus(
       skipped === 0 ? `${name || 'circuit'} loaded` : `${name || 'circuit'}: ${skipped} element line(s) skipped`,
@@ -1123,6 +1137,7 @@ export class CircuitApp {
       step: (ms: number) => {
         this.refreshScopes();
         this.sim.run(ms);
+        this.probes.refresh();
         this.draw();
       },
       drawnTexts: () => this.sim.texts().split('\u001f').filter((s) => s.length > 0),
