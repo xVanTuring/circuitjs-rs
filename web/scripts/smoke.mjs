@@ -84,6 +84,10 @@ async function main() {
   const { server, port } = await serve(dist);
   // The installed Google Chrome, so `npx playwright install` is not needed.
   const browser = await chromium.launch({ channel: 'chrome' });
+  cleanup = async () => {
+    await browser.close().catch(() => {});
+    server.close();
+  };
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
 
   const consoleErrors = [];
@@ -729,10 +733,17 @@ async function main() {
   await page.screenshot({ path: shot });
   process.stdout.write(`screenshot: ${shot}\n`);
 
-  await browser.close();
-  server.close();
+  await cleanup();
 }
 
-main().catch((err) => {
-  fail(err?.stack ?? String(err));
-});
+/** Set once the browser and static server exist; closes both on normal or error exit. */
+let cleanup = async () => {};
+
+main()
+  .catch(async (err) => {
+    fail(err?.stack ?? String(err));
+    await cleanup();
+  })
+  .finally(() => {
+    if ((process.exitCode ?? 0) !== 0) process.exit(process.exitCode);
+  });
