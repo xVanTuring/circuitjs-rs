@@ -105,6 +105,7 @@ export function showEditDialog(sim: SimLike, index: number, onChanged?: () => vo
   interface Entry {
     row: EditRow;
     index: number;
+    isText?: boolean;
     read: () => number | string | null;
     mark?: (bad: boolean) => void;
   }
@@ -167,8 +168,11 @@ export function showEditDialog(sim: SimLike, index: number, onChanged?: () => vo
           const ta = document.createElement('textarea');
           ta.rows = 4;
           ta.value = row.text ?? '';
+          if (!hasTextSetter(sim)) {
+            ta.readOnly = true;
+          }
           cell.appendChild(ta);
-          entries.push({ row, index: rowIndex, read: () => ta.value });
+          entries.push({ row, index: rowIndex, isText: true, read: () => ta.value });
           if (!hasTextSetter(sim)) {
             const note = document.createElement('div');
             note.className = 'edit-note';
@@ -182,14 +186,20 @@ export function showEditDialog(sim: SimLike, index: number, onChanged?: () => vo
         default: {
           const input = document.createElement('input');
           input.type = 'text';
-          input.value = fmt(row.value, 6);
-          if (row.text) input.title = row.text;
-          const bad = (isBad: boolean): void => {
-            input.classList.toggle('invalid', isBad);
-          };
-          input.addEventListener('input', () => bad(parseUnits(input.value) === null));
-          cell.appendChild(input);
-          entries.push({ row, index: rowIndex, read: () => parseUnits(input.value), mark: bad });
+          if (row.text !== undefined) {
+            input.value = row.text;
+            if (!hasTextSetter(sim)) input.readOnly = true;
+            cell.appendChild(input);
+            entries.push({ row, index: rowIndex, isText: true, read: () => input.value });
+          } else {
+            input.value = fmt(row.value, 6);
+            const bad = (isBad: boolean): void => {
+              input.classList.toggle('invalid', isBad);
+            };
+            input.addEventListener('input', () => bad(parseUnits(input.value) === null));
+            cell.appendChild(input);
+            entries.push({ row, index: rowIndex, read: () => parseUnits(input.value), mark: bad });
+          }
           break;
         }
       }
@@ -213,7 +223,7 @@ export function showEditDialog(sim: SimLike, index: number, onChanged?: () => vo
         anyBad = true;
         continue;
       }
-      if (entry.row.widget === 'textarea') {
+      if (entry.isText) {
         const setter = (sim as SimWithTextSetter).setEditText;
         if (typeof setter === 'function') setter.call(sim, index, entry.index, String(value));
         continue;

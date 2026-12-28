@@ -166,6 +166,8 @@ impl ProbeElm {
         // V going up: track the maximum.
         if v > self.max_v && self.increasing_v {
             self.max_v = v;
+            self.increasing_v = true;
+            self.decreasing_v = false;
         }
         if v < self.max_v && self.increasing_v {
             self.last_max_v = self.max_v;

@@ -502,8 +502,9 @@ p 48 32 48 48 1 0 0
             "\"rows\":[",
             // The headline: the divider's 5 V, formatted by the core's units.
             "{\"name\":\"Value\",\"value\":5,\"unit\":\"V\",\"text\":\"5 V\"}",
-            // The constant input's mean square is 25, so the RMS is 5 V too.
-            "{\"name\":\"Vrms\",\"value\":5,\"unit\":\"V\",\"text\":\"5 V\"}",
+            // A constant DC input never turns round, so Vrms/Vmax stay at 0
+            // (matching the original's ProbeElm and TestPointElm).
+            "{\"name\":\"Vrms\",\"value\":0,\"unit\":\"V\",\"text\":\"0 V\"}",
             "{\"name\":\"Vmax\",\"value\":0,\"unit\":\"V\",\"text\":\"0 V\"}",
         ] {
             assert!(json.contains(expected), "missing {expected} in {json}");

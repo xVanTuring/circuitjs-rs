@@ -150,6 +150,7 @@ export class Session {
     this.options = new OptionSet(backend.sim);
     this.mouseMode = backend.sim.mouseMode();
     this.setRunning(this.running);
+    backend.sim.setEditable?.(this.editable);
     // The option set only exists now, so anything that read an option before this
     // point (the sliders, the tick marks) is holding the fallback 0.
     this.optionsVersion++;
@@ -292,6 +293,11 @@ export class Session {
   }
 
   // ------------------------------------------------------------------- editing
+
+  setEditable(on: boolean): void {
+    this.editable = on;
+    this.sim?.setEditable?.(on);
+  }
 
   private guardEditable(): boolean {
     if (this.editable) return true;

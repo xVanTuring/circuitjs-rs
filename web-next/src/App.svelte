@@ -144,7 +144,7 @@
         break;
       }
       case 'edit-enabled':
-        session.editable = command.enabled;
+        session.setEditable(command.enabled);
         session.message(command.enabled ? t('editing enabled') : t('editing disabled'));
         break;
       case 'scopes': {
@@ -170,6 +170,10 @@
         break;
       case 'edit-element':
         contextAt = null;
+        if (!session.editable) {
+          session.message(t('editing is disabled'));
+          break;
+        }
         editingIndex = command.index;
         break;
       case 'element-command': {

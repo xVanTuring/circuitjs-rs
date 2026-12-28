@@ -53,7 +53,10 @@ pub(super) const INC: u16 = 0x9403;
 pub(super) const DEC: u16 = 0x940A;
 pub(super) const LSR: u16 = 0x9406;
 pub(super) const ROR: u16 = 0x9407;
-pub(super) const ROL: u16 = 0x940F;
+/// `ROL Rd` is an assembler alias for `ADC Rd, Rd` (`0001 11dd dddd dddd`).
+pub(super) fn rol(d: u16) -> u16 {
+    rr(ADC, d, d)
+}
 pub(super) const COM: u16 = 0x9400;
 pub(super) const NEG: u16 = 0x9401;
 pub(super) const SWAP: u16 = 0x9402;

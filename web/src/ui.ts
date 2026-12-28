@@ -130,6 +130,7 @@ export class CircuitApp {
     this.opts = new OptionSet(cfg.sim);
     this.showInfoBox = cfg.showInfoBox;
     this.editable = cfg.editable;
+    this.sim.setEditable?.(this.editable);
     this.onFatal = cfg.onFatal;
     this.resizeObserver = new ResizeObserver(() => this.resize());
 
@@ -497,6 +498,7 @@ export class CircuitApp {
         e.preventDefault();
         const [x, y] = this.point(e);
         this.guard('double-click', () => {
+          if (!this.editable) return;
           this.sim.mouseMove(x, y);
           const index = this.sim.mouseElm();
           if (index < 0) return;
@@ -770,6 +772,7 @@ export class CircuitApp {
     }
     this.menuItem(p, t('Disable Editing'), () => {
       this.editable = !this.editable;
+      this.sim.setEditable?.(this.editable);
       this.message(this.editable ? t('editing enabled') : t('editing disabled'));
     }, { checked: !this.editable });
   }

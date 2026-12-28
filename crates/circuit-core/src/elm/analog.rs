@@ -46,15 +46,7 @@
 //!
 //! 1. **Deterministic node numbering** — see above. The original's hash order
 //!    only ever affected which internal node got which number.
-//! 2. **No `setParentList`.** The original called it on every child before
-//!    stamping, and `CCCSElm`/`CCVSElm` used it to borrow a sibling voltage
-//!    source in SPICE mode. `Elm::set_parent_list` takes an immutable slice,
-//!    which cannot be borrowed alongside the mutable borrow of the child it is
-//!    called on, and `Simulator::stamp_circuit` (owned by another workstream)
-//!    never calls it at all. SPICE-style CCVS/CCCS therefore fall back to
-//!    stamping their own sense source; see the `TODO(analog)` above
-//!    [`cc_spice_style`].
-//! 3. **A composite whose children were not saved keeps them.** The original
+//! 2. **A composite whose children were not saved keeps them.** The original
 //!    consumed one token per child and threw when the line ran out; here the
 //!    child built from the model string stands, so a truncated line still
 //!    loads.
@@ -81,8 +73,8 @@ use crate::elm::passive::{CapacitorElm, ResistorElm};
 use crate::elm::semiconductor::TransistorElm;
 use crate::elm::sources::CurrentElm;
 use crate::elm::{
-    draw_open_polygon, draw_thick_circle, draw_thick_line, draw_thick_polygon, Base, EditInfo, Elm,
-    ElmKind, NodeRef,
+    collect_sibling_voltage_sources, draw_open_polygon, draw_thick_circle, draw_thick_line,
+    draw_thick_polygon, Base, EditInfo, Elm, ElmKind, NodeRef, SiblingVoltageSource,
 };
 use crate::expr::{Expr, ExprState};
 use crate::geom::{interp_point, interp_point2, interp_point_offset, Point, Polygon};
@@ -553,10 +545,10 @@ impl CompositeElm {
     }
 
     pub fn stamp(&mut self, st: &mut State) {
-        // The original also calls `setParentList(compElmList)` on each child
-        // here. `Elm::set_parent_list` takes an immutable slice, which cannot be
-        // borrowed alongside the mutable borrow of the child it is called on, so
-        // the port does not call it — see the note on `CCCSElm`.
+        let siblings = collect_sibling_voltage_sources(&self.comp_elm_list);
+        for e in self.comp_elm_list.iter_mut() {
+            e.set_parent_list(&siblings);
+        }
         for e in self.comp_elm_list.iter_mut() {
             e.stamp(st);
         }
@@ -3364,35 +3356,58 @@ impl Elm for VcvsElm {
 /// `CCVSElm.FLAG_SPICE` / `CCCSElm.FLAG_SPICE`.
 const CCS_FLAG_SPICE: i32 = 2;
 
-/// The CCVS/CCCS input pairs.
-///
-/// The original's SPICE mode borrows a voltage source that is already across an
-/// input pair rather than adding one of its own, which it discovers in
-/// `setParentList`. Nothing in this port calls `Elm::set_parent_list` — the
-/// simulator's `stamp_circuit` (in `sim.rs`, owned by another workstream) does
-/// not — so the SPICE flag is accepted and round-tripped but the element always
-/// uses the self-contained wiring: a 0 V source across each input pair. That is
-/// functionally equivalent for every circuit the bundled corpus contains.
-///
-/// TODO(analog): to restore SPICE mode, `Simulator::stamp_circuit` must call
-/// `ce.set_parent_list(&self.elms)` before `ce.stamp()`, and `set_parent_list`
-/// must record the sibling voltage-source indices. The Java body is:
-///
-/// ```java
-/// void setParentList(Vector<CircuitElm> elmList) {
-///     if (!isSpiceStyle()) return;
-///     voltageSources = new VoltageElm[inputPairCount];
-///     for (i = 0; i != inputCount; i += 2)
-///         for (j = 0; j != elmList.size(); j++) {
-///             CircuitElm ce = elmList.get(j);
-///             if (!(ce instanceof VoltageElm)) continue;
-///             if (ce.getNode(1) == nodes[i] && ce.getNode(0) == nodes[i+1])
-///                 voltageSources[i/2] = (VoltageElm)ce;
-///         }
-/// }
-/// ```
+/// Whether the CCVS/CCCS operates in SPICE mode: borrowing an existing
+/// `VoltageElm` across each input pair instead of stamping a 0 V sense source
+/// of its own.
 fn cc_spice_style(flags: i32) -> bool {
     flags & CCS_FLAG_SPICE != 0
+}
+
+/// Match each input pair `(nodes[i], nodes[i+1])` against sibling voltage
+/// sources (`ce.getNode(1) == nodes[i] && ce.getNode(0) == nodes[i+1]`),
+/// matching Java's `CCVSElm.setParentList` / `CCCSElm.setParentList`.
+fn cc_find_sense_sources(
+    v: &VccsElm,
+    pair_count: usize,
+    siblings: &[SiblingVoltageSource],
+) -> Vec<Option<i32>> {
+    let mut found = vec![None; pair_count];
+    for i in (0..v.input_count).step_by(2) {
+        for svs in siblings {
+            if svs.node1 == v.base.nodes[i] && svs.node0 == v.base.nodes[i + 1] {
+                found[i / 2] = Some(svs.volt_source);
+            }
+        }
+    }
+    found
+}
+
+/// Bind each input pair's `volt_source` in SPICE mode from `sense`, or stamp
+/// internal 0 V sense sources in standard mode.
+fn cc_stamp_inputs(v: &mut VccsElm, spice: bool, sense: &[Option<i32>], st: &mut State) {
+    if spice {
+        for i in (0..v.input_count).step_by(2) {
+            v.chip.pins[i + 1].volt_source = sense.get(i / 2).copied().flatten().unwrap_or(-1);
+        }
+    } else {
+        cc_stamp_sense_sources(v, st);
+    }
+}
+
+/// Refresh each input pair's current from the solved sibling voltage-source
+/// currents in SPICE mode.
+fn cc_refresh_spice_currents(v: &mut VccsElm, pair_count: usize, st: &State) {
+    for i in 0..pair_count {
+        let vs = v.chip.pins[i * 2 + 1].volt_source;
+        v.chip.pins[i * 2 + 1].current = if vs >= 0 {
+            st.voltage_source_currents
+                .get(vs as usize)
+                .copied()
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+    }
 }
 
 /// `CCVS/CCCS.setupPins`.
@@ -3463,6 +3478,7 @@ pub struct CcvsElm {
     pub input_pair_count: usize,
     pub output_vs: i32,
     pub last_currents: Vec<f64>,
+    pub sense_volt_sources: Vec<Option<i32>>,
 }
 
 impl CcvsElm {
@@ -3472,11 +3488,13 @@ impl CcvsElm {
             input_pair_count: 1,
             output_vs: 0,
             last_currents: Vec::new(),
+            sense_volt_sources: Vec::new(),
         };
         e.v.set_expr("2*a");
         e.v.chip.set_size(2, &mut e.v.base.flags);
         e.input_pair_count = cc_setup_pins(&mut e.v, "V+", true, "V-");
         e.last_currents = vec![0.0; e.input_pair_count];
+        e.sense_volt_sources = vec![None; e.input_pair_count];
         e
     }
 
@@ -3486,9 +3504,11 @@ impl CcvsElm {
             input_pair_count: 0,
             output_vs: 0,
             last_currents: Vec::new(),
+            sense_volt_sources: Vec::new(),
         };
         e.input_pair_count = cc_setup_pins(&mut e.v, "V+", true, "V-");
         e.last_currents = vec![0.0; e.input_pair_count];
+        e.sense_volt_sources = vec![None; e.input_pair_count];
         e
     }
 
@@ -3524,8 +3544,11 @@ impl Elm for CcvsElm {
         self.v.chip.post(n)
     }
     fn voltage_source_count(&self) -> usize {
-        // Java returns 1 in SPICE mode; see the note above.
-        1 + self.input_pair_count
+        if self.is_spice_style() {
+            1
+        } else {
+            1 + self.input_pair_count
+        }
     }
     fn resizable(&self) -> bool {
         self.v.resizable()
@@ -3534,8 +3557,15 @@ impl Elm for CcvsElm {
     fn set_points(&mut self) {
         self.v.set_points();
     }
+    fn set_parent_list(&mut self, siblings: &[SiblingVoltageSource]) {
+        if !self.is_spice_style() {
+            return;
+        }
+        self.sense_volt_sources = cc_find_sense_sources(&self.v, self.input_pair_count, siblings);
+    }
     fn stamp(&mut self, st: &mut State) {
-        cc_stamp_sense_sources(&self.v, st);
+        let spice = self.is_spice_style();
+        cc_stamp_inputs(&mut self.v, spice, &self.sense_volt_sources, st);
         let count = self.v.input_count;
         let vn2 = self.v.chip.pins[count].volt_source as usize;
         self.output_vs = vn2 as i32;
@@ -3548,6 +3578,9 @@ impl Elm for CcvsElm {
     }
     fn do_step(&mut self, st: &mut State) {
         let converge_limit = VccsElm::converge_limit(st) * 0.1;
+        if self.is_spice_style() {
+            cc_refresh_spice_currents(&mut self.v, self.input_pair_count, st);
+        }
         for i in 0..self.input_pair_count {
             let cur = self.v.chip.pins[i * 2 + 1].current;
             if (cur - self.last_currents[i]).abs() > converge_limit {
@@ -3565,9 +3598,13 @@ impl Elm for CcvsElm {
             let v0 = expr.eval(&mut self.v.expr_state);
             let mut rs = v0;
             for i in 0..self.input_pair_count {
+                let vs = self.v.chip.pins[i * 2 + 1].volt_source;
+                if vs < 0 {
+                    continue;
+                }
                 let cur = self.v.chip.pins[i * 2 + 1].current;
                 let mut dv = cur - self.last_currents[i];
-                let vni = self.v.chip.pins[i * 2 + 1].volt_source + st.node_count();
+                let vni = vs + st.node_count();
                 if dv.abs() < 1e-6 {
                     dv = 1e-6;
                 }
@@ -3593,22 +3630,27 @@ impl Elm for CcvsElm {
         self.last_currents = vec![0.0; self.input_pair_count];
     }
     fn set_voltage_source(&mut self, j: usize, vs: i32) {
-        self.v.set_voltage_source_common(j, vs);
+        if self.is_spice_style() {
+            let count = self.v.input_count;
+            self.v.chip.pins[count].volt_source = vs;
+        } else {
+            self.v.set_voltage_source_common(j, vs);
+        }
     }
     fn set_current(&mut self, vn: i32, c: f64) {
-        for k in (0..self.v.input_count).step_by(2) {
-            if self.v.chip.pins[k + 1].volt_source == vn {
-                self.v.chip.pins[k].current = -c;
-                self.v.chip.pins[k + 1].current = c;
-                return;
+        if !self.is_spice_style() {
+            for k in (0..self.v.input_count).step_by(2) {
+                if self.v.chip.pins[k + 1].volt_source == vn {
+                    self.v.chip.pins[k].current = -c;
+                    self.v.chip.pins[k + 1].current = c;
+                    return;
+                }
             }
         }
-        // The original falls through to `pins[i]`, with `i` left at the last
-        // loop value; for the usual single input pair that is 0, which is the
-        // output source.
-        if self.v.chip.pins[0].volt_source == vn {
-            self.v.chip.pins[0].current = c;
-            self.v.chip.pins[1].current = -c;
+        let out = self.v.input_count;
+        if self.v.chip.pins[out].volt_source == vn {
+            self.v.chip.pins[out].current = c;
+            self.v.chip.pins[out + 1].current = -c;
         }
     }
     fn get_current_into_node(&self, n: usize) -> f64 {
@@ -3647,6 +3689,7 @@ impl Elm for CcvsElm {
             self.v.input_count = ei.value as usize;
             self.input_pair_count = cc_setup_pins(&mut self.v, "V+", true, "V-");
             self.last_currents = vec![0.0; self.input_pair_count];
+            self.sense_volt_sources = vec![None; self.input_pair_count];
             self.v.set_points();
             return;
         }
@@ -3662,6 +3705,7 @@ pub struct CccsElm {
     pub v: VccsElm,
     pub input_pair_count: usize,
     pub last_currents: Vec<f64>,
+    pub sense_volt_sources: Vec<Option<i32>>,
 }
 
 impl CccsElm {
@@ -3670,11 +3714,13 @@ impl CccsElm {
             v: VccsElm::new(x, y),
             input_pair_count: 1,
             last_currents: Vec::new(),
+            sense_volt_sources: Vec::new(),
         };
         e.v.set_expr("2*a");
         e.v.chip.set_size(2, &mut e.v.base.flags);
         e.input_pair_count = cc_setup_pins(&mut e.v, "O+", true, "O-");
         e.last_currents = vec![0.0; e.input_pair_count];
+        e.sense_volt_sources = vec![None; e.input_pair_count];
         e
     }
 
@@ -3691,9 +3737,11 @@ impl CccsElm {
             v: VccsElm::undump(x1, y1, x2, y2, f, toks),
             input_pair_count: 0,
             last_currents: Vec::new(),
+            sense_volt_sources: Vec::new(),
         };
         e.input_pair_count = cc_setup_pins(&mut e.v, "O+", true, "O-");
         e.last_currents = vec![0.0; e.input_pair_count];
+        e.sense_volt_sources = vec![None; e.input_pair_count];
         e
     }
 
@@ -3729,7 +3777,11 @@ impl Elm for CccsElm {
         self.v.chip.post(n)
     }
     fn voltage_source_count(&self) -> usize {
-        self.input_pair_count
+        if self.is_spice_style() {
+            0
+        } else {
+            self.input_pair_count
+        }
     }
     fn resizable(&self) -> bool {
         self.v.resizable()
@@ -3738,8 +3790,15 @@ impl Elm for CccsElm {
     fn set_points(&mut self) {
         self.v.set_points();
     }
+    fn set_parent_list(&mut self, siblings: &[SiblingVoltageSource]) {
+        if !self.is_spice_style() {
+            return;
+        }
+        self.sense_volt_sources = cc_find_sense_sources(&self.v, self.input_pair_count, siblings);
+    }
     fn stamp(&mut self, st: &mut State) {
-        cc_stamp_sense_sources(&self.v, st);
+        let spice = self.is_spice_style();
+        cc_stamp_inputs(&mut self.v, spice, &self.sense_volt_sources, st);
         let count = self.v.input_count;
         st.stamp_non_linear(self.v.base.nodes[count]);
         st.stamp_non_linear(self.v.base.nodes[count + 1]);
@@ -3753,6 +3812,9 @@ impl Elm for CccsElm {
             return;
         }
         let converge_limit = VccsElm::converge_limit(st) * 0.1;
+        if self.is_spice_style() {
+            cc_refresh_spice_currents(&mut self.v, self.input_pair_count, st);
+        }
         for i in 0..self.input_pair_count {
             let cur = self.v.chip.pins[i * 2 + 1].current;
             if (cur - self.last_currents[i]).abs() > converge_limit {
@@ -3771,6 +3833,10 @@ impl Elm for CccsElm {
             self.v.chip.pins[count].current = v0;
             self.v.chip.pins[count + 1].current = -v0;
             for i in 0..self.input_pair_count {
+                let vs = self.v.chip.pins[i * 2 + 1].volt_source;
+                if vs < 0 {
+                    continue;
+                }
                 let cur = self.v.chip.pins[i * 2 + 1].current;
                 let mut dv = cur - self.last_currents[i];
                 if dv.abs() < 1e-6 {
@@ -3787,7 +3853,7 @@ impl Elm for CccsElm {
                 st.stamp_cccs(
                     self.v.base.nodes[count + 1],
                     self.v.base.nodes[count],
-                    self.v.chip.pins[i * 2 + 1].volt_source as usize,
+                    vs as usize,
                     dx,
                 );
                 rs -= dx * cur;
@@ -3803,7 +3869,12 @@ impl Elm for CccsElm {
         self.last_currents = vec![0.0; self.input_pair_count];
     }
     fn set_voltage_source(&mut self, j: usize, vs: i32) {
-        self.v.set_voltage_source_common(j, vs);
+        if self.is_spice_style() {
+            let count = self.v.input_count;
+            self.v.chip.pins[count].volt_source = vs;
+        } else {
+            self.v.set_voltage_source_common(j, vs);
+        }
     }
     fn set_current(&mut self, vn: i32, c: f64) {
         for i in (0..self.v.input_count).step_by(2) {
@@ -3856,6 +3927,7 @@ impl Elm for CccsElm {
             self.v.input_count = ei.value as usize;
             self.input_pair_count = cc_setup_pins(&mut self.v, "O+", true, "O-");
             self.last_currents = vec![0.0; self.input_pair_count];
+            self.sense_volt_sources = vec![None; self.input_pair_count];
             self.v.set_points();
             return;
         }
@@ -6357,6 +6429,228 @@ mod tests {
         let e = first(&s);
         assert_eq!(e.voltage_source_count(), 3);
         assert_eq!(e.post_count(), 6);
+    }
+
+    #[test]
+    fn spice_ccvs_and_cccs_omit_internal_sense_sources() {
+        let ccvs = sim("214 32 32 128 32 2 4 1000*a");
+        assert_eq!(first(&ccvs).voltage_source_count(), 1);
+        let cccs = sim("215 32 32 128 32 2 4 2*a");
+        assert_eq!(first(&cccs).voltage_source_count(), 0);
+    }
+
+    #[test]
+    fn spice_ccvs_borrows_sibling_voltage_source() {
+        // Place a SPICE-style CCVS (flags=2, 2 inputs, expr="200*a") and read
+        // its exact post coordinates so we can wire a 10 V VoltageElm directly
+        // across A+ (node 1) and A- (node 0). Without SPICE mode this would
+        // stamp a second 0 V source in parallel with the 10 V source and stop
+        // with a voltage-source loop error.
+        let probe = sim("214 160 64 256 64 2 2 200*a");
+        let a_plus = probe.elms[0].post(0);
+        let a_minus = probe.elms[0].post(1);
+        let v_plus = probe.elms[0].post(2);
+        let v_minus = probe.elms[0].post(3);
+
+        // 10 V DC source with post 0 at A- (ground) and post 1 at A+, driving a
+        // 1 kΩ load resistor -> I = +10 mA through the source.
+        // Expected CCVS output: V(V+) - V(V-) = 200 * 0.01 A = 2.0 V,
+        // driving a 1 kΩ output load -> I_out = 2 mA.
+        let text = format!(
+            "214 160 64 256 64 2 2 200*a\n\
+             v {} {} {} {} 0 0 40 10 0 0 0.5\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n",
+            a_minus.x,
+            a_minus.y,
+            a_plus.x,
+            a_plus.y,
+            a_plus.x,
+            a_plus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y + 32,
+            v_plus.x,
+            v_plus.y,
+            v_minus.x,
+            v_minus.y,
+            v_minus.x,
+            v_minus.y,
+            v_minus.x,
+            v_minus.y + 32,
+        );
+        let mut s = sim(&text);
+        s.analyze_circuit();
+        s.run_circuit(20);
+        assert!(
+            s.st.stop_message.is_none(),
+            "unexpected stop: {:?}",
+            s.st.stop_message
+        );
+        // Output voltage across V+ and V- is 200 * 0.01 A = 2.0 V.
+        let v_out = s.elms[0].base().volts[2] - s.elms[0].base().volts[3];
+        assert_close_test(v_out, 2.0, 1e-5);
+        // Output current into V+ node through 1 kΩ load is 2 mA (magnitude).
+        assert_close_test(s.elms[0].get_current_into_node(2).abs(), 0.002, 1e-6);
+    }
+
+    #[test]
+    fn spice_cccs_borrows_sibling_voltage_source() {
+        let probe = sim("215 160 64 256 64 2 2 3*a");
+        let a_plus = probe.elms[0].post(0);
+        let a_minus = probe.elms[0].post(1);
+        let o_plus = probe.elms[0].post(2);
+        let o_minus = probe.elms[0].post(3);
+
+        // 10 V source into 1 kΩ -> I = +10 mA.
+        // CCCS with expr = "3*a" outputs 30 mA into a 1 kΩ load -> 30 V.
+        let text = format!(
+            "215 160 64 256 64 2 2 3*a\n\
+             v {} {} {} {} 0 0 40 10 0 0 0.5\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n",
+            a_minus.x,
+            a_minus.y,
+            a_plus.x,
+            a_plus.y,
+            a_plus.x,
+            a_plus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y + 32,
+            o_plus.x,
+            o_plus.y,
+            o_minus.x,
+            o_minus.y,
+            o_minus.x,
+            o_minus.y,
+            o_minus.x,
+            o_minus.y + 32,
+        );
+        let mut s = sim(&text);
+        s.analyze_circuit();
+        s.run_circuit(20);
+        assert!(
+            s.st.stop_message.is_none(),
+            "unexpected stop: {:?}",
+            s.st.stop_message
+        );
+        let v_out = s.elms[0].base().volts[2] - s.elms[0].base().volts[3];
+        assert_close_test(v_out, 30.0, 1e-4);
+    }
+
+    #[test]
+    fn spice_cccs_inside_composite_borrows_sibling_voltage_source() {
+        // Build a 4-port CustomCompositeModel containing a 0 V VoltageElm
+        // across external nodes 2 (A-, post 0) and 1 (A+, post 1), plus a
+        // SPICE-style CCCS (flags=2, 2 inputs, expr="4*a") across nodes
+        // 1, 2, 3, 4. `CompositeElm::stamp` must call `set_parent_list` on its
+        // children so the CCCS borrows the sibling VoltageElm's source.
+        let model = ". SpiceCccsSub 0 2 2 4 \
+                     ap 1 0 2 am 2 1 2 op 3 0 3 om 4 1 3 \
+                     VoltageElm\\s2\\s1\\rCCCSElm\\s1\\s2\\s3\\s4 \
+                     0\\\\s0\\\\s40\\\\s0\\\\s0\\\\s0\\\\s0.5\\s2\\\\s2\\\\s4*a";
+        let comp_line = "410 160 64 256 64 1 SpiceCccsSub 0\\s0\\s40\\s0\\s0\\s0\\s0.5 2\\s2\\s4*a";
+        let probe = sim(&format!("{model}\n{comp_line}"));
+        assert_eq!(probe.elms[0].post_count(), 4);
+        assert_eq!(probe.elms[0].voltage_source_count(), 1);
+        let p0 = probe.elms[0].post(0); // A+
+        let p1 = probe.elms[0].post(1); // A-
+        let p2 = probe.elms[0].post(2); // O+
+        let p3 = probe.elms[0].post(3); // O-
+
+        // Drive A+ from 10 V through 1 kΩ, with A- grounded:
+        // current enters A+ (VoltageElm post 1) and exits A- (post 0), so
+        // I_vs = -10 mA -> CCCS outputs -40 mA into 1 kΩ load -> -40 V.
+        let text = format!(
+            "{model}\n\
+             {comp_line}\n\
+             v {} {} {} {} 0 0 40 10 0 0 0.5\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n",
+            p1.x,
+            p1.y,
+            p1.x - 64,
+            p1.y,
+            p1.x - 64,
+            p1.y,
+            p0.x,
+            p0.y,
+            p1.x,
+            p1.y,
+            p1.x,
+            p1.y + 32,
+            p2.x,
+            p2.y,
+            p3.x,
+            p3.y,
+            p3.x,
+            p3.y,
+            p3.x,
+            p3.y + 32,
+        );
+        let mut s = sim(&text);
+        s.analyze_circuit();
+        s.run_circuit(20);
+        assert!(
+            s.st.stop_message.is_none(),
+            "unexpected stop: {:?}",
+            s.st.stop_message
+        );
+        let v_out = s.elms[0].base().volts[2] - s.elms[0].base().volts[3];
+        assert_close_test(v_out, -40.0, 1e-4);
+    }
+
+    #[test]
+    fn spice_ccvs_with_missing_sibling_does_not_panic() {
+        let probe = sim("214 160 64 256 64 2 2 200*a");
+        let a_plus = probe.elms[0].post(0);
+        let a_minus = probe.elms[0].post(1);
+        let v_plus = probe.elms[0].post(2);
+        let v_minus = probe.elms[0].post(3);
+
+        // No sibling VoltageElm across A+/A-; only resistors and grounds.
+        let text = format!(
+            "214 160 64 256 64 2 2 200*a\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n\
+             r {} {} {} {} 0 1000\n\
+             g {} {} {} {} 0\n",
+            a_plus.x,
+            a_plus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y,
+            a_minus.x,
+            a_minus.y + 32,
+            v_plus.x,
+            v_plus.y,
+            v_minus.x,
+            v_minus.y,
+            v_minus.x,
+            v_minus.y,
+            v_minus.x,
+            v_minus.y + 32,
+        );
+        let mut s = sim(&text);
+        s.analyze_circuit();
+        s.run_circuit(10);
+        assert!(s.st.stop_message.is_none());
+        let v_out = s.elms[0].base().volts[2] - s.elms[0].base().volts[3];
+        assert_close_test(v_out, 0.0, 1e-6);
     }
 
     #[test]

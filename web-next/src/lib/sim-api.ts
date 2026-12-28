@@ -56,6 +56,8 @@ export interface SimLike {
   mouseElm(): number;
   mouseMode(): string;
   setMouseMode(mode: string): boolean;
+  isEditable?(): boolean;
+  setEditable?(on: boolean): void;
   startAdd(className: string): boolean;
   selectAll(): void;
   clearSelection(): void;
@@ -74,6 +76,8 @@ export interface SimLike {
   elementInfo(i: number): string;
   editRows(i: number): string;
   setEditValue(i: number, row: number, value: number): boolean;
+  /** Write a text or textarea edit row (optional for older `pkg/` builds). */
+  setEditText?(i: number, row: number, text: string): boolean;
   infoLines(): string;
 
   // ---- oscilloscope read-outs the chart panel uses -------------------------

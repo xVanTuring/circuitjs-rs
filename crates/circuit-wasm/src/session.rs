@@ -250,6 +250,11 @@ pub struct Session {
     pub(crate) stale: bool,
     /// `char` from an element's `shortcut()` to the class name to construct.
     pub(crate) shortcuts: HashMap<char, &'static str>,
+    /// When `false` (`?editable=false` or "Disable Editing"), dragging parts,
+    /// resizing handles, adding/deleting elements and editing values are
+    /// blocked, while switches, interactive parts, pan/zoom and selection
+    /// keep working.
+    pub editable: bool,
     /// Last frame's drawing commands, kept so `texts()` can expose the string
     /// table that indexes into them.
     pub dl: DisplayList,
@@ -276,6 +281,7 @@ impl Session {
             scroll: None,
             stale: true,
             shortcuts: HashMap::new(),
+            editable: true,
             dl: DisplayList::new(),
         };
         s.shortcuts = input::shortcut_table();
@@ -489,6 +495,9 @@ impl Session {
     /// `tempMouseMode`: the gesture in progress, or the configured mode when
     /// the button is up.
     fn handles(&self) -> Handles {
+        if !self.editable {
+            return Handles::None;
+        }
         let hovered = self
             .editor
             .mouse_elm
@@ -623,8 +632,34 @@ impl Session {
         }
     }
 
+    pub fn is_editable(&self) -> bool {
+        self.editable
+    }
+
+    pub fn set_editable(&mut self, on: bool) {
+        self.editable = on;
+        if !on {
+            if matches!(
+                self.editor.mode,
+                MouseMode::AddElm
+                    | MouseMode::DragPost
+                    | MouseMode::DragSelected
+                    | MouseMode::DragRow
+                    | MouseMode::DragColumn
+            ) {
+                self.editor.mode = MouseMode::Select;
+            }
+            self.editor.adding = None;
+            self.gesture = Gesture::None;
+            self.scroll = None;
+        }
+    }
+
     /// Arm the next click to create an element of this class.
     pub fn start_add(&mut self, class: &str) -> bool {
+        if !self.editable {
+            return false;
+        }
         if registry::construct_element(class, 0, 0).is_none() {
             return false;
         }
@@ -646,6 +681,9 @@ impl Session {
     }
 
     pub fn delete_selection(&mut self) {
+        if !self.editable {
+            return;
+        }
         if Editor::selection(&self.sim).is_empty() {
             // Nothing to delete; an undo entry for a no-op edit would be a
             // step the user has to press Undo twice to get past.
@@ -660,11 +698,17 @@ impl Session {
     }
 
     pub fn cut(&mut self) {
+        if !self.editable {
+            return;
+        }
         self.editor.cut(&mut self.sim);
         self.after_history_change();
     }
 
     pub fn paste(&mut self) {
+        if !self.editable {
+            return;
+        }
         let (x, y) = self.pointer;
         if self.editor.paste(&mut self.sim, x, y) {
             self.mark_stale();
@@ -672,6 +716,9 @@ impl Session {
     }
 
     pub fn duplicate(&mut self) {
+        if !self.editable {
+            return;
+        }
         if self.editor.duplicate(&mut self.sim) {
             self.mark_stale();
         }
@@ -817,6 +864,9 @@ impl Session {
     /// (a text area's contents, a button's label) cannot be written from here;
     /// see the crate documentation.
     pub fn set_edit_value(&mut self, i: usize, row: usize, value: f64) -> bool {
+        if !self.editable {
+            return false;
+        }
         let Some(mut ei) = self.sim.get_elm(i).and_then(|e| e.edit_info(row)) else {
             return false;
         };
@@ -828,6 +878,30 @@ impl Session {
             _ => {}
         }
         ei.value = value;
+        let mut st = std::mem::take(&mut self.sim.st);
+        self.sim.elms[i].set_edit_value(row, &ei, &mut st);
+        self.sim.st = st;
+        self.mark_stale();
+        true
+    }
+
+    /// Write one text edit row — either a `TextArea` (such as a ROM's
+    /// contents) or a single-line text field carrying a string payload (such
+    /// as a `TextElm`'s text, a `LabeledNodeElm`'s name, or a controlled
+    /// source's expression). Returns `false` when the element or row does not
+    /// exist or is not a text row.
+    pub fn set_edit_text(&mut self, i: usize, row: usize, text: &str) -> bool {
+        if !self.editable {
+            return false;
+        }
+        let Some(mut ei) = self.sim.get_elm(i).and_then(|e| e.edit_info(row)) else {
+            return false;
+        };
+        match &mut ei.widget {
+            EditWidget::TextArea(s, _) => *s = text.to_string(),
+            EditWidget::Text if ei.text.is_some() => ei.text = Some(text.to_string()),
+            _ => return false,
+        }
         let mut st = std::mem::take(&mut self.sim.st);
         self.sim.elms[i].set_edit_value(row, &ei, &mut st);
         self.sim.st = st;
@@ -1881,6 +1955,109 @@ p 48 32 48 48 1 0 0
         assert_eq!(s.measurement_info(9999), "null", "no such element");
         assert_eq!(s.data_recorder_text(source), "", "not a recorder");
         assert_eq!(s.data_recorder_text(9999), "");
+    }
+
+    #[test]
+    fn set_edit_text_updates_text_and_textarea_rows() {
+        // TextElm (x), VccsElm (213), SRAMElm (413), and ResistorElm (r).
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+x 32 32 96 32 4 24 old\\slabel
+213 32 96 128 96 0 2 a*b
+413 32 192 128 192 0 4 4
+r 200 32 264 32 0 1000
+";
+        let mut s = session(text);
+
+        // 1. Single-line string field on TextElm (row 0: "Text").
+        assert!(s.set_edit_text(0, 0, "new label"));
+        let rows = s.edit_rows(0);
+        assert!(rows.contains("\"text\":\"new label\""), "{rows}");
+
+        // 2. Single-line expression on VccsElm (row 0: "Output Function").
+        assert!(s.set_edit_text(1, 0, "a+b"));
+        let rows = s.edit_rows(1);
+        assert!(rows.contains("\"text\":\"a+b\""), "{rows}");
+
+        // 3. Multi-line textarea on RomElm (row 4: "Contents").
+        assert!(s.set_edit_text(2, 4, "0: 1 2 3\n"));
+        let rows = s.edit_rows(2);
+        assert!(rows.contains("\"widget\":\"textarea\""), "{rows}");
+        assert!(rows.contains("0: 1 2 3"), "{rows}");
+
+        // 4. Rejects non-text rows (Resistor resistance is numeric) and OOB.
+        assert!(!s.set_edit_text(3, 0, "2000"));
+        assert!(!s.set_edit_text(99, 0, "nope"));
+        assert!(!s.set_edit_text(0, 99, "nope"));
+    }
+
+    #[test]
+    fn editable_false_blocks_drags_resizes_and_edits_but_allows_switches_and_pan() {
+        let text = "\
+$ 1 0.000005 10.20027730826997 50 5 50 50 0.00000000005
+r 64 64 160 64 0 1000
+s 64 128 160 128 0 0 false
+";
+        let mut s = session(text);
+        let mut metrics = ApproxTextMetrics;
+        s.render(&mut metrics);
+
+        s.set_editable(false);
+        assert!(!s.is_editable());
+
+        // Dragging the resistor body must not move it.
+        let before = (s.sim.elms[0].base().x, s.sim.elms[0].base().y);
+        let (rx, ry) = s.view.to_screen(112.0, 64.0);
+        let (rx2, ry2) = s.view.to_screen(144.0, 96.0);
+        s.mouse_down(rx, ry, 0);
+        s.mouse_drag(rx2, ry2);
+        s.mouse_up(rx2, ry2);
+        assert_eq!((s.sim.elms[0].base().x, s.sim.elms[0].base().y), before);
+        assert!(s.sim.elms[0].is_selected(), "clicking still selects");
+
+        // Dragging a resistor handle with Ctrl must not resize it.
+        let before_end = (s.sim.elms[0].base().x2, s.sim.elms[0].base().y2);
+        let (hx, hy) = s.view.to_screen(160.0, 64.0);
+        let (hx2, hy2) = s.view.to_screen(208.0, 64.0);
+        s.mouse_down(hx, hy, input::MOD_CTRL);
+        s.mouse_drag(hx2, hy2);
+        s.mouse_up(hx2, hy2);
+        assert_eq!(
+            (s.sim.elms[0].base().x2, s.sim.elms[0].base().y2),
+            before_end
+        );
+
+        // Wheel over the resistor must zoom, not change its resistance.
+        let r_before = s.sim.elms[0].edit_info(0).unwrap().value;
+        let scale_before = s.view.scale();
+        s.wheel(-100.0, rx, ry);
+        assert_eq!(s.sim.elms[0].edit_info(0).unwrap().value, r_before);
+        assert!(s.view.scale() > scale_before, "wheel zooms instead");
+
+        // Keyboard shortcuts and edit setters are blocked.
+        assert!(!s.key("r", 0));
+        assert!(!s.key("Delete", 0));
+        assert!(!s.start_add("ResistorElm"));
+        assert!(!s.set_edit_value(0, 0, 2200.0));
+        assert_eq!(s.element_count(), 2);
+
+        // Alt-drag still pans the view.
+        let tx_before = s.view.transform[4];
+        s.mouse_down(10.0, 10.0, input::MOD_ALT);
+        s.mouse_drag(50.0, 10.0);
+        s.mouse_up(50.0, 10.0);
+        assert!(s.view.transform[4] > tx_before, "panning still works");
+
+        // Clicking a switch lever still toggles it!
+        let dump_before = s.dump();
+        let sw_box = s.sim.elms[1].switch_rect();
+        let (sx, sy) = s.view.to_screen(
+            (sw_box.x + sw_box.width / 2) as f64,
+            (sw_box.y + sw_box.height / 2) as f64,
+        );
+        s.mouse_down(sx, sy, 0);
+        s.mouse_up(sx, sy);
+        assert_ne!(s.dump(), dump_before, "switch must still toggle");
     }
 
     /// An Uno whose firmware is three loads and three stores: set UCSR0C to

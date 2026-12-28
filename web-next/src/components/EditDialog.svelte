@@ -38,6 +38,11 @@
 
   const info = $derived(session.elementInfo(index));
   const title = $derived(`${t('Element Editor')}: ${info?.name ?? `#${index}`}`);
+  const hasTextSetter = $derived(typeof session.sim?.setEditText === 'function');
+
+  function isStringRow(core: EditRow): boolean {
+    return core.widget === 'textarea' || (core.widget === 'text' && core.text !== undefined);
+  }
 
   // Re-read after every write: the core flags a row whose value changes the shape
   // of the dialog (a model picker) with `new_dialog`, which is not in the payload.
@@ -47,7 +52,7 @@
     rows = parsed.map((core, slot) => ({
       core,
       slot,
-      text: fmt(core.value, 6),
+      text: isStringRow(core) ? (core.text ?? '') : fmt(core.value, 6),
       checked: core.checked ?? core.value !== 0,
       selected: core.selected ?? Math.max(0, Math.round(core.value)),
       invalid: false,
@@ -62,6 +67,16 @@
       session.pushUndo();
     }
     sim.setEditValue(index, slot, value);
+  }
+
+  function writeText(slot: number, value: string): void {
+    const sim = session.sim;
+    if (sim === null || typeof sim.setEditText !== 'function') return;
+    if (!undoPushed) {
+      undoPushed = true;
+      session.pushUndo();
+    }
+    sim.setEditText(index, slot, value);
   }
 
   function valueOf(row: Row): number | null {
@@ -93,8 +108,13 @@
   function apply(andClose: boolean): void {
     let anyBad = false;
     for (const row of rows) {
-      // Text areas are read-only (see below) and buttons have already acted.
-      if (row.core.widget === 'textarea' || row.core.widget === 'button') continue;
+      if (row.core.widget === 'button') continue;
+      if (isStringRow(row.core)) {
+        if (hasTextSetter && row.text !== (row.core.text ?? '')) {
+          writeText(row.slot, row.text);
+        }
+        continue;
+      }
       const value = valueOf(row);
       if (value === null) {
         row.invalid = true;
@@ -172,10 +192,33 @@
           <label class="edit-row">
             <span class="row-name">{row.core.name}</span>
             <span class="cell">
-              <textarea rows="4" readonly value={row.core.text ?? ''}></textarea>
-              <span class="edit-note">
-                {t('read-only: setEditValue() carries a number, so this back-end cannot write text back')}
-              </span>
+              <textarea
+                rows="4"
+                readonly={!hasTextSetter}
+                value={row.text}
+                oninput={(e) => {
+                  row.text = e.currentTarget.value;
+                }}
+              ></textarea>
+              {#if !hasTextSetter}
+                <span class="edit-note">
+                  {t('read-only: setEditValue() carries a number, so this back-end cannot write text back')}
+                </span>
+              {/if}
+            </span>
+          </label>
+        {:else if row.core.text !== undefined}
+          <label class="edit-row">
+            <span class="row-name">{row.core.name}</span>
+            <span class="cell">
+              <input
+                type="text"
+                readonly={!hasTextSetter}
+                value={row.text}
+                oninput={(e) => {
+                  row.text = e.currentTarget.value;
+                }}
+              />
             </span>
           </label>
         {:else}

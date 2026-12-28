@@ -247,17 +247,6 @@ impl Avr {
             let t = (self.reg(d) >> bit) & 1;
             self.data[SREG] = (self.data[SREG] & !F_T) | (t << 6);
             1
-        } else if (op & 0xfe0f) == 0x940f {
-            /* ROL  1001 010d dddd 1111 — must be matched before CALL: its
-            low bits are a subset of CALL's `...111k` shape, and avr-gcc
-            never emits a CALL whose k15/k16 bits would mimic ROL (the
-            addresses do not exist on a 328P). */
-            let a = self.reg(d);
-            let c_in = u8::from(self.flag(F_C));
-            let res = (a << 1) | c_in;
-            self.set_reg(d, res);
-            self.flags_shift(res, a >> 7);
-            1
         } else if (op & 0xfe0e) == 0x940e {
             /* CALL k, 2 words: 1001 010k kkkk 111k */
             let word1 = self.fetch_word(pc);
@@ -1005,11 +994,31 @@ mod tests {
         assert_eq!(avr.reg(16), 0x80);
         assert!(!avr.flag(F_C), "the outgoing bit of 0x00 is 0");
         assert!(avr.flag(F_N));
-        // ROL 0x80 with C = 0: out 1, in 0 -> 0x00 with C = 1.
-        let mut avr = prog(&[ldi(16, 0x80), rd(ROL, 16)]);
+        // ROL 0x80 with C = 0 (encoded as ADC r16, r16): out 1, in 0 -> 0x00 with C = 1.
+        let mut avr = prog(&[ldi(16, 0x80), rol(16)]);
         avr.run(2);
         assert_eq!(avr.reg(16), 0);
         assert!(avr.flag(F_C) && avr.flag(F_Z));
+        // ROL 0x08 with C = 1: bit 3 carries into bit 4 (H = 1), C_in enters bit 0.
+        let mut avr = prog(&[ldi(16, 0x08), ldi(17, 0xFF), rd(LSR, 17), rol(16)]);
+        avr.run(4);
+        assert_eq!(avr.reg(16), 0x11);
+        assert!(!avr.flag(F_C) && avr.flag(F_H));
+    }
+
+    #[test]
+    fn call_with_odd_upper_bit_is_not_misdecoded_as_rol() {
+        // 0x940F is CALL's upper word with k16 = 1 (`1001 010k kkkk 111k`),
+        // NOT a single-word ROL. It must consume two words, push pc + 2, and
+        // jump to the masked target without touching r0.
+        let mut avr = prog(&[0x940F, 0x0010]);
+        avr.set_reg(0, 0x55);
+        let sp_before = avr.sp();
+        let cycles = avr.step();
+        assert_eq!(cycles, 4);
+        assert_eq!(avr.pc, 0x0010);
+        assert_eq!(avr.sp(), sp_before - 2);
+        assert_eq!(avr.reg(0), 0x55);
     }
 
     #[test]

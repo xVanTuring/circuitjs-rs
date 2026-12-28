@@ -26,7 +26,7 @@ const target = document.getElementById('app');
 if (target === null) throw new Error('#app is missing from index.html');
 
 const session = new Session();
-session.editable = urlConfig.editable;
+session.setEditable(urlConfig.editable);
 mount(App, { target, props: { session } });
 
 /** Set once the startup circuit has loaded (or failed to): `ready` comes earlier. */

@@ -108,6 +108,10 @@ pub struct State {
     // --- solution ------------------------------------------------------
     pub node_voltages: Vec<f64>,
     pub last_node_voltages: Vec<f64>,
+    /// Solved current of each voltage source, indexed by `volt_source`.
+    /// Read by SPICE-style CCVS/CCCS elements that borrow a sibling
+    /// `VoltageElm`'s source.
+    pub voltage_source_currents: Vec<f64>,
 
     // --- iteration control ---------------------------------------------
     pub converged: bool,
@@ -185,6 +189,7 @@ impl Default for State {
             needs_map: false,
             node_voltages: Vec::new(),
             last_node_voltages: Vec::new(),
+            voltage_source_currents: Vec::new(),
             converged: true,
             sub_iterations: 0,
             t: 0.0,
@@ -1121,6 +1126,7 @@ impl Simulator {
         self.st.right_side = vec![0.0; matrix_size];
         self.st.node_voltages = vec![0.0; self.st.node_list.len().saturating_sub(1)];
         self.st.last_node_voltages = vec![0.0; self.st.node_voltages.len()];
+        self.st.voltage_source_currents = vec![0.0; self.st.voltage_source_count];
         self.st.orig_matrix = vec![0.0; matrix_size * matrix_size];
         self.st.orig_right_side = vec![0.0; matrix_size];
         self.st.matrix_size = matrix_size;
@@ -1130,6 +1136,11 @@ impl Simulator {
         self.st.needs_map = false;
 
         self.connect_unconnected_nodes();
+
+        let siblings = crate::elm::collect_sibling_voltage_sources(&self.elms);
+        for e in self.elms.iter_mut() {
+            e.set_parent_list(&siblings);
+        }
 
         for i in 0..self.elms.len() {
             let mut st = std::mem::take(&mut self.st);
@@ -1554,6 +1565,9 @@ impl Simulator {
             } else {
                 let ji = j - (node_count - 1);
                 if ji < self.st.voltage_sources.len() {
+                    if ji < self.st.voltage_source_currents.len() {
+                        self.st.voltage_source_currents[ji] = res;
+                    }
                     let elm = self.st.voltage_sources[ji];
                     self.elms[elm].set_current(ji as i32, res);
                 }

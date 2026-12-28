@@ -405,6 +405,16 @@ impl Sim {
 
     /// Arm the next click to create an element of this class. False when the
     /// class name is not one the core can build.
+    #[wasm_bindgen(js_name = isEditable)]
+    pub fn is_editable(&self) -> bool {
+        self.s.is_editable()
+    }
+
+    #[wasm_bindgen(js_name = setEditable)]
+    pub fn set_editable(&mut self, on: bool) {
+        self.s.set_editable(on);
+    }
+
     #[wasm_bindgen(js_name = startAdd)]
     pub fn start_add(&mut self, class_name: &str) -> bool {
         self.s.start_add(class_name)
@@ -526,12 +536,18 @@ impl Sim {
         self.s.data_recorder_text(i)
     }
 
-    /// Write one edit row. Text rows (a text area's contents, a button's
-    /// label) cannot be written through this numeric entry point; everything
-    /// else can.
+    /// Write one numeric, checkbox, choice, or button edit row.
     #[wasm_bindgen(js_name = setEditValue)]
     pub fn set_edit_value(&mut self, i: usize, row: usize, value: f64) -> bool {
         self.s.set_edit_value(i, row, value)
+    }
+
+    /// Write one text or textarea edit row (such as a `TextElm`'s label, a
+    /// controlled source's expression, or a ROM's contents). Returns `false`
+    /// when the index or row is out of range or is not a text row.
+    #[wasm_bindgen(js_name = setEditText)]
+    pub fn set_edit_text(&mut self, i: usize, row: usize, text: &str) -> bool {
+        self.s.set_edit_text(i, row, text)
     }
 
     /// The info panel text, one entry per line.

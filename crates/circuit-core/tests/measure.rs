@@ -506,19 +506,12 @@ fn probe_headline_reads_the_divider_midpoint() {
     assert_close(head.value, 5.0, 1e-6, "divider midpoint");
     assert_eq!(head.unit, "V");
     assert_eq!(head.text(), "5 V");
-    // The RMS of a constant 5 V is 5 V: the mean square is 25 and its root is 5.
-    // (The original's probe never latches a value for a constant input, because
-    // its "going up" branch clears `decreasingV` and the RMS is only computed at
-    // a turnaround; the port's branch does not clear that flag. See AGENTS.md's
-    // "未完成". The number pinned here is the port's.)
-    assert_close(value(&m, "Vrms"), 5.0, 1e-6, "Vrms of a DC divider");
-
-    // Vmax, Vmin and Vpp are latched on a *change of direction*: the element
-    // only assigns `last_max_v` inside the `v < max_v` branch (and `last_min_v`
-    // in the `v > min_v` one). A DC divider never turns round, so nothing is
-    // ever latched and all three keep their initial zeros. They are reported
-    // rather than omitted because they are what the element's own `TP_MAX`
-    // display shows; substituting the running `max_v` would contradict it.
+    // Vrms, Vmax, Vmin and Vpp are all latched on a *change of direction*
+    // (the original clears `decreasingV` in the rising branch, matching
+    // `TestPointElm`). A DC divider never turns round, so nothing is ever
+    // latched and all four keep their initial zeros. They are reported rather
+    // than omitted because they are what the element's own meter displays show.
+    assert_eq!(value(&m, "Vrms"), 0.0, "a DC input never turns round");
     assert_eq!(value(&m, "Vmax"), 0.0, "a DC input never turns round");
     assert_eq!(value(&m, "Vmin"), 0.0);
     assert_eq!(value(&m, "Vpp"), 0.0);
@@ -529,11 +522,13 @@ fn probe_peaks_need_a_waveform_that_turns_round() {
     let m = measure(DIVIDER_PROBE_SQUARE, ElmKind::Probe);
 
     // The source swings ±5 V, so the midpoint swings ±5 × 1/2 = ±2.5 V.
-    // Peak-to-peak is therefore 5 V, which is what the `TP_P2P` headline shows.
+    // Peak-to-peak is therefore 5 V, which is what the `TP_P2P` headline shows,
+    // and the RMS of a ±2.5 V square wave is 2.5 V.
     let head = m.headline().expect("a headline");
     assert_eq!(head.name, "Value");
     assert_eq!(head.unit, "V");
     assert_close(head.value, 5.0, 0.01, "peak-to-peak at the midpoint");
+    assert_close(value(&m, "Vrms"), 2.5, 0.02, "RMS of ±2.5 V square wave");
     assert_close(value(&m, "Vmax"), 2.5, 0.01, "peak");
     assert_close(value(&m, "Vmin"), -2.5, 0.01, "trough");
     assert_close(value(&m, "Vpp"), 5.0, 0.01, "peak-to-peak row");
@@ -543,11 +538,11 @@ fn probe_peaks_need_a_waveform_that_turns_round() {
 }
 
 /// A probe's headline follows its meter selector, so the same 5 V midpoint
-/// reads 5 V (voltage), 5 V (RMS) or 1 (binary: 5 V is above the 2.5 V
-/// threshold).
+/// reads 5 V (voltage), 0 V (RMS on DC, never turns round) or 1 (binary: 5 V
+/// is above the 2.5 V threshold).
 #[test]
 fn probe_headline_follows_the_meter_selector() {
-    for (meter, expected, unit) in [(0, 5.0, "V"), (1, 5.0, "V"), (5, 1.0, "")] {
+    for (meter, expected, unit) in [(0, 5.0, "V"), (1, 0.0, "V"), (5, 1.0, "")] {
         let m = measure(&divider_probe(meter), ElmKind::Probe);
         let head = m.headline().expect("a headline");
         assert_close(head.value, expected, 1e-6, "headline for meter {meter}");

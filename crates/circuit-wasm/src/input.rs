@@ -282,6 +282,22 @@ pub fn mouse_down(s: &mut Session, x: f64, y: f64, mods: u32) {
     };
     let (gx_snap, gy_snap) = s.snap_at(x, y);
 
+    if !s.editable {
+        s.editor.selected_area = None;
+        if mode == MouseMode::DragAll {
+            s.gesture = Gesture::Pan;
+        } else if let Some(i) = hit {
+            if !s.sim.elms[i].is_selected() {
+                Editor::clear_selection(&mut s.sim);
+                s.sim.elms[i].set_selected(true);
+            }
+            s.gesture = Gesture::None;
+        } else {
+            s.gesture = Gesture::Select { origin: (gx, gy) };
+        }
+        return;
+    }
+
     match mode {
         MouseMode::AddElm => {
             s.editor.begin_drag(&s.sim, None, gx, gy);
@@ -553,7 +569,7 @@ pub fn mouse_up(s: &mut Session, x: f64, y: f64) {
 pub fn wheel(s: &mut Session, delta: f64, x: f64, y: f64) {
     let (gx, gy) = s.view.to_circuit(x, y);
     s.pointer = (gx, gy);
-    if scroll_value(s, gx, gy, delta) {
+    if s.editable && scroll_value(s, gx, gy, delta) {
         return;
     }
     if !delta.is_finite() || delta == 0.0 {
@@ -618,7 +634,7 @@ fn scroll_value(s: &mut Session, gx: i32, gy: i32, delta: f64) -> bool {
 pub fn key(s: &mut Session, k: &str, mods: u32) -> bool {
     match k {
         "Delete" | "Backspace" => {
-            if Editor::selection(&s.sim).is_empty() {
+            if !s.editable || Editor::selection(&s.sim).is_empty() {
                 return false;
             }
             s.delete_selection();
@@ -646,13 +662,18 @@ pub fn key(s: &mut Session, k: &str, mods: u32) -> bool {
         }
         _ => {
             if mods & MOD_CTRL != 0 {
+                if !s.editable {
+                    return false;
+                }
                 match k.to_ascii_lowercase().as_str() {
                     "z" => s.undo(),
                     "y" => s.redo(),
                     _ => false,
                 }
-            } else {
+            } else if s.editable {
                 shortcut_key(s, k)
+            } else {
+                false
             }
         }
     }

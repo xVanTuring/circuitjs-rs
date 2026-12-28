@@ -78,7 +78,7 @@ wasm 约 4500 万条（约 0.44 倍）；`delay` 里的草图靠 `WFE` 快进。
 - ~~74HC165 用 `shiftIn` 读~~：已测（2026-10-01）。AVR 核心的 `shiftIn` 先拉高时钟再读，读到的每一位都已被移过一次
   （两片级联读出 `4A78` 而不是 `A53C`），与真机一致；Arduino-ESP32 的 `shiftIn` 先读后拉，读出 `A53C`。
 - ~~DHT22 库本身~~：已测（2026-10-01，Adafruit DHT sensor library 1.4.7，Uno 与 ESP32 各一组）。
-- `avr/cpu.rs` 里有一个 `ROL 1001 010d dddd 1111` 分支，解码的其实是 CALL 的编码空间（真正的 ROL 是 `ADC Rd,Rd`）。328P 固件用不到，没动。
+- ~~`avr/cpu.rs` 里有一个 `ROL 1001 010d dddd 1111` 分支，解码的其实是 CALL 的编码空间（真正的 ROL 是 `ADC Rd,Rd`）。328P 固件用不到，没动。~~ 已移除该误解码分支，测试改为验证 `ADC Rd,Rd` 作为 `ROL` 以及 `k16=1` 时的 `CALL`。
 
 ## 常用元件第二批：`parts` 分支（从 `main` 的 `b8c5831` 分出，2026-10-01 已合并进 `main`）
 

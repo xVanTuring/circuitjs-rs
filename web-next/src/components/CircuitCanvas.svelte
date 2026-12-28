@@ -208,7 +208,7 @@
   function onDblClick(e: MouseEvent): void {
     e.preventDefault();
     const sim = session.sim;
-    if (sim === null) return;
+    if (sim === null || !session.editable) return;
     const [x, y] = point(e);
     sim.mouseMove(x, y);
     const index = sim.mouseElm();

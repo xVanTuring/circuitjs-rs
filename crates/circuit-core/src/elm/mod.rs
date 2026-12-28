@@ -973,6 +973,30 @@ impl Measurement {
 ///
 /// Only a handful of methods are required; everything else has a default that
 /// matches `CircuitElm`'s.
+/// Summary of a sibling `VoltageElm` in the same element list, passed to
+/// [`Elm::set_parent_list`] so SPICE-style CCVS/CCCS elements can borrow an
+/// existing voltage source across their input pair without borrowing the
+/// element list twice.
+#[derive(Clone, Copy, Debug)]
+pub struct SiblingVoltageSource {
+    pub node0: NodeRef,
+    pub node1: NodeRef,
+    pub volt_source: i32,
+}
+
+/// Collect the two-terminal `VoltageElm` entries in `elms` for
+/// [`Elm::set_parent_list`].
+pub fn collect_sibling_voltage_sources(elms: &[Box<dyn Elm>]) -> Vec<SiblingVoltageSource> {
+    elms.iter()
+        .filter(|e| is_a(e.kind(), ElmKind::VoltageElm) && e.post_count() >= 2)
+        .map(|e| SiblingVoltageSource {
+            node0: e.get_node(0),
+            node1: e.get_node(1),
+            volt_source: e.base().volt_source,
+        })
+        .collect()
+}
+
 pub trait Elm {
     // ---- shared state -------------------------------------------------
 
@@ -1247,8 +1271,9 @@ pub trait Elm {
         None
     }
 
-    /// Hook used by `LabeledNodeElm` to see the whole element list.
-    fn set_parent_list(&mut self, _elms: &[Box<dyn Elm>]) {}
+    /// Hook called before stamping so SPICE-style CCVS/CCCS elements can find
+    /// sibling voltage sources across their input pairs.
+    fn set_parent_list(&mut self, _siblings: &[SiblingVoltageSource]) {}
 
     /// Number of internal nodes, consulted with the shared label registry.
     ///
