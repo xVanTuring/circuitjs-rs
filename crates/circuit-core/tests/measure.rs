@@ -978,6 +978,7 @@ const NOT_MEASURING: &[ElmKind] = &[
     ElmKind::Lcd1602,
     ElmKind::Lcd2004,
     ElmKind::Ssd1306,
+    ElmKind::Sh1107,
     // LED packages light up like `LEDElm`, which does not measure either.
     ElmKind::RgbLed,
     ElmKind::LedBarGraph,

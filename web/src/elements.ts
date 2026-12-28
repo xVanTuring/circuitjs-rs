@@ -191,6 +191,7 @@ export const DRAW_MENU: MenuNode[] = [
       { className: 'Lcd1602I2cElm', label: 'Add LCD 16x2 (I2C)' },
       { className: 'Lcd2004I2cElm', label: 'Add LCD 20x4 (I2C)' },
       { className: 'Ssd1306Elm', label: 'Add SSD1306 OLED (I2C)' },
+      { className: 'Sh1107Elm', label: 'Add SH1107 OLED 128x128 (I2C)' },
       { className: 'Lcd1602Elm', label: 'Add LCD 16x2' },
       { className: 'Lcd2004Elm', label: 'Add LCD 20x4' },
       { className: 'RgbLedElm', label: 'Add RGB LED' },

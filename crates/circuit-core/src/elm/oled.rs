@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! OLED display modules on a microcontroller's I²C bus: the SSD1306 in its
-//! 128×64 and 128×32 modules.
+//! 128×64 and 128×32 modules, and the Grove SH1107 128×128 module.
 //!
-//! CircuitJS1 has no counterpart. This is an original addition written from
-//! the Solomon Systech SSD1306 datasheet (rev 1.1) and checked against the
-//! byte stream Adafruit_SSD1306 2.5.17 sends. It reaches the bus through
-//! [`crate::i2c`] as the character LCDs in [`crate::elm::display`] do: the
-//! module only ever receives, so the transaction-level bus loses nothing.
+//! CircuitJS1 has no counterpart. These are original additions written from
+//! the Solomon Systech SSD1306 (rev 1.1) and Sino Wealth SH1107 (rev 2.1)
+//! datasheets and checked against the byte streams Adafruit_SSD1306 2.5.17,
+//! Adafruit_SH1107 and U8g2 send. They reach the bus through [`crate::i2c`]
+//! as the character LCDs in [`crate::elm::display`] do: the modules only ever
+//! receive commands and data (plus a single status byte on read), so the
+//! transaction-level bus loses nothing.
 
 use crate::color::Color;
 use crate::draw::{DisplayList, DrawCtx};
@@ -16,8 +18,11 @@ use crate::models::ModelStore;
 use crate::parse::Tokens;
 use crate::sim::State;
 
-/// The module's type code.
+/// The SSD1306 module's type code.
 pub const SSD1306_DUMP_TYPE: i32 = 235;
+
+/// The Grove SH1107 128×128 OLED module's type code.
+pub const SH1107_DUMP_TYPE: i32 = 261;
 
 /// GDDRAM: 128 columns by 8 pages of 8 rows, one byte per column and page,
 /// the least significant bit the top row of the page.
@@ -610,14 +615,496 @@ impl Elm for Ssd1306Elm {
 }
 
 // ---------------------------------------------------------------------------
+// SH1107 (128×128 Grove OLED)
+// ---------------------------------------------------------------------------
+
+/// SH1107 GDDRAM: 128 columns by 16 pages of 8 rows (128×128 pixels, 2048 B).
+pub const SH1107_COLS: usize = 128;
+pub const SH1107_PAGES: usize = 16;
+pub const SH1107_ROWS: usize = SH1107_PAGES * 8;
+
+/// How data writes move the SH1107 RAM pointer: command 20h selects Page mode
+/// (column increments within the page), command 21h selects Vertical mode
+/// (page increments 0..15, then column wraps on). Both are single-byte
+/// commands on SH1107.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sh1107Addressing {
+    Page,
+    Vertical,
+}
+
+/// The SH1107 controller (128×128 GDDRAM, 16 pages, 7-bit start line via
+/// 2-byte `DC` command, 1-byte `20`/`21` addressing modes, and `AD` DC-DC
+/// control).
+#[derive(Clone, Debug)]
+pub struct Sh1107 {
+    gram: [[u8; SH1107_COLS]; SH1107_PAGES],
+    pub display_on: bool,
+    pub contrast: u8,
+    pub inverse: bool,
+    /// Entire display on (A5h): every pixel lit whatever GDDRAM holds.
+    pub all_on: bool,
+    /// Built-in DC-DC converter (ADh 8Bh/8Ah). Power-on default is enabled.
+    pub dc_dc: bool,
+    /// A1h: column 127 drives SEG0 (horizontal mirror).
+    pub segment_remap: bool,
+    /// C8h..CFh: COM scan from COM[mux] down to COM0 (vertical mirror).
+    pub com_reverse: bool,
+    /// 7-bit display start line (DCh <0..127>).
+    pub start_line: u8,
+    /// 7-bit display offset (D3h <0..127>).
+    pub offset: u8,
+    /// Multiplex ratio less one: rows scanned are 0..=mux (0..127).
+    pub mux: u8,
+    pub addressing: Sh1107Addressing,
+    col: u8,
+    page: u8,
+    command: Vec<u8>,
+    interface: Interface,
+}
+
+impl Default for Sh1107 {
+    /// Power-on reset state from the SH1107 datasheet command table.
+    fn default() -> Self {
+        Sh1107 {
+            gram: [[0; SH1107_COLS]; SH1107_PAGES],
+            display_on: false,
+            contrast: 0x80,
+            inverse: false,
+            all_on: false,
+            dc_dc: true,
+            segment_remap: false,
+            com_reverse: false,
+            start_line: 0,
+            offset: 0,
+            mux: 127,
+            addressing: Sh1107Addressing::Page,
+            col: 0,
+            page: 0,
+            command: Vec::new(),
+            interface: Interface::Control,
+        }
+    }
+}
+
+/// Length in bytes of an SH1107 command (its opcode byte included).
+/// Note that 20h/21h are single-byte addressing commands on SH1107, while DCh
+/// is a two-byte 7-bit display start line command.
+fn sh1107_command_len(first: u8) -> usize {
+    match first {
+        0x81 | 0xA8 | 0xAD | 0xD3 | 0xD5 | 0xD9 | 0xDB | 0xDC => 2,
+        _ => 1,
+    }
+}
+
+impl Sh1107 {
+    /// One GDDRAM byte: page `page` (0..16), column `col` (0..128).
+    pub fn gram(&self, page: usize, col: usize) -> u8 {
+        self.gram[page][col]
+    }
+
+    /// The whole of GDDRAM, page by page (2048 bytes).
+    pub fn gram_bytes(&self) -> Vec<u8> {
+        self.gram.iter().flatten().copied().collect()
+    }
+
+    /// The RAM pointer: (page, column).
+    pub fn pointer(&self) -> (u8, u8) {
+        (self.page, self.col)
+    }
+
+    /// A byte of I²C traffic addressed to this controller.
+    pub fn bus(&mut self, ev: I2cEvent) {
+        match ev {
+            I2cEvent::Addressed { .. } | I2cEvent::Stopped => {
+                self.interface = Interface::Control;
+            }
+            I2cEvent::Written(b) => match self.interface {
+                Interface::Control => {
+                    let data = b & 0x40 != 0;
+                    self.interface = if b & 0x80 != 0 {
+                        Interface::One { data }
+                    } else {
+                        Interface::Stream { data }
+                    };
+                }
+                Interface::Stream { data } => self.byte(data, b),
+                Interface::One { data } => {
+                    self.byte(data, b);
+                    self.interface = Interface::Control;
+                }
+            },
+            I2cEvent::Read { .. } => {}
+        }
+    }
+
+    /// The status byte a read returns: D6 is set while the display is off.
+    pub fn status(&self) -> u8 {
+        if self.display_on {
+            0
+        } else {
+            0x40
+        }
+    }
+
+    fn byte(&mut self, data: bool, b: u8) {
+        if data {
+            self.write_data(b);
+        } else {
+            self.command.push(b);
+            if self.command.len() >= sh1107_command_len(self.command[0]) {
+                let command = std::mem::take(&mut self.command);
+                self.execute(&command);
+            }
+        }
+    }
+
+    /// Write one byte at the pointer and advance according to the addressing mode.
+    pub fn write_data(&mut self, b: u8) {
+        self.gram[self.page as usize][self.col as usize] = b;
+        match self.addressing {
+            Sh1107Addressing::Page => {
+                self.col = (self.col + 1) % SH1107_COLS as u8;
+            }
+            Sh1107Addressing::Vertical => {
+                self.page += 1;
+                if self.page as usize >= SH1107_PAGES {
+                    self.page = 0;
+                    self.col = (self.col + 1) % SH1107_COLS as u8;
+                }
+            }
+        }
+    }
+
+    fn execute(&mut self, c: &[u8]) {
+        let arg = |i: usize| c.get(i).copied().unwrap_or(0);
+        match c[0] {
+            0x00..=0x0F => self.col = (self.col & 0x70) | (c[0] & 0x0F),
+            0x10..=0x1F => self.col = (self.col & 0x0F) | ((c[0] & 0x07) << 4),
+            0x20 => self.addressing = Sh1107Addressing::Page,
+            0x21 => self.addressing = Sh1107Addressing::Vertical,
+            0x81 => self.contrast = arg(1),
+            0xA0 | 0xA1 => self.segment_remap = c[0] == 0xA1,
+            0xA4 | 0xA5 => self.all_on = c[0] == 0xA5,
+            0xA6 | 0xA7 => self.inverse = c[0] == 0xA7,
+            0xA8 => self.mux = arg(1) & 0x7F,
+            0xAD => self.dc_dc = arg(1) & 0x01 != 0,
+            0xAE | 0xAF => self.display_on = c[0] == 0xAF,
+            0xB0..=0xBF => self.page = c[0] & 0x0F,
+            0xC0..=0xC7 => self.com_reverse = false,
+            0xC8..=0xCF => self.com_reverse = true,
+            0xD3 => self.offset = arg(1) & 0x7F,
+            0xDC => self.start_line = arg(1) & 0x7F,
+            // Clock (D5h), pre-charge (D9h), VCOMH (DBh), NOP (E3h), etc.
+            _ => {}
+        }
+    }
+
+    /// Whether the pixel at (`x`, `y`) of the 128×128 Grove SH1107 panel is
+    /// lit. With the reset / Seeed / U8g2 defaults (A0h and C0h), GDDRAM
+    /// column `x`, row `y` is the pixel at (`x`, `y`); A1h mirrors horizontally
+    /// and C8h mirrors vertically. Ignores whether the display is on.
+    pub fn pixel(&self, x: usize, y: usize) -> bool {
+        if x >= SH1107_COLS || y >= SH1107_ROWS {
+            return false;
+        }
+        let mux = self.mux as usize;
+        let line = if self.com_reverse {
+            match mux.checked_sub(y) {
+                Some(l) => l,
+                None => return false,
+            }
+        } else {
+            y
+        };
+        if line > mux {
+            return false;
+        }
+        let row = (line + self.start_line as usize + self.offset as usize) % SH1107_ROWS;
+        let col = if self.segment_remap {
+            SH1107_COLS - 1 - x
+        } else {
+            x
+        };
+        let on = self.gram[row / 8][col] & (1 << (row % 8)) != 0;
+        self.all_on || (on != self.inverse)
+    }
+}
+
+/// Each row's runs of lit pixels on an SH1107 128×128 panel as `(x, y, width)`.
+pub fn sh1107_pixel_runs(oled: &Sh1107) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for y in 0..SH1107_ROWS {
+        let mut start = None;
+        for x in 0..=SH1107_COLS {
+            let on = x < SH1107_COLS && oled.pixel(x, y);
+            match (start, on) {
+                (None, true) => start = Some(x),
+                (Some(s), false) => {
+                    out.push((s, y, x - s));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A Grove SH1107 128×128 OLED module on GND, VCC, SCL and SDA.
+pub struct Sh1107Elm {
+    base: Base,
+    oled: Sh1107,
+    /// 0x3C (default) or 0x3D.
+    addr: u8,
+    slot: Option<crate::i2c::I2cSeat>,
+    powered: bool,
+}
+
+impl Sh1107Elm {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with(x, y, ADDR_3C)
+    }
+
+    fn with(x: i32, y: i32, addr: u8) -> Self {
+        let mut e = Sh1107Elm {
+            base: Base::at(x, y),
+            oled: Sh1107::default(),
+            addr: if addr == ADDR_3D { ADDR_3D } else { ADDR_3C },
+            slot: None,
+            powered: false,
+        };
+        e.base.no_diagonal = true;
+        e.set_points();
+        e
+    }
+
+    pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, toks: &mut Tokens) -> Option<Self> {
+        let addr = toks.next_i32().unwrap_or(ADDR_3C as i32) as u8;
+        let mut e = Sh1107Elm::with(x1, y1, addr);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn controller(&self) -> &Sh1107 {
+        &self.oled
+    }
+
+    pub fn address(&self) -> u8 {
+        self.addr
+    }
+
+    /// Powered, switched on, and with the built-in DC-DC converter enabled.
+    pub fn lit(&self) -> bool {
+        self.powered && self.oled.display_on && self.oled.dc_dc
+    }
+
+    /// What the panel shows at (`x`, `y`): dark when not lit.
+    pub fn pixel(&self, x: usize, y: usize) -> bool {
+        self.lit() && self.oled.pixel(x, y)
+    }
+
+    fn post_point(&self, n: usize) -> Point {
+        Point {
+            x: self.base.x,
+            y: self.base.y + PITCH + n as i32 * PITCH,
+        }
+    }
+
+    fn board_w(&self) -> i32 {
+        GLASS_X + SH1107_COLS as i32 * DOT + 12
+    }
+
+    fn board_h(&self) -> i32 {
+        GLASS_Y + SH1107_ROWS as i32 * DOT + 20
+    }
+}
+
+impl Elm for Sh1107Elm {
+    fn base(&self) -> &Base {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut Base {
+        &mut self.base
+    }
+    fn kind(&self) -> ElmKind {
+        ElmKind::Sh1107
+    }
+    fn dump_type(&self) -> i32 {
+        SH1107_DUMP_TYPE
+    }
+    fn dump(&self) -> String {
+        format!("{} {}", self.dump_base(), self.addr)
+    }
+    fn post_count(&self) -> usize {
+        POSTS
+    }
+    fn post(&self, n: usize) -> Point {
+        self.post_point(n.min(POSTS - 1))
+    }
+    fn resizable(&self) -> bool {
+        false
+    }
+
+    fn set_points(&mut self) {
+        let (x, y) = (self.base.x, self.base.y);
+        self.base.point1 = self.post_point(0);
+        self.base.point2 = self.post_point(POSTS - 1);
+        let (w, h) = (self.board_w(), self.board_h());
+        self.base.x2 = x + w;
+        self.base.y2 = y + h;
+        self.set_bbox(x, y, x + w, y + h);
+    }
+
+    fn get_current_into_node(&self, _n: usize) -> f64 {
+        0.0
+    }
+
+    fn stamp(&mut self, st: &mut State) {
+        let n = &self.base.nodes;
+        st.stamp_resistor(n[POST_VCC], n[POST_GND], SUPPLY_R);
+        st.stamp_resistor(n[POST_SDA], 0, INPUT_R);
+        st.stamp_resistor(n[POST_SCL], 0, INPUT_R);
+    }
+
+    fn start_iteration(&mut self, st: &mut State) {
+        self.slot = st.i2c.attach(
+            self.base.nodes[POST_SDA],
+            self.base.nodes[POST_SCL],
+            self.addr,
+        );
+    }
+
+    fn step_finished(&mut self, st: &mut State) {
+        let powered = self.base.volts[POST_VCC] - self.base.volts[POST_GND] > SUPPLY_MIN_V;
+        if !powered && self.powered {
+            self.oled = Sh1107::default();
+        }
+        self.powered = powered;
+        let Some(slot) = self.slot else {
+            return;
+        };
+        let traffic = st.i2c.take_inbox(slot);
+        if self.powered {
+            for ev in traffic {
+                self.oled.bus(ev);
+            }
+        }
+        st.i2c.set_readable(slot, [self.oled.status()]);
+    }
+
+    fn reset(&mut self) {
+        self.oled = Sh1107::default();
+        self.powered = false;
+        self.base.volts.fill(0.0);
+    }
+
+    /// GDDRAM page by page (2048 bytes), then one byte per pixel of the
+    /// 128×128 panel as shown (16384 bytes, row by row, all 0 when dark).
+    fn display_memory(&self) -> Option<Vec<u8>> {
+        let mut out = self.oled.gram_bytes();
+        for y in 0..SH1107_ROWS {
+            out.extend((0..SH1107_COLS).map(|x| u8::from(self.pixel(x, y))));
+        }
+        Some(out)
+    }
+
+    fn get_info(&self, arr: &mut Vec<String>) {
+        arr[0] = "SH1107 OLED 128x128".to_string();
+        arr[1] = format!("address {:#04x}", self.addr);
+        arr[2] = if !self.powered {
+            "unpowered".to_string()
+        } else if !self.oled.display_on {
+            "display off".to_string()
+        } else if !self.oled.dc_dc {
+            "DC-DC off".to_string()
+        } else {
+            format!("contrast = {}", self.oled.contrast)
+        };
+        if self.oled.inverse {
+            arr[3] = "inverted".to_string();
+        }
+    }
+
+    fn edit_info(&self, n: usize) -> Option<EditInfo> {
+        match n {
+            0 => Some(EditInfo::choice(
+                "I2C address",
+                vec!["0x3C".into(), "0x3D".into()],
+                i32::from(self.addr == ADDR_3D),
+            )),
+            _ => None,
+        }
+    }
+
+    fn set_edit_value(&mut self, n: usize, ei: &EditInfo, _st: &mut State) {
+        if n == 0 {
+            self.addr = if ei.selected() == 1 { ADDR_3D } else { ADDR_3C };
+            self.slot = None;
+        }
+    }
+
+    fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
+        let hl = ctx.needs_highlight(self.base.selected);
+        let (x, y) = (self.base.x, self.base.y);
+        let (board_w, board_h) = (self.board_w(), self.board_h());
+
+        d.set_color(&Color::rgb(24, 60, 120));
+        d.fill_rect(x + PITCH / 2, y, board_w - PITCH / 2, board_h);
+        let edge = if hl {
+            ctx.s.select_color.clone()
+        } else {
+            ctx.s.light_gray_color.clone()
+        };
+        d.set_color(&edge);
+        d.draw_rect(x + PITCH / 2, y, board_w - PITCH / 2, board_h);
+
+        let (gx, gy) = (x + GLASS_X, y + GLASS_Y);
+        let (gw, gh) = (SH1107_COLS as i32 * DOT, SH1107_ROWS as i32 * DOT);
+        d.set_color(&Color::rgb(8, 8, 10));
+        d.fill_rect(gx, gy, gw, gh);
+        if self.lit() {
+            let k = 0.45 + 0.55 * f64::from(self.oled.contrast) / 255.0;
+            let c = |v: f64| (v * k).round() as i32;
+            d.set_color(&Color::rgb(c(220.0), c(235.0), c(255.0)));
+            for (px, py, w) in sh1107_pixel_runs(&self.oled) {
+                d.fill_rect(
+                    gx + px as i32 * DOT,
+                    gy + py as i32 * DOT,
+                    w as i32 * DOT,
+                    DOT,
+                );
+            }
+        }
+
+        d.set_color(&edge);
+        for i in 0..POSTS {
+            let p = self.post_point(i);
+            d.draw_line(p.x, p.y, p.x + PITCH / 2, p.y);
+        }
+        let white = ctx.s.white_color.clone();
+        d.set_color(&white);
+        d.set_font(9.0, false);
+        for (i, label) in POST_LABELS.iter().enumerate() {
+            let p = self.post_point(i);
+            d.draw_string(label, p.x + PITCH / 2 + 3, p.y + 3);
+            crate::elm::draw_post(d, p, &white);
+        }
+        d.draw_string("SH1107 128x128", gx, y + board_h - 5);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Construction and dispatch (this family's entry points)
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[SSD1306_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[SSD1306_DUMP_TYPE, SH1107_DUMP_TYPE];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["Ssd1306Elm"];
+pub const OWNED_CLASSES: &[&str] = &["Ssd1306Elm", "Sh1107Elm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -626,6 +1113,7 @@ pub fn is_ported(tint: i32) -> bool {
 pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         SSD1306_DUMP_TYPE => Some(ElmKind::Ssd1306),
+        SH1107_DUMP_TYPE => Some(ElmKind::Sh1107),
         _ => None,
     }
 }
@@ -638,6 +1126,7 @@ pub fn construct_element(
 ) -> Option<Box<dyn Elm>> {
     match name {
         "Ssd1306Elm" => Some(Box::new(Ssd1306Elm::new(x1, y1))),
+        "Sh1107Elm" => Some(Box::new(Sh1107Elm::new(x1, y1))),
         _ => None,
     }
 }
@@ -658,6 +1147,7 @@ pub fn create_ce(
 ) -> Option<Box<dyn Elm>> {
     match tint {
         SSD1306_DUMP_TYPE => Some(Box::new(Ssd1306Elm::undump(x1, y1, x2, y2, f, toks)?)),
+        SH1107_DUMP_TYPE => Some(Box::new(Sh1107Elm::undump(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }
@@ -874,5 +1364,174 @@ mod tests {
         let mut toks = Tokens::new("61 32");
         let e = Ssd1306Elm::undump(0, 0, 312, 96, 0, &mut toks).unwrap();
         assert_eq!((e.address(), e.height()), (ADDR_3D, 32));
+    }
+
+    fn send_sh1107(o: &mut Sh1107, bytes: &[u8]) {
+        o.bus(I2cEvent::Addressed {
+            addr: ADDR_3C,
+            read: false,
+            ack: true,
+        });
+        for &b in bytes {
+            o.bus(I2cEvent::Written(b));
+        }
+        o.bus(I2cEvent::Stopped);
+    }
+
+    /// Typical Grove SH1107 128×128 initialization sequence (U8g2 / Seeed):
+    /// notably 20h is a single-byte Page Addressing command and DCh takes a
+    /// 7-bit start line argument.
+    fn sh1107_init(o: &mut Sh1107) {
+        send_sh1107(
+            o,
+            &[
+                0x00, 0xAE, 0xDC, 0x00, 0x81, 0xC0, 0x20, 0xA0, 0xC0, 0xA8, 0x7F, 0xD3, 0x00, 0xD5,
+                0x50, 0xD9, 0x22, 0xDB, 0x35, 0xAD, 0x8B, 0xA4, 0xA6, 0xAF,
+            ],
+        );
+    }
+
+    #[test]
+    fn sh1107_init_and_page_mode_fill_all_16_pages() {
+        let mut o = Sh1107::default();
+        assert!(!o.display_on);
+        assert!(o.dc_dc, "SH1107 powers up with DC-DC enabled");
+        assert_eq!(o.addressing, Sh1107Addressing::Page);
+        assert_eq!(o.status(), 0x40);
+
+        sh1107_init(&mut o);
+        assert!(o.display_on && o.dc_dc);
+        assert_eq!(o.status(), 0x00);
+        assert_eq!(
+            (o.contrast, o.mux, o.start_line, o.offset),
+            (0xC0, 127, 0, 0)
+        );
+        assert!(!o.segment_remap && !o.com_reverse);
+        assert!(
+            o.command.is_empty(),
+            "20h was 1-byte and every argument arrived"
+        );
+
+        let mut buffer = vec![0u8; SH1107_PAGES * SH1107_COLS];
+        for (i, b) in buffer.iter_mut().enumerate() {
+            *b = ((i * 53 + 7) % 251) as u8;
+        }
+        // Mark corners explicitly: (0, 0) and (127, 127).
+        buffer[0] |= 0x01;
+        buffer[2047] |= 0x80;
+
+        for page in 0..SH1107_PAGES {
+            send_sh1107(&mut o, &[0x00, 0xB0 | page as u8, 0x00, 0x10]);
+            for chunk in buffer[page * SH1107_COLS..(page + 1) * SH1107_COLS].chunks(31) {
+                let mut pkt = vec![0x40];
+                pkt.extend_from_slice(chunk);
+                send_sh1107(&mut o, &pkt);
+            }
+        }
+
+        assert_eq!(o.gram_bytes(), buffer);
+        assert!(o.pixel(0, 0));
+        assert!(o.pixel(127, 127));
+
+        let mut drawn = vec![vec![false; SH1107_COLS]; SH1107_ROWS];
+        for (x, y, w) in sh1107_pixel_runs(&o) {
+            for (px, dot) in drawn[y].iter_mut().enumerate().skip(x).take(w) {
+                assert!(!*dot, "({px}, {y}) covered twice");
+                *dot = true;
+            }
+        }
+        for (y, row) in drawn.iter().enumerate() {
+            for (x, &dot) in row.iter().enumerate() {
+                let want = buffer[(y / 8) * SH1107_COLS + x] & (1 << (y % 8)) != 0;
+                assert_eq!(dot, want, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn sh1107_vertical_addressing_walks_pages_then_columns() {
+        let mut o = Sh1107::default();
+        // 21h is a single-byte command: Vertical Addressing Mode.
+        // Start at page 14 (BEh), column 10 (0Ah, 10h).
+        send_sh1107(&mut o, &[0x00, 0x21, 0xBE, 0x0A, 0x10]);
+        assert_eq!(o.addressing, Sh1107Addressing::Vertical);
+        assert_eq!(o.pointer(), (14, 10));
+
+        send_sh1107(&mut o, &[0x40, 0x11, 0x22, 0x33, 0x44]);
+        assert_eq!(o.gram(14, 10), 0x11);
+        assert_eq!(o.gram(15, 10), 0x22);
+        assert_eq!(o.gram(0, 11), 0x33);
+        assert_eq!(o.gram(1, 11), 0x44);
+        assert_eq!(o.pointer(), (2, 11));
+    }
+
+    #[test]
+    fn sh1107_remaps_start_line_offset_invert_all_on_and_dc_dc() {
+        let mut o = Sh1107::default();
+        sh1107_init(&mut o);
+        // Set pixel at GDDRAM (page 0, col 0, bit 0) -> (0, 0) in default orientation.
+        send_sh1107(&mut o, &[0x40, 0x01]);
+        assert!(o.pixel(0, 0) && !o.pixel(127, 127));
+
+        // 180-degree flip: A1h + C8h moves (0, 0) to (127, 127).
+        send_sh1107(&mut o, &[0x00, 0xA1, 0xC8]);
+        assert!(o.pixel(127, 127) && !o.pixel(0, 0));
+
+        // Back to normal, test 7-bit start line (DCh 65) and offset (D3h 1):
+        // panel row y shows GDDRAM row (y + 66) % 128, so GDDRAM row 0 appears at y = 62.
+        send_sh1107(&mut o, &[0x00, 0xA0, 0xC0, 0xDC, 65, 0xD3, 1]);
+        assert!(o.pixel(0, 62) && !o.pixel(0, 0));
+
+        // Invert and entire-display-on.
+        send_sh1107(&mut o, &[0x00, 0xDC, 0, 0xD3, 0, 0xA7]);
+        assert!(!o.pixel(0, 0) && o.pixel(1, 0));
+        send_sh1107(&mut o, &[0x00, 0xA5]);
+        assert!(o.pixel(0, 0));
+
+        // DC-DC off (ADh 8Ah) and back on (ADh 8Bh).
+        send_sh1107(&mut o, &[0x00, 0xAD, 0x8A]);
+        assert!(!o.dc_dc);
+        send_sh1107(&mut o, &[0x00, 0xAD, 0x8B]);
+        assert!(o.dc_dc);
+    }
+
+    #[test]
+    fn sh1107_elm_registry_geometry_address_edit_and_draw() {
+        let mut e = registry::construct_element("Sh1107Elm", 0, 0).expect("constructible");
+        assert_eq!(e.kind(), ElmKind::Sh1107);
+        assert_eq!(e.dump_type(), SH1107_DUMP_TYPE);
+        assert!(registry::is_ported(SH1107_DUMP_TYPE));
+        assert_eq!(
+            registry::kind_for_type(SH1107_DUMP_TYPE),
+            Some(ElmKind::Sh1107)
+        );
+        assert!(ALL_KINDS.contains(&ElmKind::Sh1107));
+        assert!(is_a(ElmKind::Sh1107, ElmKind::CircuitElm));
+        // 44 + 256 + 12 wide; 12 + 256 + 20 high.
+        assert_eq!(e.dump(), "261 0 0 312 288 0 60");
+
+        let mut d = DisplayList::new();
+        let settings = crate::draw::DrawSettings::default();
+        let mut metrics = crate::draw::ApproxTextMetrics;
+        let mut ctx = DrawCtx {
+            s: &settings,
+            my_index: 0,
+            mouse_elm: None,
+            plot_y_elm: None,
+            drag_elm: None,
+            metrics: &mut metrics,
+        };
+        e.draw(&mut d, &mut ctx);
+        assert!(!d.is_empty());
+
+        let mut e = Sh1107Elm::new(0, 0);
+        let mut st = State::default();
+        let mut a = e.edit_info(0).unwrap();
+        a.widget = crate::elm::EditWidget::Choice(vec![], 1);
+        e.set_edit_value(0, &a, &mut st);
+        assert_eq!(e.dump(), "261 0 0 312 288 0 61");
+        let mut toks = Tokens::new("61");
+        let e = Sh1107Elm::undump(0, 0, 312, 288, 0, &mut toks).unwrap();
+        assert_eq!(e.address(), ADDR_3D);
     }
 }

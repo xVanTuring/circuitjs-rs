@@ -247,8 +247,9 @@ pub enum ElmKind {
     Hc165,
     Dht22,
     Ds18b20,
-    // an OLED module on the I²C bus (also original to this port)
+    // OLED modules on the I²C bus (also original to this port)
     Ssd1306,
+    Sh1107,
     // LED display modules with a driver chip (also original to this port)
     Tm1637,
     Max7219,
@@ -388,9 +389,8 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         // The Uno is not a Java `ChipElm` subclass; it hangs off CircuitElm
         // so none of the chip special-cases (clocking, power pins) apply.
         // Nor is the display: its four posts are not a chip's pin array.
-        ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 | Ssd1306 => {
-            CircuitElm
-        }
+        ArduinoUno | ArduinoNano | Lcd1602I2c | Lcd2004I2c | Lcd1602 | Lcd2004 | Ssd1306
+        | Sh1107 => CircuitElm,
         // The ESP32-C3 and Pico boards, for the same reasons as the Uno.
         Esp32c3DevKit | Esp32c3SuperMini | RaspberryPiPico => CircuitElm,
         // Nor are the LED packages: their legs are separate junctions, not a
@@ -571,6 +571,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Dht22,
     ElmKind::Ds18b20,
     ElmKind::Ssd1306,
+    ElmKind::Sh1107,
     ElmKind::Tm1637,
     ElmKind::Max7219,
     ElmKind::Max7219Seg8,

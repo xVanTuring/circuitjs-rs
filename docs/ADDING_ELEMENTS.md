@@ -42,7 +42,7 @@
 | `elm/uln2003.rs` | 28BYJ-48 减速步进电机连同 ULN2003 驱动板（本仓库新增，读引脚跳变记录，沿用 `stepper.rs` 的转子） |
 | `elm/motor_driver.rs` | L298N 双 H 桥电机驱动模块（本仓库新增，读引脚跳变记录，按整个 PWM 周期量占空比，输出取平均） |
 | `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度、DS18B20 单总线测温（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
-| `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32（本仓库新增，I²C 只写器件） |
+| `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32 与 Grove SH1107 OLED 模块 128×128（本仓库新增，I²C 器件） |
 | `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵与 MAX7219 八位数码管（读引脚跳变记录，发布 DOUT 的记录） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
 | `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`）、PIR 人体红外感应模块、双轴摇杆，都在画布上按 `Elm::press_at` 操作 |

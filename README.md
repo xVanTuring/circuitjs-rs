@@ -88,7 +88,7 @@ the circuit.
 
 - **Basic electronics:** resistors, capacitors, inductors, diodes, transistors,
   op-amps, logic gates, 555 timers, transformers, motors, relays and more
-- **Displays:** 16×2 and 20×4 LCDs, SSD1306 OLED, TM1637, MAX7219 LED matrix
+- **Displays:** 16×2 and 20×4 LCDs, SSD1306 and SH1107 OLEDs, TM1637, MAX7219 LED matrix
   and 8-digit seven-segment display, seven-segment, WS2812 LED strips
 - **Sensors:** DHT22, DS18B20, HC-SR04, PIR, MPU-6050, BMP280, BH1750, HX711, gas,
   light and soil moisture

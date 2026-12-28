@@ -62,7 +62,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 红外 | `crates/circuit-core/src/elm/infrared.rs` | 红外接收头连同 21 键遥控器（**249**）：在画布上按遥控器的键，接收头的 OUT 按 NEC 协议输出（按住时每 108 ms 一个重复码），边沿按板子的时钟排 |
 | 红外测试 | `crates/circuit-core/tests/infrared.rs` | 4 个：手写的 NEC 解码草图（INT0 + `micros()`）读出三次按键与两个重复码（每步 65536 / 8000 周期、两种元件顺序）、编辑框里的地址与连点两键、不接板子时按仿真时间输出、无电源 |
 | 显示元件 | `crates/circuit-core/src/elm/display.rs` | HD44780 控制器 + PCF8574 转接板 + A00 字库 + LCD 16x2 / 20x4 I2C 元件（dump type **218** / **219**） |
-| OLED | `crates/circuit-core/src/elm/oled.rs` | SSD1306 控制器 + 128×64 / 128×32 I2C 模块（**235**），地址 0x3C / 0x3D |
+| OLED | `crates/circuit-core/src/elm/oled.rs` | SSD1306 控制器 + 128×64 / 128×32 I2C 模块（**235**），以及 Grove SH1107 128×128 I2C 模块（**261**），均支持地址 0x3C / 0x3D |
 | LED 显示模块 | `crates/circuit-core/src/elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（**236**），当场应答第 9 个时钟的 ACK；MAX7219 8×8 点阵（**237**）与 MAX7219 八位数码管（**260**），按跳变记录回放输入，发布 DOUT 供级联 |
 | LED 封装 | `crates/circuit-core/src/elm/leds.rs` | RGB LED（**220**）、10 段 LED 条形图（**221**）、四位七段数码管（**239**，多路扫描，共阴/共阳）；每个通道一个 `Diode`，亮度按帧平均 |
 | 移位寄存器 | `crates/circuit-core/src/elm/shift.rs` | 74HC595（**222**）：按跳变记录回放输入，发布自己的输出供级联；74HC165（**229**）：当场应答，时钟沿后固件立刻读到下一位，级联经"只有器件的网络"传递 |
@@ -71,7 +71,7 @@ debug 模式下 CPU 模拟很慢（固件跑 1 秒约要 13 秒），所以固�
 | 步进电机 | `crates/circuit-core/src/elm/stepper.rs` | 双极步进电机（**226**）：按线圈通电顺序半步转动；A4988 驱动器（**227**）：数 STEP 上升沿，发布自己的输出记录供电机回放 |
 | e2e 测试 | `crates/circuit-core/tests/arduino.rs` | 16 个：10 组 `arduino-cli` 固件（含引脚跳变记录、浮点运算）+ 3 段手写汇编 + 空板/上传等 |
 | 显示测试 | `crates/circuit-core/tests/display.rs` | 14 个：I2C 模块的接线/供电/地址/往返 + 三段固件全链路（手写汇编字节表，每步 80 周期；`LiquidCrystal_I2C` 真实库驱动 16x2 与 20x4，每步 65536 周期）；并口模块的 E 下降沿锁存、无电源、手写 4 位协议的固件（1 µs 的 E 脉冲，两种元件顺序），以及 `LiquidCrystal` 真实库驱动 16x2 与 20x4 |
-| OLED 测试 | `crates/circuit-core/tests/oled.rs` | 3 个：Adafruit SSD1306 2.5.17 + GFX 1.12.6 + BusIO 1.17.4 真实库画边框、单点、实心矩形和 5×7 字体的 "Hi"，GDDRAM 与手算的 1024 字节逐字节比对（每步 65536 周期两种元件顺序、每步 8000 周期），屏上方向正确；反显、`dim`、关显示；地址不对或没电时什么也不显示 |
+| OLED 测试 | `crates/circuit-core/tests/oled.rs` | 5 个：Adafruit SSD1306 2.5.17 + GFX 1.12.6 + BusIO 1.17.4 真实库画边框、单点、实心矩形和 5×7 字体的 "Hi"，GDDRAM 与手算的 1024 字节逐字节比对（每步 65536 周期两种元件顺序、每步 8000 周期），屏上方向正确；反显、`dim`、关显示；地址不对或没电时什么也不显示；SH1107 128×128 I2C 页寻址与纵向寻址写屏、反显、DC-DC 关断、关显示、地址切换（0x3C↔0x3D）、无电源复位与存盘往返 |
 | LED 显示模块测试 | `crates/circuit-core/tests/ledmodules.rs` | 6 个：TM1637 1.2.0（`TM1637Display`）真实库依次显示 1234（亮度 7）、15:30（带冒号、亮度 2）、−12、关显示及无电源；LedControl 1.0.6 真实库驱动两片级联的 MAX7219 点阵以及 MAX7219 八位数码管级联点阵（比对两片寄存器与 DOUT 传递）；逻辑输入驱动八位数码管的 Code B 译码、小数点、显示测试、关断、无电源与存盘往返 |
 | LED 测试 | `crates/circuit-core/tests/leds.rs` | 8 个：共阴/共阳接法、按帧平均亮度、条形图分段，以及 Uno 上 `analogWrite` 调光的固件全链路；四位七段数码管共阴、共阳各点亮一位的 "1"（约 13 mA 一段），以及 Uno 上手写多路扫描显示 "12.34"（每步 8000 周期） |
 | 移位寄存器测试 | `crates/circuit-core/tests/shift.rs` | 7 个：595 手动拨时钟（移位、锁存、OE、MR、无电源）、两时钟并联、Uno `shiftOut` 驱动两片级联（四种元件顺序）；165 手动装入与移出、无电源、Uno 读两片级联（四种元件顺序，读出 `A53C`） |
@@ -686,7 +686,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 
 | 目标 | 现状与做法 |
 |---|---|
-| **Grove SH1107**（128×128，I2C 0x3C） | SSD1306 已完成（235，`elm/oled.rs`）。SH1107 骨架与它相同，差别在寻址（页高度、列偏移、纵向寻址模式），可以照 `Ssd1306` 再写一个控制器结构体。 |
+| ~~**Grove SH1107**（128×128，I2C 0x3C）~~ | 已完成（261，`elm/oled.rs`）：16 页 × 128 列（2048 B）GDDRAM、单字节 `20h` 页寻址 / `21h` 纵向寻址、两字节 `DCh` 7 位起始行与 `D3h` 7 位显示偏移、`ADh` DC-DC 控制（上电默认开启）、支持 0x3C / 0x3D 地址切换。 |
 | ~~**I²C 传感器**（MPU6050、BMP280、DS3231 等）~~ | 已完成：读方向改成了器件模型当场应答（`I2cTarget`），DS3231（246）、MPU-6050（247）、BMP280（251）在用，见 §1 的寄存器型 I²C 器件。 |
 | ~~**HX711 / 红外接收**~~ | 已完成：HX711（248）、红外接收头与遥控器（249），见 §1。其他协议（RC5、Sony SIRC）可以照 `NecLink` 另写一个发送器。 |
 | **外部上拉电阻（DS18B20 就是这样做的）** | 分段运行时，没有任何一方驱动的线读的是**上一步解出的节点电压**（`wire_level` 的 `settled`），不是"电阻把它拉到哪"。OneWire 库放开总线时用 `INPUT`（不开内部上拉），靠外部 4.7 kΩ；如果上一步结束时线正好被拉低，这一步里放开后仍会读成低。DHT22 没这个问题（Adafruit 库用 `INPUT_PULLUP`，板子的 `PullUp` 参与判定）。做法：把 DS18B20 做成常见的"模块板自带 4.7 kΩ 上拉"——放开时 `pin_output` 返回 `PullUp`，`stamp` 里也真的接 4.7 kΩ 到 VCC。 |
@@ -697,7 +697,7 @@ TWI 按 SCL 周期计时。根本原因是运行结构：Wokwi 的 CPU 和设备
 | **SPM/自编程**（`SPMCSR` 0x57、向量 25） | 价值最低：只有 bootloader 和"自己写 flash 的 sketch"用得到。要做就得建模页缓冲 128 字节、`PGERS`/`PGWRT` 走 `tick_peripherals` 计时（4.5 ms）、`SPM_READY` 是"`SPMEN` 清零且 `SPMIE` 置位"的电平、`SIGRD`/`BLBSET` 的签名与锁位读取。 |
 | ~~`web/` 的元件菜单加 LCD 条目~~ | 已完成：`web/src/elements.ts` 已同步完整的 `Microcontrollers` 分组（含开发板与全部 LCD/外设元件）及中文译文。 |
 
-新的 dump type 从 **261** 起（Java 原版在这一段只用到 216，217–260 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280、252 BH1750、253 PIR、254 双轴摇杆、255 L298N、256 28BYJ-48 + ULN2003、257 DS1307、258 带 AO/DO 的传感器模块、259 继电器模块、260 MAX7219 八位数码管）；分配前先
+新的 dump type 从 **262** 起（Java 原版在这一段只用到 216，217–261 已被本仓库占用或预留：Uno、LCD 16x2 I2C、LCD 20x4 I2C、RGB LED、LED 条形图、74HC595、舵机、LCD 16x2、LCD 20x4、步进电机、A4988、HC-SR04、74HC165、DHT22、ESP32-C3-DevKitM-1、WS2812 灯带、ESP32-C3 Super Mini；234 DS18B20、235 SSD1306、236 TM1637、237 MAX7219、238 蜂鸣器、239 四位七段数码管；240–242 留给 `pico` 分支；243 矩阵键盘、244 旋转编码器、245 Arduino Nano、246 DS3231、247 MPU-6050、248 HX711、249 红外接收头与遥控器；250 原本留给单独的遥控器元件，没有用上，也不要再分配；251 BMP280、252 BH1750、253 PIR、254 双轴摇杆、255 L298N、256 28BYJ-48 + ULN2003、257 DS1307、258 带 AO/DO 的传感器模块、259 继电器模块、260 MAX7219 八位数码管、261 Grove SH1107 128×128 OLED）；分配前先
 `grep` 一遍 `../circuitjs1/.../CirSim.java` 的 `case` 和本仓库 `crates/circuit-core/src/elm/`，确认没被用过。
 
 ### 配方 A：加一个 AVR 外设（P0–P3 每一步都是这么做的）
