@@ -43,7 +43,7 @@
 | `elm/motor_driver.rs` | L298N 双 H 桥电机驱动模块（本仓库新增，读引脚跳变记录，按整个 PWM 周期量占空比，输出取平均） |
 | `elm/sensors.rs` | HC-SR04 超声波测距、DHT22 温湿度、DS18B20 单总线测温（本仓库新增，实现 `PinDevice`，在板子运行固件时当场应答） |
 | `elm/oled.rs` | SSD1306 OLED 模块 128×64 / 128×32（本仓库新增，I²C 只写器件） |
-| `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵（读引脚跳变记录，发布 DOUT 的记录） |
+| `elm/ledmodules.rs` | 带驱动芯片的 LED 显示模块：TM1637 四位数码管（本仓库新增，实现 `PinDevice`）、MAX7219 8×8 点阵与 MAX7219 八位数码管（读引脚跳变记录，发布 DOUT 的记录） |
 | `elm/neopixel.rs` | WS2812 灯带与共用的 WS2812 解码器（本仓库新增，读引脚跳变记录；ESP32-C3 板载 RGB LED 也用这个解码器） |
 | `elm/inputs.rs` | 手动操作的元件：4×4 矩阵键盘、旋转编码器（本仓库新增，实现 `PinDevice`）、PIR 人体红外感应模块、双轴摇杆，都在画布上按 `Elm::press_at` 操作 |
 | `elm/i2c_sensors.rs` | 带器件模型的 I²C 传感器：DS3231 与 DS1307 实时时钟、MPU-6050、BMP280（寄存器型）、BH1750（操作码型）（本仓库新增，器件模型实现 `crate::i2c::I2cTarget`） |

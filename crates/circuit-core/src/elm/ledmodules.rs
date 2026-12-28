@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! LED display modules with a driver chip of their own: the TM1637 4-digit
-//! seven-segment module and the MAX7219 8×8 LED matrix module.
+//! seven-segment module, the MAX7219 8×8 LED matrix module, and the MAX7219
+//! 8-digit seven-segment module.
 //!
 //! CircuitJS1 has no counterpart; these are original additions written from
 //! the drivers' datasheets (Titan Micro TM1637 V2.4, Maxim MAX7219/MAX7221)
@@ -40,10 +41,10 @@ const SEG_F: u8 = 1 << 5;
 const SEG_G: u8 = 1 << 6;
 
 /// The characters a seven-segment pattern commonly spells, for the info
-/// panel: the digits and hex letters TM1637Display encodes, the minus sign
-/// and a blank.
+/// panel: the digits and hex letters TM1637Display encodes, the extra MAX7219
+/// Code B letters (`H`, `L`, `P`), the minus sign and a blank.
 pub fn segment_char(segments: u8) -> char {
-    const TABLE: [(u8, char); 18] = [
+    const TABLE: [(u8, char); 21] = [
         (0x3F, '0'),
         (0x06, '1'),
         (0x5B, '2'),
@@ -60,6 +61,9 @@ pub fn segment_char(segments: u8) -> char {
         (0x5E, 'd'),
         (0x79, 'E'),
         (0x71, 'F'),
+        (0x76, 'H'),
+        (0x38, 'L'),
+        (0x73, 'P'),
         (0x40, '-'),
         (0x00, ' '),
     ];
@@ -67,6 +71,13 @@ pub fn segment_char(segments: u8) -> char {
         .iter()
         .find(|&&(s, _)| s == segments & 0x7F)
         .map_or('?', |&(_, c)| c)
+}
+
+/// Convert a MAX7219 no-decode / Code B digit byte (`DP, A, B, C, D, E, F, G`
+/// from bit 7 down) into TM1637-order segment bits (`A..G` in bits `0..6`)
+/// and the decimal point flag.
+pub fn max7219_to_segments(raw: u8) -> (u8, bool) {
+    (raw.reverse_bits() >> 1, raw & 0x80 != 0)
 }
 
 /// One digit `w` wide and `h` high at (`x`, `y`): the seven segments (bits
@@ -559,8 +570,11 @@ impl Elm for Tm1637Elm {
 // MAX7219
 // ---------------------------------------------------------------------------
 
-/// The MAX7219 matrix module's type code.
+/// The MAX7219 8×8 matrix module's type code.
 pub const MAX7219_DUMP_TYPE: i32 = 237;
+
+/// The MAX7219 8-digit seven-segment module's type code.
+pub const MAX7219_SEG8_DUMP_TYPE: i32 = 260;
 
 /// Code B font (datasheet Table 5) in the no-decode bit order: DP, A, B, C,
 /// D, E, F, G from bit 7 down. Codes 0..9, then -, E, H, L, P and blank.
@@ -646,6 +660,21 @@ impl Max7219 {
     pub fn led(&self, row: usize, col: usize) -> bool {
         self.row(row) & (0x80 >> col) != 0
     }
+
+    /// The eight digits from left (digit 7, MSD) to right (digit 0, LSD) as
+    /// the info panel spells them, with `.` after any digit whose decimal
+    /// point is lit.
+    pub fn text(&self) -> String {
+        let mut s = String::with_capacity(16);
+        for i in (0..8).rev() {
+            let (segs, dp) = max7219_to_segments(self.row(i));
+            s.push(segment_char(segs));
+            if dp {
+                s.push('.');
+            }
+        }
+        s
+    }
 }
 
 const MX_POSTS: usize = 6;
@@ -665,14 +694,24 @@ const IN_DIN: usize = 0;
 const IN_CS: usize = 1;
 const IN_CLK: usize = 2;
 const MX_W: i32 = 176;
+const MX8_W: i32 = 288;
 const MX_TOP: i32 = -16;
 const MX_H: i32 = 96;
 const MX_R_SUPPLY: f64 = 250.0;
 const MX_MIN_SUPPLY: f64 = 4.0;
 const DOT: i32 = 10;
 
-/// A MAX7219 8×8 LED matrix module on VCC, GND, DIN, CS and CLK, with DOUT
-/// for the next module in a chain.
+/// Which display glass is soldered onto the MAX7219 module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Max7219Style {
+    /// 8×8 dot matrix (type 237).
+    Matrix8x8,
+    /// 8-digit seven-segment display with decimal points (type 260).
+    Seg8,
+}
+
+/// A MAX7219 display module (8×8 LED matrix or 8-digit seven-segment) on VCC,
+/// GND, DIN, CS and CLK, with DOUT for the next module in a chain.
 ///
 /// It only listens, so it replays the board's pin traces
 /// ([`crate::pin_trace`]) like the 74HC595, falling back to voltages for
@@ -680,6 +719,7 @@ const DOT: i32 = 10;
 /// edge that sets it, so a module wired to it replays the chain in order.
 pub struct Max7219Elm {
     base: Base,
+    style: Max7219Style,
     chip: Max7219,
     inputs: LogicInputs,
     levels: [bool; 3],
@@ -692,9 +732,10 @@ pub struct Max7219Elm {
 }
 
 impl Max7219Elm {
-    pub fn new(x: i32, y: i32) -> Self {
+    fn with_style(x: i32, y: i32, style: Max7219Style) -> Self {
         let mut e = Max7219Elm {
             base: Base::at(x, y),
+            style,
             chip: Max7219::default(),
             inputs: LogicInputs::new(MX_INPUTS.len()),
             levels: [false; 3],
@@ -710,8 +751,31 @@ impl Max7219Elm {
         e
     }
 
+    pub fn new(x: i32, y: i32) -> Self {
+        Self::with_style(x, y, Max7219Style::Matrix8x8)
+    }
+
+    pub fn new_seg8(x: i32, y: i32) -> Self {
+        Self::with_style(x, y, Max7219Style::Seg8)
+    }
+
     pub fn undump(x1: i32, y1: i32, x2: i32, y2: i32, f: i32, _toks: &mut Tokens) -> Option<Self> {
         let mut e = Max7219Elm::new(x1, y1);
+        e.base = Base::at_points(x1, y1, x2, y2, f);
+        e.base.no_diagonal = true;
+        e.set_points();
+        Some(e)
+    }
+
+    pub fn undump_seg8(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        f: i32,
+        _toks: &mut Tokens,
+    ) -> Option<Self> {
+        let mut e = Max7219Elm::new_seg8(x1, y1);
         e.base = Base::at_points(x1, y1, x2, y2, f);
         e.base.no_diagonal = true;
         e.set_points();
@@ -722,10 +786,17 @@ impl Max7219Elm {
         &self.chip
     }
 
+    fn width(&self) -> i32 {
+        match self.style {
+            Max7219Style::Matrix8x8 => MX_W,
+            Max7219Style::Seg8 => MX8_W,
+        }
+    }
+
     fn post_point(&self, n: usize) -> Point {
         if n == MX_DOUT {
             return Point {
-                x: self.base.x + MX_W,
+                x: self.base.x + self.width(),
                 y: self.base.y + MX_DIN as i32 * PITCH,
             };
         }
@@ -752,10 +823,16 @@ impl Elm for Max7219Elm {
         &mut self.base
     }
     fn kind(&self) -> ElmKind {
-        ElmKind::Max7219
+        match self.style {
+            Max7219Style::Matrix8x8 => ElmKind::Max7219,
+            Max7219Style::Seg8 => ElmKind::Max7219Seg8,
+        }
     }
     fn dump_type(&self) -> i32 {
-        MAX7219_DUMP_TYPE
+        match self.style {
+            Max7219Style::Matrix8x8 => MAX7219_DUMP_TYPE,
+            Max7219Style::Seg8 => MAX7219_SEG8_DUMP_TYPE,
+        }
     }
     fn dump(&self) -> String {
         self.dump_base()
@@ -781,11 +858,12 @@ impl Elm for Max7219Elm {
 
     fn set_points(&mut self) {
         let (x, y) = (self.base.x, self.base.y);
+        let w = self.width();
         self.base.point1 = self.post_point(0);
         self.base.point2 = self.post_point(MX_DOUT);
-        self.base.x2 = x + MX_W;
+        self.base.x2 = x + w;
         self.base.y2 = y + MX_CLK as i32 * PITCH;
-        self.set_bbox(x, y + MX_TOP, x + MX_W, y + MX_TOP + MX_H);
+        self.set_bbox(x, y + MX_TOP, x + w, y + MX_TOP + MX_H);
     }
 
     fn set_voltage_source(&mut self, _j: usize, vs: i32) {
@@ -941,21 +1019,31 @@ impl Elm for Max7219Elm {
     }
 
     fn get_info(&self, arr: &mut Vec<String>) {
-        arr[0] = "MAX7219 8x8 LED matrix".to_string();
+        arr[0] = match self.style {
+            Max7219Style::Matrix8x8 => "MAX7219 8x8 LED matrix",
+            Max7219Style::Seg8 => "MAX7219 8-digit 7-segment",
+        }
+        .to_string();
         if !self.powered {
             arr[1] = "unpowered".to_string();
             return;
         }
         let c = &self.chip;
-        arr[1] = if c.display_test {
+        let state = if c.display_test {
             "display test".to_string()
         } else if c.shutdown {
             "shut down".to_string()
         } else {
             format!("intensity = {}/15", c.intensity)
         };
-        arr[2] = format!("scan limit = {}", c.scan_limit);
-        arr[3] = format!("decode = {:08b}", c.decode);
+        let mut idx = 1;
+        if self.style == Max7219Style::Seg8 {
+            arr[idx] = format!("[{}]", c.text());
+            idx += 1;
+        }
+        arr[idx] = state;
+        arr[idx + 1] = format!("scan limit = {}", c.scan_limit);
+        arr[idx + 2] = format!("decode = {:08b}", c.decode);
     }
 
     fn draw(&mut self, d: &mut DisplayList, ctx: &mut DrawCtx) {
@@ -963,7 +1051,7 @@ impl Elm for Max7219Elm {
         let (x, y) = (self.base.x, self.base.y);
         let body_x = x + PITCH;
         let body_y = y + MX_TOP;
-        let body_w = MX_W - 2 * PITCH;
+        let body_w = self.width() - 2 * PITCH;
 
         for n in 0..MX_POSTS {
             let p = self.post_point(n);
@@ -986,22 +1074,47 @@ impl Elm for Max7219Elm {
         d.set_color(&edge);
         d.draw_rect(body_x, body_y, body_w, MX_H);
 
-        // The matrix: row r is digit register r, column 0 its bit 7.
-        let (mx, my) = (body_x + 28, body_y + 8);
-        d.set_color(&Color::rgb(20, 20, 22));
-        d.fill_rect(mx - 2, my - 2, 8 * DOT + 4, 8 * DOT + 4);
         let on = lit_color((2.0 * f64::from(self.chip.intensity) + 1.0) / 31.0);
         let off = UNLIT;
-        for row in 0..8 {
-            for col in 0..8 {
-                let lit = self.powered && self.chip.led(row, col);
-                d.set_color(if lit { &on } else { &off });
-                d.fill_oval(
-                    mx + col as i32 * DOT + 1,
-                    my + row as i32 * DOT + 1,
-                    DOT - 2,
-                    DOT - 2,
-                );
+        match self.style {
+            Max7219Style::Matrix8x8 => {
+                // The matrix: row r is digit register r, column 0 its bit 7.
+                let (mx, my) = (body_x + 28, body_y + 8);
+                d.set_color(&Color::rgb(20, 20, 22));
+                d.fill_rect(mx - 2, my - 2, 8 * DOT + 4, 8 * DOT + 4);
+                for row in 0..8 {
+                    for col in 0..8 {
+                        let lit = self.powered && self.chip.led(row, col);
+                        d.set_color(if lit { &on } else { &off });
+                        d.fill_oval(
+                            mx + col as i32 * DOT + 1,
+                            my + row as i32 * DOT + 1,
+                            DOT - 2,
+                            DOT - 2,
+                        );
+                    }
+                }
+            }
+            Max7219Style::Seg8 => {
+                // Eight digits left to right: digit 7 (MSD) on the left down
+                // to digit 0 (LSD) on the right, each with its decimal point.
+                let (gx, gy, gw, gh) = (body_x + 28, body_y + 20, 198, 56);
+                d.set_color(&Color::rgb(20, 20, 22));
+                d.fill_rect(gx, gy, gw, gh);
+                for pos in 0..8 {
+                    let digit = 7 - pos;
+                    let raw = if self.powered {
+                        self.chip.row(digit)
+                    } else {
+                        0
+                    };
+                    let (segs, dp) = max7219_to_segments(raw);
+                    let dx = gx + 4 + pos as i32 * 24;
+                    let dy = gy + 10;
+                    draw_digit(d, dx, dy, 17, 36, segs, &on, &off);
+                    d.set_color(if dp { &on } else { &off });
+                    d.fill_rect(dx + 19, dy + 33, 3, 3);
+                }
             }
         }
 
@@ -1026,10 +1139,10 @@ impl Elm for Max7219Elm {
 // ---------------------------------------------------------------------------
 
 /// Type codes this module builds.
-pub const OWNED_TYPES: &[i32] = &[TM1637_DUMP_TYPE, MAX7219_DUMP_TYPE];
+pub const OWNED_TYPES: &[i32] = &[TM1637_DUMP_TYPE, MAX7219_DUMP_TYPE, MAX7219_SEG8_DUMP_TYPE];
 
 /// Class names this module's `construct_element` builds, listed for menus.
-pub const OWNED_CLASSES: &[&str] = &["Tm1637Elm", "Max7219Elm"];
+pub const OWNED_CLASSES: &[&str] = &["Tm1637Elm", "Max7219Elm", "Max7219Seg8Elm"];
 
 pub fn is_ported(tint: i32) -> bool {
     OWNED_TYPES.contains(&tint)
@@ -1039,6 +1152,7 @@ pub fn kind_for_type(tint: i32) -> Option<ElmKind> {
     match tint {
         TM1637_DUMP_TYPE => Some(ElmKind::Tm1637),
         MAX7219_DUMP_TYPE => Some(ElmKind::Max7219),
+        MAX7219_SEG8_DUMP_TYPE => Some(ElmKind::Max7219Seg8),
         _ => None,
     }
 }
@@ -1052,6 +1166,7 @@ pub fn construct_element(
     match name {
         "Tm1637Elm" => Some(Box::new(Tm1637Elm::new(x1, y1))),
         "Max7219Elm" => Some(Box::new(Max7219Elm::new(x1, y1))),
+        "Max7219Seg8Elm" => Some(Box::new(Max7219Elm::new_seg8(x1, y1))),
         _ => None,
     }
 }
@@ -1073,6 +1188,7 @@ pub fn create_ce(
     match tint {
         TM1637_DUMP_TYPE => Some(Box::new(Tm1637Elm::undump(x1, y1, x2, y2, f, toks)?)),
         MAX7219_DUMP_TYPE => Some(Box::new(Max7219Elm::undump(x1, y1, x2, y2, f, toks)?)),
+        MAX7219_SEG8_DUMP_TYPE => Some(Box::new(Max7219Elm::undump_seg8(x1, y1, x2, y2, f, toks)?)),
         _ => None,
     }
 }
@@ -1345,5 +1461,94 @@ mod tests {
         assert!(ALL_KINDS.contains(&ElmKind::Max7219));
         assert!(is_a(ElmKind::Max7219, ElmKind::CircuitElm));
         assert_eq!(e.dump(), "237 0 0 176 64 0");
+    }
+
+    #[test]
+    fn max7219_segment_bit_order_maps_every_code_b_glyph_and_dp() {
+        let expected = [
+            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-', 'E', 'H', 'L', 'P', ' ',
+        ];
+        for (code, &ch) in expected.iter().enumerate() {
+            let (segs, dp) = max7219_to_segments(CODE_B[code]);
+            assert_eq!(segment_char(segs), ch, "Code B {code:#x}");
+            assert!(!dp, "Code B {code:#x} has no DP");
+
+            let (segs_dp, dp_on) = max7219_to_segments(CODE_B[code] | 0x80);
+            assert_eq!(segs_dp, segs);
+            assert!(dp_on);
+        }
+        // Individual segments A..G in MAX7219 order (bit 6 down to bit 0).
+        assert_eq!(max7219_to_segments(0x40), (SEG_A, false));
+        assert_eq!(max7219_to_segments(0x20), (SEG_B, false));
+        assert_eq!(max7219_to_segments(0x10), (SEG_C, false));
+        assert_eq!(max7219_to_segments(0x08), (SEG_D, false));
+        assert_eq!(max7219_to_segments(0x04), (SEG_E, false));
+        assert_eq!(max7219_to_segments(0x02), (SEG_F, false));
+        assert_eq!(max7219_to_segments(0x01), (SEG_G, false));
+        assert_eq!(max7219_to_segments(0x80), (0, true));
+    }
+
+    #[test]
+    fn max7219_text_formats_digits_left_to_right_with_decimal_points() {
+        let mut chain = [Max7219::default()];
+        assert_eq!(chain[0].text(), "        ", "shut down shows blanks");
+
+        spi_transfer(&mut chain, 0, 0x0C, 1); // wake
+        spi_transfer(&mut chain, 0, 0x0B, 7); // scan all 8 digits
+        spi_transfer(&mut chain, 0, 0x09, 0xFF); // Code B on all 8 digits
+                                                 // Digit 7 (leftmost) down to digit 0 (rightmost): "H-12.34PL"
+        let digits: [(u8, u8); 8] = [
+            (8, 0x0C),        // H
+            (7, 0x0A),        // -
+            (6, 0x01),        // 1
+            (5, 0x80 | 0x02), // 2.
+            (4, 0x03),        // 3
+            (3, 0x04),        // 4
+            (2, 0x0E),        // P
+            (1, 0x0D),        // L
+        ];
+        for (addr, val) in digits {
+            spi_transfer(&mut chain, 0, addr, val);
+        }
+        assert_eq!(chain[0].text(), "H-12.34PL");
+
+        // Limiting scan to 4 digits blanks digits 4..7 on the left.
+        spi_transfer(&mut chain, 0, 0x0B, 3);
+        assert_eq!(chain[0].text(), "    34PL");
+
+        // Display test lights all 8 digits and every decimal point.
+        spi_transfer(&mut chain, 0, 0x0F, 1);
+        assert_eq!(chain[0].text(), "8.8.8.8.8.8.8.8.");
+    }
+
+    #[test]
+    fn the_max7219_seg8_is_its_own_kind_with_wider_geometry() {
+        let mut e = registry::construct_element("Max7219Seg8Elm", 0, 0).expect("constructible");
+        assert_eq!(e.kind(), ElmKind::Max7219Seg8);
+        assert_eq!(e.dump_type(), MAX7219_SEG8_DUMP_TYPE);
+        assert!(registry::is_ported(MAX7219_SEG8_DUMP_TYPE));
+        assert_eq!(
+            registry::kind_for_type(MAX7219_SEG8_DUMP_TYPE),
+            Some(ElmKind::Max7219Seg8)
+        );
+        assert!(ALL_KINDS.contains(&ElmKind::Max7219Seg8));
+        assert!(is_a(ElmKind::Max7219Seg8, ElmKind::CircuitElm));
+        assert_eq!(e.post_count(), MX_POSTS);
+        assert_eq!(e.post(MX_DOUT), Point { x: MX8_W, y: 32 });
+        assert_eq!(e.dump(), "260 0 0 288 64 0");
+
+        let mut d = DisplayList::new();
+        let settings = crate::draw::DrawSettings::default();
+        let mut metrics = crate::draw::ApproxTextMetrics;
+        let mut ctx = DrawCtx {
+            s: &settings,
+            my_index: 0,
+            mouse_elm: None,
+            plot_y_elm: None,
+            drag_elm: None,
+            metrics: &mut metrics,
+        };
+        e.draw(&mut d, &mut ctx);
+        assert!(!d.is_empty());
     }
 }

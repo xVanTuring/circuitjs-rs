@@ -80,6 +80,7 @@ const ZH: Record<string, string> = {
   'Add SSD1306 OLED (I2C)': '添加 SSD1306 OLED 显示屏（I2C）',
   'Add TM1637 4-Digit Display': '添加 TM1637 四位数码管',
   'Add MAX7219 8x8 LED Matrix': '添加 MAX7219 8x8 LED 点阵',
+  'Add MAX7219 8-Digit 7-Segment Display': '添加 MAX7219 八位数码管',
   'Add 4-Digit 7-Segment Display': '添加四位七段数码管',
   'Add RGB LED': '添加 RGB LED',
   'Add LED Bar Graph': '添加 LED 条形图',

@@ -252,6 +252,7 @@ pub enum ElmKind {
     // LED display modules with a driver chip (also original to this port)
     Tm1637,
     Max7219,
+    Max7219Seg8,
     // a multiplexed 4-digit seven-segment display (LEDs in one package)
     SevenSeg4,
     // a buzzer that shows the pitch it is driven at (also original to this port)
@@ -399,7 +400,7 @@ pub fn parent(k: ElmKind) -> Option<ElmKind> {
         Hc595 | Servo | StepperMotor | A4988 | Hcsr04 | Hc165 | Dht22 | Ws2812Strip | Keypad
         | RotaryEncoder | Pir | Joystick | Ds3231 | Mpu6050 | Ds18b20 => CircuitElm,
         // Display modules drawn as a whole, not as a chip's pin array.
-        Tm1637 | Max7219 => CircuitElm,
+        Tm1637 | Max7219 | Max7219Seg8 => CircuitElm,
         // Not an `AudioOutputElm`: it plays nothing, it shows a pitch.
         Buzzer => CircuitElm,
         L298n | Uln2003Stepper | SensorModule | RelayModule => CircuitElm,
@@ -572,6 +573,7 @@ pub const ALL_KINDS: &[ElmKind] = &[
     ElmKind::Ssd1306,
     ElmKind::Tm1637,
     ElmKind::Max7219,
+    ElmKind::Max7219Seg8,
     ElmKind::Buzzer,
     ElmKind::L298n,
     ElmKind::Uln2003Stepper,
